@@ -169,6 +169,10 @@ namespace hs2
         std::vector<fs::path> pending{folder};
         try
         {
+            CheckCancelled(token);
+            // 便携库可以仅包含人物卡和 zipmod。插件目录不存在时视为空，仍报告已有目录的读取错误。
+            if (!fs::exists(folder))
+                return result;
             while (!pending.empty())
             {
                 CheckCancelled(token);

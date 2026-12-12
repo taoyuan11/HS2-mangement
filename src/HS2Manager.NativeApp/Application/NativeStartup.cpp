@@ -11,29 +11,24 @@ namespace hs2::ui
             return;
         auto context = ResourceContext::Resolve(settings_, dataDirectory_, ExecutableDirectory());
 
-        struct Migration
-        {
-            bool Pending, OfferMaker = false;
-        };
-
-        auto migration = std::make_shared<Migration>(!settings_.MigrationSource.empty());
+        auto pending = std::make_shared<bool>(!settings_.MigrationSource.empty());
         settings_.Save(dataDirectory_);
         gameSetupPending_ = true;
         auto settings = settings_;
         Work(
             "准备独立资源库",
-            [this, context, settings, migration](auto stop, auto progress) mutable
+            [this, context, settings, pending](auto stop, auto progress) mutable
             {
                 context.Initialize(dataDirectory_, Path(settings.MigrationSource));
                 context.VerifyResources(stop);
                 TemporaryPreviewStorage::CleanAbandoned(dataDirectory_);
                 std::string warning;
-                if (migration->Pending || !ResourceContext::PendingSummary(*repository_).empty())
+                if (*pending || !ResourceContext::PendingSummary(*repository_).empty())
                 {
                     try
                     {
                         context.Migrate(*repository_, Path(settings.MigrationSource), progress, stop);
-                        migration->Pending = false;
+                        *pending = false;
                         auto summary = ResourceContext::PendingSummary(*repository_);
                         if (!summary.empty())
                             warning = " · " + summary;
@@ -44,16 +39,13 @@ namespace hs2::ui
                     }
                     catch (const std::exception &error)
                     {
-                        std::error_code ignored;
-                        if (settings.MigrationSource.empty() ||
-                            fs::is_directory(Path(settings.MigrationSource), ignored))
-                            throw;
+                        // 旧目录离线、同名冲突等只暂停迁移，独立库中的卡片仍需正常扫描。
                         warning = std::string(" · 旧库迁移暂停，刷新可重试。") + error.what();
                     }
                     if (!settings.MigrationSource.empty())
                         settings.ExtraRoots.clear();
                 }
-                auto recovered = migration->Pending ? std::vector<std::string>{} : files_->Recover(stop);
+                auto recovered = *pending ? std::vector<std::string>{} : files_->Recover(stop);
                 auto scan = library_->Scan(settings.ScanRoots(), progress, stop, settings.RecursiveCardSearch);
                 auto index = ModDependencyService(*repository_).Scan(context.Library, progress, stop);
                 std::string result = "独立库已就绪 · " + std::to_string(scan.Valid) + " 张人物卡 · " +
@@ -62,23 +54,18 @@ namespace hs2::ui
                     result += "；" + message;
                 if (!scan.Warnings.empty())
                     result += "；" + scan.Warnings.front();
-                if (!migration->Pending && !settings.MigrationSource.empty() && !stop.stop_requested())
-                    migration->OfferMaker = CanOfferMakerImport(Path(settings.MigrationSource), context.Library);
                 return result + warning;
             },
-            [this, migration]
+            [this, pending]
             {
                 gameSetupPending_ = false;
-                if (!migration->Pending && !settings_.MigrationSource.empty())
+                if (!*pending && !settings_.MigrationSource.empty())
                 {
-                    auto source = Path(settings_.MigrationSource);
                     settings_.MigrationSource.clear();
                     settings_.ExtraRoots.clear();
                     try
                     {
                         settings_.Save(dataDirectory_);
-                        if (migration->OfferMaker)
-                            OfferMakerImport(source);
                     }
                     catch (const std::exception &e)
                     {
@@ -110,7 +97,7 @@ namespace hs2::ui
             auto message = "导入后，预览将使用本机的角色模型、服装、动作和灯光。通常需要约 5.5 GiB，原文件保持不变。"
                            "\n\n来源\n" +
                            Utf8(source) + "\n\n独立库\n" + Utf8(library) +
-                           "\n\n取消后继续使用内置替代模型，随时可以在人物预览页导入。";
+                           "\n\n这是可选操作。使用内置模型无需安装或导入游戏。";
             if (!(co_await Confirm(L"导入捏人资源", winrt::to_hstring(message))) || closing_ || busy_)
                 co_return;
             auto imported = std::make_shared<bool>(false);

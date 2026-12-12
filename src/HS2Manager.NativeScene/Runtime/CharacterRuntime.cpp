@@ -599,22 +599,51 @@ namespace hs2
 
         void PoseIndependent(float time)
         {
+            Require(std::isfinite(time) && time >= 0 && time < 360000, "Invalid character playback time.");
             auto &motion = Scene->Definition->MotionState;
-            auto rotate = [&](const char *name, float x, float y, float z)
+            auto rotate = [&](const std::string &name, Quaternion rotation)
             {
                 if (auto it = Scene->Bones.find(name); it != Scene->Bones.end())
-                    it->second->LocalRotation(EulerRotation({x, y, z}));
+                    it->second->LocalRotation(Mul(Initial.at(it->second).Rotation, rotation));
             };
             const bool still = motion == "mannequin";
-            float blink = still ? 0.f : std::max(0.f, 1.f - std::abs(std::fmod(time, 3.8f) - 2.4f) * 9.f);
+            const auto &definition = *Scene->Definition;
+            float blink = still || definition.Face.Int("disableBlinking")
+                              ? 0.f
+                              : std::max(0.f, 1.f - std::abs(std::fmod(time, 3.8f) - 2.4f) * 9.f);
+            blink = 1 - std::clamp(definition.EyeOpenMax, 0.f, 1.f) * (1 - blink);
             for (auto &r : Scene->Renderers)
-                if (r->Role == "head" && !r->BlendWeights.empty() && r->Mesh->BlendShapes.back().Name == "Blink")
+                if (!r->BlendWeights.empty() && !r->Mesh->BlendShapes.empty() &&
+                    r->Mesh->BlendShapes.back().Name == "Blink")
                     r->BlendWeights.back() = blink * 100;
             float breath = still ? 0.f : std::sin(time * 2.2f);
-            rotate("cf_J_Spine02", breath * 1.15f, 0, 0);
-            rotate("cf_J_Head", breath * .75f, motion == "look" ? std::sin(time * 1.45f) * 33 : 0, 0);
-            rotate("cf_J_ArmUp00_L", 0, 0, motion == "wave" ? 62.f : 0.f);
-            rotate("cf_J_ArmLow01_L", 0, 0, motion == "wave" ? 70.f + std::sin(time * 4) * 12 : 0.f);
+            rotate("cf_J_Spine02", EulerRotation({breath * 1.15f, 0, 0}));
+            rotate("cf_J_Head", EulerRotation({breath * .75f, motion == "look" ? std::sin(time * 1.45f) * 33 : 0, 0}));
+            // 以静止骨架的实际肢段计算自然下垂姿势，手掌随腕部转向。
+            for (float side : {1.f, -1.f})
+            {
+                std::string suffix = side > 0 ? "_L" : "_R";
+                auto direction = [&](const std::string &name)
+                {
+                    return Initial.at(Scene->Bones.at(name + suffix)).Position;
+                };
+                bool wave = motion == "wave" && side > 0;
+                Quaternion upper{0, 0, 0, 1}, lower = upper, hand = upper;
+                if (!still)
+                {
+                    upper = FromTo(direction("cf_J_ArmLow01"),
+                                   wave ? Vector3{2.f, .1f, .25f} : Vector3{side * .56f, -2.12f, -.21f});
+                    lower = FromTo(direction("cf_J_Hand"),
+                                   wave ? Vector3{.16f, 1.6f, .47f} : Vector3{side * .58f, -1.75f, .60f});
+                    hand = FromTo({side * .55f, -.60f, 1.21f}, wave ? Vector3{std::sin(time * 5) * .37f, 1.16f, .18f}
+                                                                    : Vector3{side * .50f, -1.22f, .44f});
+                }
+                rotate("cf_J_ArmUp00" + suffix, upper);
+                rotate("cf_J_ArmLow01" + suffix, Mul(Inverse(upper), lower));
+                rotate("cf_J_Hand" + suffix, Mul(Inverse(lower), hand));
+                rotate("cf_J_LegUp00" + suffix, EulerRotation({0, 0, still ? 0 : -side * 3.7f}));
+                rotate("cf_J_Foot01" + suffix, EulerRotation({0, 0, still ? 0 : side * 3.7f}));
+            }
             Time = time;
         }
 

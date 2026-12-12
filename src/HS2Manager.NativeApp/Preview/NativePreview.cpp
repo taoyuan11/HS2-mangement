@@ -109,20 +109,15 @@ namespace hs2::ui
                                         const bool builtin = result.Definition->Standalone;
                                         owner->model_->Put(L"CanImportMaker",
                                                            builtin && !self->resources_ && !self->editor_);
-                                        if (builtin)
-                                            result.Diagnostics.insert(
-                                                result.Diagnostics.begin(),
-                                                "当前库缺少捏人资源，脸型、发型和服装可能与原卡不同。"
-                                                "请在人物库打开一张卡的 3D 预览，点击“导入捏人资源…”，选择本机 HS2 "
-                                                "游戏根目录。");
                                         owner->model_->Text(L"PreviewWarnings", JoinLines(result.Diagnostics));
                                         owner->model_->Put(L"HasPreviewWarnings", !result.Diagnostics.empty());
                                         owner->model_->Put(
                                             L"PreviewStatus",
-                                            builtin ? (self->resources_ ? L"临时预览 · 当前库未导入捏人资源，使用内置替代模型"
-                                                                       : L"独立预览 · 当前库未导入捏人资源，使用内置替代模型")
-                                                    : (self->resources_ ? L"临时预览 · 包内资源优先 · 已加载捏人场景资源"
-                                                                       : L"独立预览 · 已加载捏人场景资源"));
+                                            builtin
+                                                ? (self->resources_ ? L"临时预览 · 内置模型 · 包内素材优先"
+                                                                    : L"独立预览 · 内置模型")
+                                                : (self->resources_ ? L"临时预览 · 包内资源优先 · 已加载捏人场景资源"
+                                                                    : L"独立预览 · 已加载捏人场景资源"));
                                     }
                                     catch (hresult_error const &e)
                                     {

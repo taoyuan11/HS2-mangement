@@ -30,6 +30,10 @@ namespace hs2
         }
 
     private:
+        PreparedCharacter PrepareFromCatalog(const CardRecord &card, const CharacterDocument *draft,
+                                             CharacterPreviewVisibility visibility, Progress progress,
+                                             std::stop_token cancellation, bool cacheClothingStates,
+                                             const PreparedCharacter *reuse);
         std::filesystem::path game_, data_, builtin_;
         std::shared_ptr<const Json> standaloneModel_;
         PreparedCharacter Independent(const CardRecord &card, CharacterDocument document,

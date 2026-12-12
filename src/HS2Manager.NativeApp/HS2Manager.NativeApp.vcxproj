@@ -39,6 +39,7 @@
     <Import Project="NativePackages.props"/>
     <PropertyGroup>
         <TargetName>HS2Manager</TargetName>
+        <Link_MinimalRebuildFromTracking>false</Link_MinimalRebuildFromTracking>
         <OutDir Condition="'$(NativeBuildRoot)'!=''">$(NativeBuildRoot)\bin\$(Configuration)\</OutDir>
         <IntDir Condition="'$(NativeBuildRoot)'!=''">$(NativeBuildRoot)\obj\$(Configuration)\</IntDir>
     </PropertyGroup>
@@ -103,9 +104,12 @@
     </Target>
     <Target Name="CopyNativeUiResources" AfterTargets="Build">
         <ItemGroup>
-            <StandaloneFiles Include="$(ProjectDir)..\HS2Manager.NativeScene\Resources\Standalone\*" />
+            <StandaloneFiles Include="$(ProjectDir)..\HS2Manager.NativeScene\Resources\Standalone\*"/>
         </ItemGroup>
-        <Copy SourceFiles="@(StandaloneFiles)" DestinationFolder="$(OutDir)Resources\Standalone" SkipUnchangedFiles="true"/>
+        <Copy
+            SourceFiles="@(StandaloneFiles)"
+            DestinationFolder="$(OutDir)Resources\Standalone"
+            SkipUnchangedFiles="true"/>
         <ItemGroup>
             <_UiFiles Include="$(ProjectDir)Views\*.xaml"/>
             <_Brand Include="$(ProjectDir)Assets\Brand\*.png;$(ProjectDir)Assets\Brand\*.ico"/>

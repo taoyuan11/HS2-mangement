@@ -9,11 +9,12 @@ using namespace hs2::ui;
 int wmain(int argc, wchar_t **argv)
 {
     bool loadOnly = argc == 6 && std::wstring_view(argv[5]) == L"--load-only";
-    bool temporary = argc == 6 && std::wstring_view(argv[5]) == L"--temporary-maker";
+    bool standalone = argc == 6 && std::wstring_view(argv[5]) == L"--temporary-standalone";
+    bool temporary = standalone || (argc == 6 && std::wstring_view(argv[5]) == L"--temporary-maker");
     if (argc != 5 && !loadOnly && !temporary)
     {
         std::cerr << "Usage: hs2_preview_visibility_checks library data classdata.tpk card-or-zip "
-                     "[--load-only|--temporary-maker]\n";
+                     "[--load-only|--temporary-maker|--temporary-standalone]\n";
         return 2;
     }
     try
@@ -106,7 +107,8 @@ int wmain(int argc, wchar_t **argv)
             auto decoder = fs::path(argv[3]).parent_path() / "native/win-x64/7z.dll";
             session = TemporaryPreviewSession::Open(argv[4], argv[1], argv[2], decoder, {}, {}, {});
             packageResources = session->Cards.at(0).Resources;
-            std::cout << "cards=" << session->Cards.size() << " mods=" << packageResources->Index.Files.size() << std::endl;
+            std::cout << "cards=" << session->Cards.size() << " mods=" << packageResources->Index.Files.size()
+                      << std::endl;
         }
         auto card = session ? session->Cards.at(0).Card : CardParser().Parse(argv[4]);
         if (card.Status != CardStatus::Valid)
@@ -142,17 +144,22 @@ int wmain(int argc, wchar_t **argv)
         }
         if (viewGeneration != generation)
             throw std::runtime_error("Camera preparation belongs to a stale character.");
+        auto frameCamera = [&](NativeRendererBounds bounds)
+        {
+            NativeRenderCamera camera;
+            camera.Target = bounds.Center;
+            float aspect = temporary ? 946.f / 484 : .75f;
+            float distance = std::max(bounds.Extents.x * 2 / aspect, bounds.Extents.y * 2) /
+                                 (2 * std::tan(35.f * 3.14159265f / 360)) * 1.12f +
+                             bounds.Extents.z * 2;
+            float pitch = temporary ? 5 * DirectX::XM_PI / 180 : 0;
+            camera.Position = {bounds.Center.x, bounds.Center.y + distance * std::sin(pitch),
+                               bounds.Center.z + distance * std::cos(pitch)};
+            camera.FieldOfView = 35;
+            return camera;
+        };
         auto bounds = viewBounds;
-        NativeRenderCamera camera;
-        camera.Target = bounds.Center;
-        float aspect = temporary ? 946.f / 484 : .75f;
-        float distance = std::max(bounds.Extents.x * 2 / aspect, bounds.Extents.y * 2) /
-                             (2 * std::tan(35.f * 3.14159265f / 360)) * 1.12f +
-                         bounds.Extents.z * 2;
-        float pitch = temporary ? 5 * DirectX::XM_PI / 180 : 0;
-        camera.Position = {bounds.Center.x, bounds.Center.y + distance * std::sin(pitch),
-                           bounds.Center.z + distance * std::cos(pitch)};
-        camera.FieldOfView = 35;
+        auto camera = frameCamera(bounds);
         if (!worker.ConfirmView(generation, camera))
             throw std::runtime_error("The current character camera was rejected.");
         wait(
@@ -165,6 +172,51 @@ int wmain(int argc, wchar_t **argv)
                 "Ready must follow exactly one framed presentation, without a default-camera frame.");
         if (result->Generation != generation || result->Definition->Visibility != initialVisibility)
             throw std::runtime_error("Navigation during loading lost the latest visibility state.");
+        if (standalone)
+        {
+            // 走与窗口相同的交换链和摄像机握手，逐张切换，防止复用前一张卡的素材上下文。
+            int index = 0;
+            for (auto &item : session->Cards)
+            {
+                ++index;
+                if (index > 1)
+                {
+                    generation = worker.Load(item.Card, {}, {}, false, item.Resources);
+                    wait(
+                        [&]
+                        {
+                            return views == index;
+                        });
+                    if (viewGeneration != generation || !worker.ConfirmView(generation, frameCamera(viewBounds)))
+                        throw std::runtime_error("Stale ZIP view during navigation.");
+                    wait(
+                        [&]
+                        {
+                            return ready == index;
+                        });
+                }
+                auto &definition = *result->Definition;
+                if (!definition.Standalone || result->Generation != generation ||
+                    definition.CardHash != HashFile(Path(item.Card.Path)) ||
+                    definition.Visibility != initialVisibility || result->Body.Extents.y < 1 ||
+                    result->Face.Extents.y <= 0)
+                    throw std::runtime_error("Unexpected standalone character or camera bounds.");
+                auto path = output / ("standalone-" + std::to_string(index) + ".png");
+                worker.Screenshot({path, {}});
+                wait(
+                    [&]
+                    {
+                        return screenshots == index;
+                    });
+                if (!fs::is_regular_file(path) || fs::file_size(path) < 4096)
+                    throw std::runtime_error("Missing standalone frame.");
+                std::cout << "PASS standalone " << index << " " << definition.CardHash << " " << Utf8(path)
+                          << std::endl;
+            }
+            worker.Quiesce();
+            worker.Unload();
+            return 0;
+        }
         if (temporary)
         {
             if (result->Definition->Standalone)
@@ -173,7 +225,11 @@ int wmain(int argc, wchar_t **argv)
                 std::cout << warning << std::endl;
             auto path = output / "temporary-maker.png";
             worker.Screenshot({path, {}});
-            wait([&] { return screenshots == 1; });
+            wait(
+                [&]
+                {
+                    return screenshots == 1;
+                });
             if (!fs::is_regular_file(path))
                 throw std::runtime_error("No ZIP preview frame.");
             std::cout << "PASS: temporary maker " << result->Definition->CardHash << " " << Utf8(path) << std::endl;

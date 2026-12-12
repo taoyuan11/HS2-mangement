@@ -287,6 +287,8 @@ namespace hs2
         std::shared_ptr<GpuMeshData> Mesh;
         std::vector<std::shared_ptr<GpuMaterialData>> Materials;
         std::shared_ptr<const GpuTextureData> Diffuse;
+        // 独立管线直接采样来自包内材质的线性法线和表面属性贴图。
+        std::shared_ptr<const GpuTextureData> NormalMap, SurfaceMap;
         std::vector<NativeSceneNode *> Bones;
         std::vector<float> BlendWeights;
         bool Enabled = true;

@@ -119,6 +119,31 @@ namespace hs2
                                                       std::stop_token cancellation, bool cacheClothingStates,
                                                       const PreparedCharacter *reuse)
     {
+        try
+        {
+            return PrepareFromCatalog(card, draft, visibility, progress, cancellation, cacheClothingStates, reuse);
+        }
+        catch (const Cancelled &)
+        {
+            throw;
+        }
+        catch (const std::exception &error)
+        {
+            CheckCancelled(cancellation);
+            if (!catalog_.Imported())
+                throw;
+            // 旧库的可选资源可能被移走，或当前卡引用了缺失的原版部件。保留草稿，独立重建场景。
+            catalog_.UseBuiltin(error.what());
+            return PrepareFromCatalog(card, draft, visibility, progress, cancellation, cacheClothingStates, nullptr);
+        }
+    }
+
+    PreparedCharacter NativeCharacterService::PrepareFromCatalog(const CardRecord &card, const CharacterDocument *draft,
+                                                                 CharacterPreviewVisibility visibility,
+                                                                 Progress progress, std::stop_token cancellation,
+                                                                 bool cacheClothingStates,
+                                                                 const PreparedCharacter *reuse)
+    {
         CheckCancelled(cancellation);
         if (!reuse)
         {
@@ -146,9 +171,11 @@ namespace hs2
                             ProgressRange(progress, 200, 300), cancellation);
         if (progress)
             progress({300, 1000, "读取人物参数与扩展数据"});
+        if (catalog_.Builtin())
+            return Independent(card, std::move(document), visibility, progress, cancellation);
         MakerProfile profile(game_);
         if (profile.Builtin)
-            return Independent(card, std::move(document), visibility, progress, cancellation);
+            throw std::runtime_error("可选场景资源已变更");
         auto definition = std::make_shared<CharacterDefinition>();
         definition->Name = card.Name;
         definition->Sex = document.Sex();
@@ -210,7 +237,8 @@ namespace hs2
         unlockedFlag.Number = unlocked ? 1 : 0;
         definition->Hair.Children.push_back(unlockedFlag);
         if (!shapes_)
-            shapes_ = std::make_shared<NativeShapeRig>(profile.Imported ? profile.Root / "rig.shapes" : game_, unlocked);
+            shapes_ =
+                std::make_shared<NativeShapeRig>(profile.Imported ? profile.Root / "rig.shapes" : game_, unlocked);
         unlocked_ = unlocked;
         auto &shapes = *shapes_;
         auto assets = reuse ? reuse->Assets

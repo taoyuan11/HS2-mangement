@@ -21,15 +21,19 @@ namespace hs2
     GraphicsDevice::GraphicsDevice(bool software) : owner_(std::this_thread::get_id())
     {
         constexpr D3D_FEATURE_LEVEL levels[]{D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
-        auto result = D3D11CreateDevice(nullptr, software ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE, nullptr,
-                                        D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 2, D3D11_SDK_VERSION, &device_,
-                                        nullptr, &context_);
-        if (result == E_INVALIDARG)
+        auto create = [&](D3D_DRIVER_TYPE driver)
         {
-            result = D3D11CreateDevice(nullptr, software ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE, nullptr,
-                                       D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels + 1, 1, D3D11_SDK_VERSION, &device_,
-                                       nullptr, &context_);
-        }
+            auto result = D3D11CreateDevice(nullptr, driver, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 2,
+                                            D3D11_SDK_VERSION, &device_, nullptr, &context_);
+            if (result == E_INVALIDARG)
+                result = D3D11CreateDevice(nullptr, driver, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels + 1, 1,
+                                           D3D11_SDK_VERSION, &device_, nullptr, &context_);
+            return result;
+        };
+        // 远程桌面或缺少兼容驱动时仍可使用 Windows 自带的 D3D11 软件设备。
+        auto result = software ? create(D3D_DRIVER_TYPE_WARP) : create(D3D_DRIVER_TYPE_HARDWARE);
+        if (!software && FAILED(result))
+            result = create(D3D_DRIVER_TYPE_WARP);
         CheckHResult(result, "D3D11CreateDevice");
     }
 

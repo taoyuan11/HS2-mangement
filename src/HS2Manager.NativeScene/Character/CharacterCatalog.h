@@ -22,6 +22,9 @@ namespace hs2
         CharacterCatalog(std::filesystem::path game, std::filesystem::path data, std::filesystem::path tpk,
                          PreviewResources resources = {});
         ~CharacterCatalog();
+        bool Builtin() const;
+        bool Imported() const;
+        void UseBuiltin(std::string reason);
         CharacterCatalog(const CharacterCatalog &) = delete;
         CharacterCatalog &operator=(const CharacterCatalog &) = delete;
         void Load(Progress progress = {}, std::stop_token cancellation = {});

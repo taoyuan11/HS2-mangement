@@ -197,6 +197,9 @@ namespace
     void ExportChecks(const fs::path &root)
     {
         auto game = root / L"ExportGame", output = root / L"Exports";
+        std::vector<std::string> pluginWarnings;
+        Check(PluginFileIndex::Scan(game / L"BepInEx/plugins", pluginWarnings).empty() && pluginWarnings.empty(),
+              "optional plugin directory incorrectly reported as missing");
         fs::create_directories(game / L"UserData" / L"chara" / L"female");
         fs::create_directories(game / L"mods");
         fs::create_directories(game / L"BepInEx" / L"plugins");

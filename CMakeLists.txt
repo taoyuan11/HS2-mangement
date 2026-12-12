@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.24)
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
+set_property(
+    DIRECTORY
+    APPEND
+    PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION"
+)
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" HS2_VERSION LIMIT_COUNT 1)
 project(
     HS2ManagerNative
@@ -77,6 +81,7 @@ if(BUILD_TESTING)
     target_include_directories(hs2_preview_visibility_checks PRIVATE src/HS2Manager.NativeApp)
     target_link_libraries(hs2_preview_visibility_checks PRIVATE hs2_character hs2_rendering)
     target_compile_options(hs2_preview_visibility_checks PRIVATE /utf-8 /W4 /EHsc)
+    set_property(TARGET hs2_preview_visibility_checks PROPERTY VS_GLOBAL_Link_MinimalRebuildFromTracking false)
     add_executable(hs2_startup_checks tests/HS2Manager.CppUiChecks/DataLocationChecks.cpp)
     target_link_libraries(hs2_startup_checks PRIVATE hs2_startup)
     target_compile_options(hs2_startup_checks PRIVATE /utf-8 /W4 /EHsc)

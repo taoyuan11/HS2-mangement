@@ -4,6 +4,7 @@
 #include "Library/StandaloneLibrary.h"
 #include "Pipeline/NativeFramePipeline.h"
 #include "Runtime/CharacterRuntime.h"
+#include "Preview/TemporaryPreviewSession.h"
 #include <iostream>
 
 using namespace hs2;
@@ -28,7 +29,7 @@ namespace
         for (auto node : scene.Root->Traverse())
             if (node->Name == "cf_J_Head" || node->Name == "cm_J_Head")
             {
-                auto head = Add(node->Position(), {0, .65f, .05f});
+                auto head = Add(node->Position(), {0, scene.Definition->Standalone ? .12f : .65f, .05f});
                 return Json::array({view("front", center, {0, 0, distance}), view("side", center, {distance, 0, 0}),
                                     view("back", center, {0, 0, -distance}), view("face", head, {0, 0, 5.94f})});
             }
@@ -39,37 +40,12 @@ namespace
     {
         return {v.at("x"), v.at("y"), v.at("z")};
     }
-}
 
-int wmain(int argc, wchar_t **argv)
-{
-    try
+    void RenderCard(const fs::path &library, const fs::path &runtime, const fs::path &output,
+                    const std::wstring &option, const CardRecord &card, PreviewResources resources)
     {
-        if (argc < 4 || argc > 5)
-            throw std::invalid_argument(
-                "Usage: HS2MakerRender <library> <card.png> <new-output> [720|1080|2160|fixture.json]");
-        CheckHResult(CoInitializeEx(nullptr, COINIT_MULTITHREADED), "COM");
-
-        struct Apartment
-        {
-            ~Apartment()
-            {
-                CoUninitialize();
-            }
-        } apartment;
-
-        fs::path library = fs::canonical(argv[1]), input = fs::canonical(argv[2]), output = fs::absolute(argv[3]);
-        wchar_t executable[32768]{};
-        auto length = GetModuleFileNameW(nullptr, executable, 32768);
-        if (!length || length == 32768)
-            throw std::runtime_error("无法定位渲染程序");
-        fs::path runtime = fs::path(executable).parent_path(), data = runtime / "Data";
-        if (!ResourceContext::Initialized(library))
-            throw std::invalid_argument("请指定已初始化的独立库");
-        if (fs::exists(output))
-            throw std::invalid_argument("请指定尚不存在的新输出目录");
-        const std::wstring option = argc == 5 ? argv[4] : L"2160";
         const bool supplied = fs::path(option).extension() == L".json";
+        auto input = Path(card.Path), data = runtime / "Data";
         auto hash = HashFile(input);
         int height = 2160;
         Json fixture;
@@ -90,18 +66,26 @@ int wmain(int argc, wchar_t **argv)
         int width = height * 16 / 9;
         if (supplied && fixture.at("Width") != width)
             throw std::invalid_argument("无效的输出宽高比");
-        auto card = CardParser().Parse(input);
         if (card.Status != CardStatus::Valid)
             throw std::runtime_error(card.Error);
         if (!fs::create_directories(output))
             throw std::runtime_error("无法创建新输出目录");
-        NativeCharacterService service(library, data, runtime / "classdata.tpk");
+        NativeCharacterService service(library, data, runtime / "classdata.tpk", resources);
         auto prepared = service.Prepare(card);
         auto &scene = *prepared.Scene;
         auto &d = *scene.Definition;
-        std::cout << "motion=" << d.MotionState << " renderers=" << scene.Renderers.size() << std::endl;
         NativeCharacterRuntime player(prepared.Scene, prepared.Assets, runtime / "native/win-x64");
-        player.Update(0);
+        float time = 0;
+        if (d.Standalone && supplied)
+        {
+            auto motion = fixture.value("Motion", d.MotionState);
+            if (motion != "idle" && motion != "mannequin" && motion != "wave" && motion != "look")
+                throw std::invalid_argument("不支持的独立动作");
+            player.Motion({"builtin", motion});
+            time = fixture.value("Time", 0.f);
+        }
+        std::cout << "motion=" << d.MotionState << " renderers=" << scene.Renderers.size() << std::endl;
+        player.Update(time);
         NativeRenderCamera camera;
         camera.Near = supplied ? fixture.at("Near").get<float>() : d.Environment.Camera.Float("near clip plane", .08f);
         camera.Far = supplied ? fixture.at("Far").get<float>() : d.Environment.Camera.Float("far clip plane", 1000);
@@ -110,8 +94,9 @@ int wmain(int argc, wchar_t **argv)
         camera.Target = {0, 15.9255455f, -.2183166f};
         auto step = [&]()
         {
-            player.AdvanceFrame(1.f / 30, 0);
-            PoseCharacterFace(scene, 1);
+            player.AdvanceFrame(1.f / 30, time);
+            if (!d.Standalone)
+                PoseCharacterFace(scene, 1);
         };
         if (!d.Standalone)
         {
@@ -128,7 +113,7 @@ int wmain(int argc, wchar_t **argv)
                        {"Height", height},  {"Near", camera.Near},
                        {"Far", camera.Far}, {"Motion", d.MotionState},
                        {"Frames", 48},      {"Views", AutoViews(scene, width, height)}};
-        GraphicsDevice graphics;
+        GraphicsDevice graphics(fixture.value("Software", false));
         NativeFramePipeline pipeline(graphics, scene, *prepared.Assets);
         auto render = [&](const std::string &name)
         {
@@ -169,11 +154,79 @@ int wmain(int argc, wchar_t **argv)
         if (HashFile(input) != fixture.at("CardHash").get<std::string>())
             throw std::runtime_error("Card changed during rendering");
         WriteJson(output / "fixture.json", fixture);
+        auto parts = Json::array();
+        for (auto &p : d.Parts)
+            if (p->Role == "hair" || p->Role == "clothes" || p->Role == "accessory")
+                parts.push_back({{"role", p->Role},
+                                 {"slot", p->Slot},
+                                 {"asset", p->Prefab.Asset},
+                                 {"builtin", p->Prefab.Bundle == "builtin"},
+                                 {"coveredBy", p->CoveredBySlot},
+                                 {"visible", std::any_of(scene.Renderers.begin(), scene.Renderers.end(),
+                                                         [&](const auto &r)
+                                                         {
+                                                             return r->Part == p && r->Visible();
+                                                         })}});
         WriteJson(output / "scope.json", {{"cameraSource", supplied ? "fixture" : "geometry"},
                                           {"builtin", d.Standalone},
+                                          {"parts", parts},
                                           {"motion", d.MotionState},
                                           {"diagnostics", scene.Diagnostics},
                                           {"renderers", scene.Renderers.size()}});
+    }
+}
+
+int wmain(int argc, wchar_t **argv)
+{
+    try
+    {
+        if (argc < 4 || argc > 5)
+            throw std::invalid_argument(
+                "Usage: HS2MakerRender <library> <card.png|archive> <new-output> [720|1080|2160|fixture.json]");
+        CheckHResult(CoInitializeEx(nullptr, COINIT_MULTITHREADED), "COM");
+
+        struct Apartment
+        {
+            ~Apartment()
+            {
+                CoUninitialize();
+            }
+        } apartment;
+
+        fs::path library = fs::canonical(argv[1]), input = fs::canonical(argv[2]), output = fs::absolute(argv[3]);
+        wchar_t executable[32768]{};
+        auto length = GetModuleFileNameW(nullptr, executable, 32768);
+        if (!length || length == 32768)
+            throw std::runtime_error("无法定位渲染程序");
+        fs::path runtime = fs::path(executable).parent_path(), data = runtime / "Data";
+        if (!ResourceContext::Initialized(library))
+            throw std::invalid_argument("请指定已初始化的独立库");
+        if (fs::exists(output))
+            throw std::invalid_argument("请指定尚不存在的新输出目录");
+        const std::wstring option = argc == 5 ? argv[4] : L"2160";
+        const bool supplied = fs::path(option).extension() == L".json";
+        if (_wcsicmp(input.extension().c_str(), L".png") == 0)
+            RenderCard(library, runtime, output, option, CardParser().Parse(input), {});
+        else
+        {
+            if (supplied)
+                throw std::invalid_argument("压缩包验证需指定输出分辨率");
+            auto session = TemporaryPreviewSession::Open(input, library, data, runtime / "native/win-x64/7z.dll");
+            if (!fs::create_directories(output))
+                throw std::runtime_error("无法创建新输出目录");
+            Json cards = Json::array();
+            for (auto &item : session->Cards)
+            {
+                auto folder = "card-" + std::to_string(cards.size() + 1);
+                std::cout << folder << std::endl;
+                RenderCard(library, runtime, output / folder, option, item.Card, item.Resources);
+                cards.push_back({{"directory", folder},
+                                 {"path", Utf8(item.Relative)},
+                                 {"hash", HashFile(Path(item.Card.Path))},
+                                 {"mods", item.Resources->Index.Files.size()}});
+            }
+            WriteJson(output / "archive.json", {{"cards", cards}, {"warnings", session->Warnings}});
+        }
         return 0;
     }
     catch (const std::exception &e)

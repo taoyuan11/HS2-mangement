@@ -1,6 +1,10 @@
 #include "Character/MakerProfile.h"
 #include "Character/CharacterCatalog.h"
 #include "Character/CharacterAssembly.h"
+#include "Character/IndependentAssets.h"
+#include "Character/IndependentDress.h"
+#include "Character/IndependentWearable.h"
+#include "Character/IndependentFitting.h"
 #include "Archive/ZipArchive.h"
 #include "Mods/ModIndex.h"
 #include <Windows.h>
@@ -801,6 +805,26 @@ namespace hs2
 
     CharacterCatalog::~CharacterCatalog() = default;
 
+    bool CharacterCatalog::Builtin() const
+    {
+        return impl_->Profile.Builtin;
+    }
+
+    bool CharacterCatalog::Imported() const
+    {
+        return impl_->Profile.Imported;
+    }
+
+    void CharacterCatalog::UseBuiltin(std::string reason)
+    {
+        auto &p = *impl_;
+        p.Profile.UseBuiltin(std::move(reason));
+        p.Loaded = p.ManifestLoaded = false;
+        p.Manifest.clear();
+        p.Exports.clear();
+        p.DependencyPaths.clear();
+    }
+
     void CharacterCatalog::Load(Progress progress, std::stop_token cancellation)
     {
         LoadStages(progress, progress, progress, cancellation);
@@ -822,6 +846,8 @@ namespace hs2
         auto directory = p.Profile.Bundles / "list/characustom";
         if (p.Profile.Builtin)
         {
+            if (!p.Profile.Warning.empty())
+                p.Warnings.push_back(p.Profile.Warning);
             auto add = [&](int category, int id, std::string name, std::string asset)
             {
                 NativeAssetEntry e;
@@ -843,23 +869,37 @@ namespace hs2
                 add(cat, 2, "环顾", "look");
                 add(cat, 3, "招手", "wave");
             }
-            add(300, 0, "短发", "short01");
-            add(300, 1, "波波头", "bob02");
-            add(300, 2, "长发", "long01");
-            add(300, 3, "马尾", "ponytail01");
-            for (int cat : {140, 141, 240, 241, 147, 247})
+            auto styles = [&](int category, int first, std::span<const independent::Style> list)
+            {
+                if (first)
+                    add(category, 0, "无", "p_dummy");
+                for (auto &style : list)
+                    add(category, first++, style.Name, style.Mesh);
+            };
+            styles(300, 0, independent::Hair);
+            for (int cat : {140, 141, 240, 241})
+                styles(cat, 1, cat < 200 ? independent::Male : independent::Female);
+            add(240, independent::MandarinDress, "立领绣花裙", "mandarin");
+            for (int cat : {147, 247})
+                styles(cat, 1, independent::Shoes);
+            for (int i = 0; i < independent::Brows; ++i)
+                add(314, i, "眉形 " + std::to_string(i + 1), independent::Brow(i));
+            for (int i = 0; i < independent::Lashes; ++i)
+                add(315, i, "睫毛 " + std::to_string(i + 1), independent::Lash(i));
+            for (int cat : {316, 320, 322})
             {
                 add(cat, 0, "无", "p_dummy");
-                add(cat, 1, "日常款", "casualsuit01");
-                if (cat % 100 != 47)
-                    add(cat, 2, "休闲款", "casualsuit02");
+                add(cat, 1, cat == 316 ? "眼影" : cat == 320 ? "腮红" : "唇色", "makeup");
             }
             for (int cat : {301, 302, 303})
                 add(cat, 1, "发型组件模板", "hair_part");
             for (int cat : {142, 143, 144, 145, 146, 242, 243, 244, 245, 246})
                 add(cat, 1, "服装组件模板", "clothing_part");
-            for (int cat = 351; cat <= 363; ++cat)
-                add(cat, 1, "礼帽", "fedora01");
+            add(243, independent::StrapShorts, "斜带打底裤", "strap_shorts");
+            add(245, independent::Tights, "薄连裤袜", "tights");
+            add(351, 1, "礼帽", "fedora01");
+            add(361, independent::Bangle, "金属手镯", "bangle");
+            entries.back().Values["Parent"] = "N_Wrist_L";
         }
         else if (!fs::is_directory(directory))
             throw std::runtime_error("Game character lists are missing.");
@@ -1130,7 +1170,7 @@ namespace hs2
             p.DependencyPaths[key] = result;
             return result;
         }
-        if (!p.ManifestLoaded)
+        if (!p.ManifestLoaded && !p.Profile.Builtin)
         {
             for (auto &f : fs::directory_iterator(p.Profile.Bundles))
             {

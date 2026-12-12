@@ -703,6 +703,8 @@ namespace hs2
                                              : scene.Definition->Visibility.Accessories &&
                                                    (!p->Definition->Parameters.Has("show") ||
                                                     p->Definition->Parameters.Float("show") != 0);
+            if (scene.Definition->Standalone && p->Definition->CoveredBySlot >= 0)
+                visible &= !scene.Definition->Visibility.ClothesVisible(p->Definition->CoveredBySlot);
             if (role == "accessory" && !scene.Definition->ClothingStates.empty())
             {
                 auto const &hidden =

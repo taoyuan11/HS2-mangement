@@ -10,6 +10,11 @@ add_library(
     "${CMAKE_CURRENT_LIST_DIR}/Assets/MonoSchema.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/Character/CharacterPreparation.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/Character/IndependentCharacter.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/Character/IndependentAppearance.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/Character/IndependentTexture.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/Character/IndependentWearable.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/Character/IndependentFitting.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/Character/IndependentDress.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/Tools/MakerImport.cpp"
 )
 target_compile_features(hs2_character PUBLIC cxx_std_20)
@@ -20,7 +25,9 @@ add_executable(HS2MakerImport "${CMAKE_CURRENT_LIST_DIR}/Tools/MakerImportMain.c
 target_compile_options(HS2MakerImport PRIVATE /utf-8 /W4 /EHsc)
 target_link_libraries(HS2MakerImport PRIVATE hs2_character)
 if(BUILD_TESTING)
-    add_executable(hs2_catalog_checks "${CMAKE_CURRENT_LIST_DIR}/../../tests/HS2Manager.CppSceneChecks/CatalogChecks.cpp")
+    add_executable(
+        hs2_catalog_checks "${CMAKE_CURRENT_LIST_DIR}/../../tests/HS2Manager.CppSceneChecks/CatalogChecks.cpp"
+    )
     target_compile_options(hs2_catalog_checks PRIVATE /utf-8 /W4 /EHsc)
     target_link_libraries(hs2_catalog_checks PRIVATE hs2_character)
     add_test(NAME character_catalog COMMAND hs2_catalog_checks "${CMAKE_CURRENT_LIST_DIR}/Resources/classdata.tpk")

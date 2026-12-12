@@ -48,6 +48,7 @@ namespace hs2
         std::vector<float> Adjustments, Colors;
         std::vector<bool> HideOptions;
         Parameter List, Parameters;
+        int CoveredBySlot = -1;
     };
 
     struct EmbeddedTextureReference

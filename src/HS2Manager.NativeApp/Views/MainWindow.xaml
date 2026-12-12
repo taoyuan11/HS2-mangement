@@ -861,11 +861,11 @@
                                 ToolTipService.ToolTip="保存截图（Ctrl+S）"/>
                             <Button
                                 x:Name="ImportMakerButton"
-                                Content="导入捏人资源…"
+                                Content="可选场景资源…"
                                 IsEnabled="{Binding IsIdle}"
                                 Visibility="{Binding CanImportMaker, Converter={StaticResource BoolVisible}}"
                                 Margin="10,0,0,0"
-                                ToolTipService.ToolTip="选择包含 abdata 和 HoneySelect2_Data 的 HS2 游戏根目录"/>
+                                ToolTipService.ToolTip="可从已有安装导入场景资源。内置预览无需游戏文件。"/>
                         </StackPanel>
                         <Grid Margin="0,0,12,0" Grid.Column="0">
                             <Grid.ColumnDefinitions>
