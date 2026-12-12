@@ -30,7 +30,7 @@ $required = @(
     'licenses/WindowsAppSDK-LICENSE.txt', 'licenses/WindowsAppSDK-NOTICE.txt'
 )
 if (!$DevelopmentOutput) {
-    $required += 'package-info.json'
+    $required += 'package-info.json', 'HS2Agent.exe'
     . (Join-Path $PSScriptRoot '../build/Version.ps1')
     $version = Get-AppVersion
     $infoPath = Join-Path $root 'package-info.json'
@@ -206,9 +206,13 @@ foreach ($file in Get-PackageFiles $root) {
     if (!$DevelopmentOutput -and (Test-UnusedRuntimeLanguageFile $relative)) {
         $failures.Add("Unused runtime language resource: $relative")
     }
+    if ($file.Name -eq 'HS2Agent.exe' -and ($DevelopmentOutput -or $relative -ne 'HS2Agent.exe' -or
+            $file.VersionInfo.InternalName -ne 'HS2LegacyAgentNotice' -or $file.VersionInfo.ProductVersion -ne $version)) {
+        $failures.Add("Only the current legacy update notice is allowed: $relative")
+    }
     if ($file.Name -in @('concrt140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll', 'msvcp140_codecvt_ids.dll',
             'vccorlib140.dll', 'vcruntime140_threads.dll', 'hs2-manager-64.png',
-            'HS2Agent.exe', 'AI-INSTALL.md', 'agent.example.json', 'agent.mcp.example.toml') -or
+            'AI-INSTALL.md', 'agent.example.json', 'agent.mcp.example.toml') -or
         $relative -match '^skills[\\/]hs2-card-agent[\\/]|^docs[\\/](validation[\\/])?AI-CARD-.*\.md$') {
         $failures.Add("Unused runtime/resource: $relative")
     }

@@ -32,6 +32,13 @@ target_compile_definitions(
 )
 target_compile_options(HS2Updater PRIVATE /utf-8 /W4 /EHsc)
 target_link_libraries(HS2Updater PRIVATE winhttp bcrypt shell32)
+
+# 1.5.0 至 1.5.7 的主程序和安装助手都会检查 HS2Agent.exe。仅在发布时使用旧文件名。
+add_executable(HS2LegacyAgentNotice LegacyAgentNotice.cpp LegacyAgentNotice.rc)
+target_include_directories(HS2LegacyAgentNotice PRIVATE "${CMAKE_BINARY_DIR}/generated")
+target_compile_options(HS2LegacyAgentNotice PRIVATE /utf-8 /W4)
+set_property(TARGET HS2LegacyAgentNotice PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 if(BUILD_TESTING)
     add_executable(hs2_update_checks ../../tests/HS2Manager.CppUpdateChecks/Checks.cpp)
     target_compile_features(hs2_update_checks PRIVATE cxx_std_20)

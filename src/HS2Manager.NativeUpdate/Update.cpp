@@ -413,9 +413,9 @@ namespace hs2::update
                 HashFile(package / relative, stop) != Lower(entry.at("SHA256").get<std::string>()))
                 throw std::runtime_error("包内文件校验失败：" + Utf8(relative));
         }
-        for (auto name : {"hs2manager.exe", "hs2updater.exe", "package-info.json"})
-            if (!names.contains(name))
-                throw std::runtime_error("更新包缺少必要文件。");
+        for (auto name : {"HS2Manager.exe", "HS2Updater.exe", "package-info.json"})
+            if (!names.contains(Lower(name)))
+                throw std::runtime_error(std::string("更新包缺少必要文件：") + name);
         names.insert("package-files.json");
         for (auto const &entry : fs::recursive_directory_iterator(package))
         {

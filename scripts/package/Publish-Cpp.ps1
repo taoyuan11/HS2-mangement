@@ -132,6 +132,9 @@ try {
         $copySources.Add($file.FullName)
         $copyTargets.Add((Join-Path $staging $relative))
     }
+    # 旧版更新器要求此路径同时出现在 ZIP 和文件清单中。只从本次构建取兼容提示程序。
+    $copySources.Add((Join-Path $build.BuildDirectory 'modules/src/HS2Manager.NativeUpdate/Release/HS2LegacyAgentNotice.exe'))
+    $copyTargets.Add((Join-Path $staging 'HS2Agent.exe'))
     $data = Join-Path $staging 'Data'
     New-Item -ItemType Directory -Path $data -Force | Out-Null
     '本目录用于保存本机人物库、设置、封面、备份和日志。请整体备份。NAS 安装自动迁移到本机 LocalAppData。' | Set-Content -LiteralPath (Join-Path $data 'README.txt') -Encoding UTF8
@@ -167,6 +170,13 @@ try {
         }
         [IO.File]::Move($archiveStaging, $archive)
         & (Join-Path $PSScriptRoot 'New-UpdateManifest.ps1') -Archive $archive -Version $version
+        if (!$SkipTests) {
+            $checker = Join-Path $build.BuildDirectory 'modules/src/HS2Manager.NativeUpdate/Release/hs2_update_checks.exe'
+            & $checker --archive $archive
+            if ($LASTEXITCODE -ne 0) {
+                throw '更新包解压或旧版兼容性校验失败。'
+            }
+        }
         Write-Output "便携压缩包：$archive"
     }
     Write-Output "纯 C++ 便携目录：$destination"

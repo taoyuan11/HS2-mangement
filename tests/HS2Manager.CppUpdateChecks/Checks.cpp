@@ -1,4 +1,5 @@
 #include "Update.h"
+#include "AppVersion.h"
 #include "third_party/json.hpp"
 #include "Archive/ZipArchive.h"
 #include <fstream>
@@ -191,6 +192,23 @@ int wmain(int argc, wchar_t **argv)
     fs::path cache;
     try
     {
+        if (argc == 3 && std::wstring(argv[1]) == L"--archive")
+        {
+            fs::path archive(argv[2]);
+            Release release;
+            release.Version = HS2_VERSION;
+            release.ArchiveName = Utf8(archive.filename());
+            release.Bytes = fs::file_size(archive);
+            ApplyManifest(release, ReadText(archive.parent_path() / L"update.json"));
+            Extract(release, archive, root);
+            // Extract 已验证清单、文件哈希和未登记文件。另查旧客户端固定要求的根目录文件。
+            for (auto name : {"HS2Manager.exe", "HS2Agent.exe", "HS2Updater.exe", "package-info.json"})
+                if (!fs::is_regular_file(root / name) || fs::file_size(root / name) == 0)
+                    throw std::runtime_error(std::string("Missing file required by 1.5.0-1.5.7: ") + name);
+            fs::remove_all(root);
+            std::cout << "PASS: release ZIP, update manifest and legacy updater requirements\n";
+            return 0;
+        }
         Require(Version::Parse("1.10.0") > Version::Parse("1.9.0"), "Numeric version comparison");
         for (auto text : {"1.2", "1.2.3.4", "01.2.3", "1.-1.3", "1.2.65536", "1.2.3-rc1"})
             Reject(
@@ -270,6 +288,25 @@ int wmain(int argc, wchar_t **argv)
         WriteText(install / L"Data.startup-backup-1/keep", "backup");
         WriteText(install / L"agent.json", "user config");
         ValidatePackage(package, "1.10.0");
+        auto files = ReadText(package / L"package-files.json");
+        auto incomplete = Json::parse(files);
+        std::erase_if(incomplete.get_ref<Json::array_t &>(),
+                      [](Json const &entry)
+                      {
+                          return entry.at("Path") == "HS2Updater.exe";
+                      });
+        WriteText(package / L"package-files.json", incomplete.dump());
+        try
+        {
+            ValidatePackage(package, "1.10.0");
+            throw std::logic_error("Missing updater accepted");
+        }
+        catch (std::runtime_error const &error)
+        {
+            Require(std::string(error.what()).find("HS2Updater.exe") != std::string::npos,
+                    "Missing file diagnostic must name the updater");
+        }
+        WriteText(package / L"package-files.json", files);
         auto firstRequest = PrepareLaunch(install, package, data);
         auto firstContents = ReadText(firstRequest);
         auto secondRequest = PrepareLaunch(install, package, data / L"another-library");
