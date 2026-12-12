@@ -10,12 +10,13 @@ add_library(
     "${CMAKE_CURRENT_LIST_DIR}/Assets/MonoSchema.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/Character/CharacterPreparation.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/Character/IndependentCharacter.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/Tools/MakerImport.cpp"
 )
 target_compile_features(hs2_character PUBLIC cxx_std_20)
 target_include_directories(hs2_character PUBLIC "${CMAKE_CURRENT_LIST_DIR}")
 target_compile_options(hs2_character PRIVATE /utf-8 /W4 /EHsc /fp:precise)
 target_link_libraries(hs2_character PUBLIC hs2_scene hs2_core hs2_archive hs2_core_components windowscodecs ole32)
-add_executable(HS2MakerImport "${CMAKE_CURRENT_LIST_DIR}/Tools/MakerImport.cpp")
+add_executable(HS2MakerImport "${CMAKE_CURRENT_LIST_DIR}/Tools/MakerImportMain.cpp")
 target_compile_options(HS2MakerImport PRIVATE /utf-8 /W4 /EHsc)
 target_link_libraries(HS2MakerImport PRIVATE hs2_character)
 if(BUILD_TESTING)

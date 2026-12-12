@@ -1,8 +1,8 @@
+#include "Tools/MakerImport.h"
 #include "Animation/ShapeRig.h"
 #include "Environment/EnvironmentReader.h"
 #include "Library/StandaloneLibrary.h"
 #include "Serialization/CliMetadata.h"
-#include <iostream>
 
 using namespace hs2;
 
@@ -21,31 +21,40 @@ namespace
         return result;
     }
 
-    void Import(const fs::path &game, const fs::path &target)
+    void CheckSource(const fs::path &game)
     {
-        auto bundles = game / "abdata", scene = game / "HoneySelect2_Data";
-        CheckMakerLighting(game);
         for (auto file :
              {"abdata/abdata", "abdata/chara/oo_base.unity3d", "HoneySelect2_Data/globalgamemanagers",
               "HoneySelect2_Data/globalgamemanagers.assets", "HoneySelect2_Data/Managed/Assembly-CSharp.dll"})
             if (!fs::is_regular_file(game / file))
                 throw std::runtime_error(std::string("缺少捏人资源 ") + file);
-        auto copy = [&](const fs::path &source, const fs::path &destination)
+        CheckMakerLighting(game);
+    }
+
+    void Import(const fs::path &game, const fs::path &target, const Progress &progress, std::stop_token stop)
+    {
+        auto bundles = game / "abdata", scene = game / "HoneySelect2_Data";
+        std::vector<std::pair<fs::path, fs::path>> files;
+        std::uintmax_t bytes = 0;
+        auto add = [&](const fs::path &source, const fs::path &destination)
         {
-            if (!Within(fs::canonical(source), game) || !Within(destination, target))
+            CheckCancelled(stop);
+            auto path = fs::canonical(source);
+            if (!Within(path, game) || !Within(destination, target))
                 throw std::runtime_error("资源路径超出导入范围");
-            fs::create_directories(destination.parent_path());
-            fs::copy_file(source, destination);
-            if (HashFile(source) != HashFile(destination))
-                throw std::runtime_error("资源校验失败 " + Utf8(source.filename()));
+            bytes += fs::file_size(path);
+            files.emplace_back(path, destination);
         };
-        std::cout << "正在转换骨骼形变和类型信息" << std::endl;
+        if (progress)
+            progress({0, 0, "正在转换骨骼形变和类型信息"});
+        CheckCancelled(stop);
         auto shape = target / "rig.shapes";
         WriteAtomic(shape, NativeShapeRig(game).ExportRecipes());
         NativeShapeRig check(shape);
         for (auto &file : fs::directory_iterator(scene / "Managed"))
             if (file.is_regular_file() && file.path().extension() == ".dll")
             {
+                CheckCancelled(stop);
                 metadata::Assembly module(file.path());
                 if (module.Managed)
                 {
@@ -54,27 +63,31 @@ namespace
                     metadata::Assembly verify(dest, metadata::Assembly::SchemaOnly{});
                 }
             }
-        std::cout << "正在导入捏人环境和灯光" << std::endl;
+        if (progress)
+            progress({0, 0, "正在检查捏人环境和灯光"});
         for (auto name : {"UserData/setup.xml", "UserData/config/system.xml", "UserData/custom/customscene.dat",
                           "DHH_Data/UserSetting.ini", "DHH_Data/GraphicSetting.dhs", "DHH_Data/ModData/dhpost",
                           "BepInEx/config/BetterAA.cfg"})
             if (fs::is_regular_file(game / name))
-                copy(game / name, target / name);
+                add(game / name, target / name);
         if (fs::is_directory(game / "DHH_Data/LutTextures"))
             for (auto &file : fs::directory_iterator(game / "DHH_Data/LutTextures"))
                 if (file.is_regular_file() && file.path().extension() == ".png")
-                    copy(file.path(), target / "DHH_Data/LutTextures" / file.path().filename());
+                    add(file.path(), target / "DHH_Data/LutTextures" / file.path().filename());
         auto plugins = game / "BepInEx/plugins";
         if (fs::is_regular_file(plugins / "IllusionFixes/HS2_Fix_GravityAdjust.dll"))
             WriteAtomic(target / "gravity", Bytes{1});
         if (fs::is_directory(plugins))
             for (const auto &entry : fs::recursive_directory_iterator(plugins))
+            {
+                CheckCancelled(stop);
                 if (entry.is_regular_file() && entry.path().filename() == "HS2_SliderUnlocker.dll")
                 {
                     WriteAtomic(target / "unlocked", Bytes{1});
                     break;
                 }
-        auto shaders = ExtractUnityBundles(plugins / "HS2_BetterAA.dll", target / "Effects");
+            }
+        auto shaders = ExtractUnityBundles(plugins / "HS2_BetterAA.dll", target / "Effects", stop);
         if (shaders.size() == 1)
             fs::rename(shaders.front(), target / "Antialiasing.unity3d");
         else if (!shaders.empty())
@@ -87,61 +100,88 @@ namespace
                  name.starts_with("sharedassets") || name.starts_with("resources.assets")) &&
                 (file.path().extension().empty() || file.path().extension() == ".assets" ||
                  file.path().extension() == ".resS" || file.path().extension() == ".resource"))
-                copy(file.path(), target / "Scene" / file.path().filename());
+                add(file.path(), target / "Scene" / file.path().filename());
         }
         for (auto name : {"unity default resources", "unity_builtin_extra"})
-            copy(scene / "Resources" / name, target / "Scene/Resources" / name);
-        std::cout << "正在导入人物、服装和动作资源" << std::endl;
+            add(scene / "Resources" / name, target / "Scene/Resources" / name);
+        if (progress)
+            progress({0, 0, "正在检查人物、服装和动作资源"});
         for (auto &file : fs::directory_iterator(bundles))
         {
             auto name = Utf8(file.path().filename());
             if (file.is_regular_file() && file.path().extension().empty() &&
                 (name == "abdata" || name.starts_with("add")))
-                copy(file.path(), target / "Bundles" / file.path().filename());
+                add(file.path(), target / "Bundles" / file.path().filename());
         }
         for (auto name : {"list/customshape.unity3d", "list/expression.unity3d"})
-            copy(bundles / name, target / "Bundles" / name);
+            add(bundles / name, target / "Bundles" / name);
         for (auto group : {"chara", "list/characustom", "custom"})
             for (auto &file : fs::recursive_directory_iterator(bundles / group))
                 if (file.is_regular_file() && file.path().extension() == ".unity3d")
-                    copy(file.path(), target / "Bundles" / file.path().lexically_relative(bundles));
+                    add(file.path(), target / "Bundles" / file.path().lexically_relative(bundles));
+        if (!bytes)
+            throw std::runtime_error("捏人资源文件为空");
+        if (bytes > fs::space(target).available)
+            throw std::runtime_error("磁盘空间不足，导入捏人资源需要 " + std::to_string(bytes / 1048576 + 1) + " MiB");
+        if (progress)
+            progress({0, 0, "正在复制并校验捏人资源"});
+        std::uintmax_t copied = 0;
+        for (const auto &[source, destination] : files)
+        {
+            if (progress)
+                progress({static_cast<int>(1000 * copied / bytes), 1000, "复制并校验 " + Utf8(source.filename())});
+            CheckCancelled(stop);
+            fs::create_directories(destination.parent_path());
+            fs::copy_file(source, destination);
+            if (HashFile(source, stop) != HashFile(destination, stop))
+                throw std::runtime_error("资源校验失败 " + Utf8(source.filename()));
+            copied += fs::file_size(destination);
+        }
         WriteJson(target / "profile.json", {{"format", "hs2manager-maker"}, {"version", 1}});
     }
 }
 
-int wmain(int argc, wchar_t **argv)
+bool hs2::CanOfferMakerImport(const fs::path &source, const fs::path &library)
 {
     try
     {
-        if (argc != 3)
-            throw std::invalid_argument("Usage: HS2MakerImport <source-directory> <initialized-library>");
-        auto source = fs::canonical(argv[1]), library = fs::canonical(argv[2]);
-        if (!ResourceContext::Initialized(library) || SamePath(source, library) || Within(source, library) ||
-            Within(library, source) || !fs::is_directory(library / "Assets") ||
-            !Within(fs::canonical(library / "Assets"), library))
-            throw std::invalid_argument("请指定互不包含的源目录与已初始化的独立库");
-        auto destination = library / "Assets/Maker";
-        if (fs::exists(destination))
-            throw std::runtime_error("捏人资源目录已存在。请先将原目录移至库外备份。");
-        auto staging = library / "Assets" / Path(".maker-" + NewId());
-        if (!fs::create_directory(staging))
-            throw std::runtime_error("无法创建导入暂存目录");
-        try
-        {
-            Import(source, staging);
-            fs::rename(staging, destination);
-        }
-        catch (...)
-        {
-            fs::remove_all(staging);
-            throw;
-        }
-        std::cout << "导入完成。重新打开应用后生效。" << std::endl;
-        return 0;
+        if (!source.is_absolute() || ResourceContext::Initialized(source) || !ResourceContext::Initialized(library) ||
+            fs::exists(library / "Assets/Maker"))
+            return false;
+        CheckSource(source);
+        return true;
     }
-    catch (const std::exception &error)
+    catch (const std::exception &)
     {
-        std::cerr << error.what() << std::endl;
-        return 1;
+        // An offline source or unsupported lighting must not fail card migration.
+        return false;
+    }
+}
+
+void hs2::ImportMakerResources(const fs::path &game, const fs::path &root, Progress progress, std::stop_token stop)
+{
+    CheckCancelled(stop);
+    auto source = fs::canonical(game), library = fs::canonical(root);
+    if (!ResourceContext::Initialized(library) || SamePath(source, library) || Within(source, library) ||
+        Within(library, source) || !fs::is_directory(library / "Assets") ||
+        !Within(fs::canonical(library / "Assets"), library))
+        throw std::invalid_argument("请指定互不包含的源目录与已初始化的独立库");
+    auto destination = library / "Assets/Maker";
+    if (fs::exists(destination))
+        throw std::runtime_error("捏人资源目录已存在。请先将原目录移至库外备份。");
+    CheckSource(source);
+    auto staging = library / "Assets" / Path(".maker-" + NewId());
+    if (!fs::create_directory(staging))
+        throw std::runtime_error("无法创建导入暂存目录");
+    try
+    {
+        Import(source, staging, progress, stop);
+        CheckCancelled(stop);
+        fs::rename(staging, destination);
+    }
+    catch (...)
+    {
+        fs::remove_all(staging);
+        throw;
     }
 }

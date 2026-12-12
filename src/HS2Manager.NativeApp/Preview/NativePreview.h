@@ -12,6 +12,7 @@ namespace hs2::ui
         void Load(CardRecord card, xaml::FrameworkElement view, bool editor,
                   std::optional<CharacterDocument> draft = {}, CharacterPreviewVisibility visibility = {},
                   bool preserveView = false, PreviewResources resources = {}, double progressStart = 0);
+        void Reload(bool preserveView);
         void Update(CharacterDocument draft, CharacterPreviewVisibility visibility);
         void Visibility(CharacterPreviewVisibility visibility);
         void SyncRail(bool reveal = false);

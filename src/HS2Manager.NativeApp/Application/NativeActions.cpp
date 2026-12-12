@@ -277,6 +277,11 @@ namespace hs2::ui
             }
             if (busy_ || closing_)
                 co_return;
+            if (name == L"ImportMaker_Click")
+            {
+                OfferMakerImport();
+                co_return;
+            }
             if (name == L"Duplicates_Click")
             {
                 HideProjects();

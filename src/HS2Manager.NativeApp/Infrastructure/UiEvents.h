@@ -68,6 +68,7 @@ namespace hs2::ui
         {L"MainWindow", L"ActionMainWindow35", L"Click", L"ToggleRail_Click"},
         {L"MainWindow", L"ActionMainWindow36", L"Click", L"ExportModel_Click"},
         {L"MainWindow", L"ScreenshotButton", L"Click", L"Screenshot_Click"},
+        {L"MainWindow", L"ImportMakerButton", L"Click", L"ImportMaker_Click"},
         {L"MainWindow", L"ActionMainWindow37", L"Click", L"ClosePreview_Click"},
         {L"MainWindow", L"PreviewRail", L"SelectionChanged", L"PreviewRail_Selected"},
         {L"MainWindow", L"Viewport", L"SizeChanged", L"Viewport_SizeChanged"},

@@ -4,6 +4,7 @@
 #include "CreationRender.h"
 #include "Library/StandaloneLibrary.h"
 #include "Model/ModelExportInternal.h"
+#include "Tools/MakerImport.h"
 #include <iostream>
 
 using namespace hs2;
@@ -14,6 +15,51 @@ namespace
     {
         if (!ok)
             throw std::runtime_error(message);
+    }
+
+    void CheckMakerUpgrade(const fs::path &source, const fs::path &lib)
+    {
+        auto assets = lib / "Assets";
+        Check(!CanOfferMakerImport({}, lib) && !CanOfferMakerImport(source, lib), "offered missing maker files");
+        for (auto file : {"abdata/abdata", "abdata/chara/oo_base.unity3d", "HoneySelect2_Data/globalgamemanagers",
+                          "HoneySelect2_Data/globalgamemanagers.assets",
+                          "HoneySelect2_Data/Managed/Assembly-CSharp.dll", "DHH_Data/ModData/dhpost"})
+            WriteAtomic(source / file, Bytes{1});
+        Check(!CanOfferMakerImport(source, lib), "offered unsupported lighting");
+        std::string enabled = "?tag=GraphicEnable&=True&", sky = "?tag=SkyboxID&=5&";
+        WriteAtomic(source / "DHH_Data/UserSetting.ini", Bytes(enabled.begin(), enabled.end()));
+        WriteAtomic(source / "DHH_Data/GraphicSetting.dhs", Bytes(sky.begin(), sky.end()));
+        Check(CanOfferMakerImport(source, lib) && fs::is_empty(assets), "upgrade skipped or silently imported maker");
+        std::stop_source cancel;
+        try
+        {
+            ImportMakerResources(
+                source, lib,
+                [&](const WorkProgress &)
+                {
+                    cancel.request_stop();
+                },
+                cancel.get_token());
+            throw std::runtime_error("maker cancellation ignored");
+        }
+        catch (const Cancelled &)
+        {
+        }
+        Check(fs::is_empty(assets) && CanOfferMakerImport(source, lib), "cancelled import left partial assets");
+        auto existing = assets / "Maker/profile.json";
+        WriteJson(existing, {{"format", "hs2manager-maker"}, {"version", 1}});
+        auto hash = HashFile(existing);
+        Check(!CanOfferMakerImport(source, lib), "existing maker prompted for replacement");
+        bool blocked = false;
+        try
+        {
+            ImportMakerResources(source, lib);
+        }
+        catch (const std::runtime_error &)
+        {
+            blocked = true;
+        }
+        Check(blocked && HashFile(existing) == hash, "existing maker was overwritten");
     }
 
     void CheckUpgrade(const fs::path &sandbox, const fs::path &runtime)
@@ -66,6 +112,7 @@ namespace
             Check(fs::exists(lib / "UserData/chara/female/test.png") &&
                       repo.FindById(lostId)->Availability == FileAvailability::Missing,
                   "a missing card blocked the migration");
+            CheckMakerUpgrade(Path(settings.MigrationSource), lib);
             settings.MigrationSource.clear();
             settings.ExtraRoots.clear();
             settings.Save(data);

@@ -859,6 +859,13 @@
                                 Style="{StaticResource PrimaryButton}"
                                 Margin="10,0,0,0"
                                 ToolTipService.ToolTip="保存截图（Ctrl+S）"/>
+                            <Button
+                                x:Name="ImportMakerButton"
+                                Content="导入捏人资源…"
+                                IsEnabled="{Binding IsIdle}"
+                                Visibility="{Binding CanImportMaker, Converter={StaticResource BoolVisible}}"
+                                Margin="10,0,0,0"
+                                ToolTipService.ToolTip="选择包含 abdata 和 HoneySelect2_Data 的 HS2 游戏根目录"/>
                         </StackPanel>
                         <Grid Margin="0,0,12,0" Grid.Column="0">
                             <Grid.ColumnDefinitions>

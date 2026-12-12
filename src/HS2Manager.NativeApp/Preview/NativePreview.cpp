@@ -107,12 +107,14 @@ namespace hs2::ui
                                                                       owner->temporaryPreview_->Warnings.begin(),
                                                                       owner->temporaryPreview_->Warnings.end());
                                         const bool builtin = result.Definition->Standalone;
+                                        owner->model_->Put(L"CanImportMaker",
+                                                           builtin && !self->resources_ && !self->editor_);
                                         if (builtin)
                                             result.Diagnostics.insert(
                                                 result.Diagnostics.begin(),
-                                                "当前库未导入捏人场景资源。内置模型会替代缺失的脸型、头发和服装。"
-                                                "如需原版外观，请用 HS2MakerImport.exe 将本机资源导入当前独立库，"
-                                                "再重新打开预览。操作步骤见 docs/STANDALONE.md。");
+                                                "当前库缺少捏人资源，脸型、发型和服装可能与原卡不同。"
+                                                "请在人物库打开一张卡的 3D 预览，点击“导入捏人资源…”，选择本机 HS2 "
+                                                "游戏根目录。");
                                         owner->model_->Text(L"PreviewWarnings", JoinLines(result.Diagnostics));
                                         owner->model_->Put(L"HasPreviewWarnings", !result.Diagnostics.empty());
                                         owner->model_->Put(
@@ -388,6 +390,7 @@ namespace hs2::ui
         progressStart_ = progressStart;
         owner->model_->Put(L"PreviewProgress", progressStart_);
         owner->model_->Put(L"PreviewBusy", true);
+        owner->model_->Put(L"CanImportMaker", false);
         owner->model_->Put(L"CanControlPreview", false);
         syncingMotions_ = true;
         motions_.clear();
@@ -409,6 +412,15 @@ namespace hs2::ui
         generation_ = worker_->Load(card_, draft_, visibility_, false, resources_);
         // 切卡时只同步选中项，保留用户当前浏览位置。
         SyncRail();
+    }
+
+    void NativePreview::Reload(bool preserveView)
+    {
+        // The worker caches the asset catalog. A newly imported rig also needs fresh camera bounds.
+        auto view = view_;
+        Stop();
+        Initialize();
+        Load(card_, view, editor_, draft_, visibility_, preserveView, resources_);
     }
 
     void NativePreview::SyncRail(bool reveal)
@@ -652,16 +664,7 @@ namespace hs2::ui
             Environment();
         }
         else if (name == L"RetryPreview_Click" || name == L"Retry_Click")
-        {
-            auto view = view_;
-            auto editor = editor_;
-            auto card = card_;
-            auto draft = draft_;
-            auto visibility = visibility_;
-            Stop();
-            Initialize();
-            Load(card, view, editor, draft, visibility, true, resources_);
-        }
+            Reload(true);
         else if (name == L"Screenshot_Click")
             Screenshot();
         else

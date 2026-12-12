@@ -121,6 +121,7 @@ namespace hs2::ui
             model_->Put(L"IsPreview", true);
             model_->Put(L"ShowPreviewRail", false);
             model_->Put(L"PreviewBusy", true);
+            model_->Put(L"CanImportMaker", false);
             model_->Put(L"CanControlPreview", false);
             model_->Put(L"HasPreviewError", false);
             model_->Put(L"HasPreviewWarnings", false);

@@ -54,6 +54,7 @@ namespace hs2::ui
         NativeWindow(fs::path dataDirectory, std::unique_ptr<CardRepository> repository);
         void Initialize();
         void StartLibraryScan();
+        winrt::fire_and_forget OfferMakerImport(fs::path source = {});
         void BindEvents(xaml::FrameworkElement const &root, std::wstring_view view);
         xaml::FrameworkElement LoadView(std::wstring_view view);
         void ApplyTheme();
