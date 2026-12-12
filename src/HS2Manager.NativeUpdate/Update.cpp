@@ -280,7 +280,7 @@ namespace hs2::update
         auto root = CacheRoot(installation);
         auto lock = IsPortable(installation) ? installation / L".hs2-install.lock" : root / L"installation.lock";
         CheckTreePath(lock.parent_path(), lock.filename());
-        // 预先创建后以只读共享方式持有，GUI 与 MCP 可同时读取，更新器必须独占。
+        // 预先创建后以只读共享方式持有，多个程序实例可同时读取，更新器必须独占。
         {
             Handle create(CreateFileW(lock.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_ALWAYS,
                                       FILE_ATTRIBUTE_NORMAL, nullptr));
@@ -294,7 +294,7 @@ namespace hs2::update
                                         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
         }
         if (result.Value == INVALID_HANDLE_VALUE)
-            throw std::runtime_error("该安装正在使用或更新，请关闭此安装的其他程序和 MCP 连接后重试。");
+            throw std::runtime_error("该安装正在使用或更新，请关闭此安装的其他实例后重试。");
         if (!exclusive && fs::exists(installation / L".hs2-update-pending"))
             throw std::runtime_error("该安装有未完成的更新，请在发起更新的电脑上运行缓存中的更新器恢复。记录：" +
                                      ReadText(installation / L".hs2-update-pending"));
@@ -413,7 +413,7 @@ namespace hs2::update
                 HashFile(package / relative, stop) != Lower(entry.at("SHA256").get<std::string>()))
                 throw std::runtime_error("包内文件校验失败：" + Utf8(relative));
         }
-        for (auto name : {"hs2manager.exe", "hs2agent.exe", "hs2updater.exe", "package-info.json"})
+        for (auto name : {"hs2manager.exe", "hs2updater.exe", "package-info.json"})
             if (!names.contains(name))
                 throw std::runtime_error("更新包缺少必要文件。");
         names.insert("package-files.json");

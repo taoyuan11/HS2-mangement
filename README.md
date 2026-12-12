@@ -17,7 +17,9 @@
 
 ## 程序更新
 
-在“设置与连接 → 程序更新”查看版本、更新说明和下载进度。默认启动后每天检查一次正式版，可关闭自动检查；发现新版本后由你点击下载，校验完成后确认“重启并安装”。更新保留资料库、恢复备份和用户文件；安装前请关闭同一安装的其他实例及 MCP 连接。旧版用户需先手动安装一次 1.5.0 或更新的便携包。
+在“设置与连接 → 程序更新”查看版本、更新说明和下载进度。默认启动后每天检查一次正式版，可关闭自动检查；发现新版本后由你点击下载，校验完成后确认“重启并安装”。更新保留资料库、恢复备份和用户文件。安装前请关闭同一安装的其他实例。
+
+**从 1.5.7 或更早版本升级**时，请先[手动迁移到新版便携包](docs/UPDATES.md#从旧版迁移)。
 
 在 `main` 分支运行 `./push-releases.cmd 1.5.1`，自动更新 `VERSION`、提交全部未忽略改动，并推送代码和版本标签，在 GitHub 云端构建、测试及发布 Release。版本号为必填参数，也接受 `v1.5.1`。使用方法、发布附件和失败恢复见 [发布与程序更新](docs/UPDATES.md)。
 
@@ -77,8 +79,6 @@ NAS 离线时保留既有索引与封面；完整目录枚举失败时不会把�
 通用 FBX 包不含 Blender／Unreal Python 脚本。原生导出需在设置 → 模型导出选择本机软件，程序自动建立可编辑材质、打包贴图以及灯光、相机和调色场景，直接打开结果即可。保留参考姿态、原骨架、蒙皮和默认表情，不包含待机动画或物理模拟。跨引擎材质和后处理存在近似，具体差异与缺失列入报告；操作和实际验证范围见 [3D 模型导出说明](docs/MODEL-EXPORT.md)。
 
 ## 角色外观编辑
-
-外部 AI 可以通过独立 C++ MCP 服务，根据参考图片创建人物卡，并调用全类型素材新建、参数编辑、原生渲染以及贴图／配饰／发型／服装构建工具。解压后，把包根目录的 [AI-INSTALL.md](AI-INSTALL.md) 交给能操作本机文件的 AI，并说“请按这份文档安装 HS2 MCP 和技能”；AI 会识别实际路径、配置当前客户端、安装完整技能并验证连接。配置与实际验证边界见 [图片创建人物卡 Agent](docs/AI-CARD-AGENT.md)。
 
 在人物详情、右键菜单或预览工具栏选择“编辑角色”，进入左侧分类、中央 3D、右侧参数的编辑页。可编辑脸部、身体、妆容、发型、服装和原版 20 槽配饰，素材选择支持原版/MOD 筛选、搜索、缩略图及当前项定位。Ctrl+Z/Ctrl+Y 撤销与重做；单项、分类及全部恢复均回到最近保存状态。
 
@@ -172,7 +172,7 @@ PhysX 构建将编译器 PDB 放入各项目的中间目录，与链接器 PDB �
 
 日常可双击 `start.cmd`，以 Release 配置构建并运行；首次使用会自动恢复缺失的 SDK 并构建原生适配层，无需预先打包。源码在 NAS 时，编译产物放在 `%LOCALAPPDATA%/HS2Manager/CppBuild/<项目标识>`，资料库保留原来的 `%LOCALAPPDATA%/HS2Manager/Source/<项目与配置标识>`，游戏资源仍可位于网络盘；映射盘和 UNC 路径复用已有资料库。`start.cmd --data "D:\HS2ManagerData"` 可指定本机资料。原有数据库、设置、封面、编辑备份及操作日志继续保留。
 
-在 Visual Studio 打开 `HS2Manager.Native.sln` 或 `HS2Manager.slnx`。生产代码在 `src/HS2Manager.NativeApp`、`NativeCore`、`NativeScene`、`NativeRendering`、`NativeExport`、`NativeAssetBuild` 和 `NativeAgent`；底层库也可通过根目录 `CMakeLists.txt` 构建。旧 C#、Unity 与桥接源代码、参考解决方案及专用构建和测试脚本已移除，可通过 Git 历史查看。冻结数值基准保留在 `tests/fixtures`，供 C++ 回归检查及历史对照使用。
+在 Visual Studio 打开 `HS2Manager.Native.sln` 或 `HS2Manager.slnx`。生产代码在 `src/HS2Manager.NativeApp`、`NativeCore`、`NativeScene`、`NativeRendering`、`NativeExport`、`NativeAssetBuild`、`NativeCreation` 和 `NativeUpdate`；底层库也可通过根目录 `CMakeLists.txt` 构建。旧 C#、Unity 与桥接源代码、参考解决方案及专用构建和测试脚本已移除，可通过 Git 历史查看。冻结数值基准保留在 `tests/fixtures`，供 C++ 回归检查及历史对照使用。
 
 ## 范围与兼容性
 

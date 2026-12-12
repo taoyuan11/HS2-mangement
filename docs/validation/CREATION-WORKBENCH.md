@@ -10,18 +10,43 @@
 | 原生创作端到端 | 默认男女各一工程，配饰、曲线动态发型、独立半脱服装和脸／身体／服装覆盖；保存重开、PNG／zipmod／依赖包导出、稳定 GUID 更新、素材编号保持、过期任务拒绝及取消保留成品通过 |
 | 安装恢复 | 独立副本安装、同内容跳过、同 GUID 更新备份、异源冲突、外部修改保护、日志恢复及回退通过；本轮实际安装均已回退 |
 | 真实游戏 | 男女各 6 项，共 12/12 通过。配饰加载；发型蒙皮、动态链与体型变化；服装独立半脱、三种穿脱状态、遮罩与体型变化；三类 Overlay；所有案例检查表情变化 |
-| 旧 MCP 协议 | 真实 stdio 进程、工具枚举、男女原生字段、修订冲突、参考提取、覆盖贴图、渲染、验证及取消通过，进程正常退出，无强制回收 |
 | 桌面交互 | 从入口创建并保存配饰、曲线发片、身体表面服装及独立半脱网格、三类覆盖；二维／三维笔画和撤销；骨骼新增及撤销；姿态适配；面拾取、G 移动及整次拖动撤销；已有覆盖时的网格 UV 拾取、拖动和一次撤销恢复；100%／150% 缩放、1100×700／1480×920 逻辑窗口和深浅主题已实际操作；工程重开后通过目录输入成功导出 zipmod 和当前封面 PNG |
 | 发布载荷 | 73 个原生 PE 文件审计通过；无 CLR、Unity 引擎或游戏角色资源载荷；创作视图及说明随包提供 |
 
 原生结果与游戏结果分别保留。原生验收记录中的 `game_validation: not_run` 表示该程序自身没有启动游戏；随后执行的真实游戏结果以独立 `game-result.json` 为准。
 
+## 复现步骤
+
+先运行 `scripts/build/Build-Cpp.ps1`。在 PowerShell 中将 `$build` 指向构建目录，`$game` 指向游戏目录，`$work` 指向游戏目录之外的新验收目录。首次准备副本时需要足够空间复制游戏运行文件。原游戏目录只用于读取。
+
+```powershell
+$tools = "$build/modules/src/HS2Manager.NativeCreation/Release"
+$runtime = "$build/bin/Release"
+$report = "$work/output/acceptance.json"
+$sandbox = "$work/game"
+& "$tools/hs2_creation_acceptance.exe" $game "$work/data" $runtime "$work/output"
+if ($LASTEXITCODE) { throw '原生构建验收失败' }
+python tests/creation/Prepare-GameSandbox.py --game $game --sandbox $sandbox --report $report
+if ($LASTEXITCODE) { throw '准备游戏副本失败' }
+$install = "$tools/hs2_creation_install_acceptance.exe"
+& $install install $sandbox "$work/data" $runtime $report "$work/installation"
+if ($LASTEXITCODE) { throw '副本安装验收失败' }
+try {
+    ./tests/creation/Test-GameAssets.ps1 -Game $game -Sandbox $sandbox -Runner "$tools/hs2_creation_tool_runner.exe"
+}
+finally {
+    & $install rollback $sandbox "$work/data" $runtime $report "$work/installation"
+    if ($LASTEXITCODE) { throw '副本回退失败' }
+}
+```
+
+当前游戏验收脚本将逐项结果写入副本的 `creation-test-result.json`。下方保留历史验收记录中的文件位置。
+
 ## 证据位置
 
 - 原生结果：`artifacts/creation-acceptance/fd7a345944454ed1b7b502f562ad196f/Output/acceptance.json`
-- 游戏结果及截图：同一验收目录下的 `game-result.json` 和 `agent-*.png`
+- 游戏结果及截图：同一验收目录下的 `game-result.json` 和游戏截图
 - 安装／回退：同一验收目录下的 `Installation/`
-- MCP：`artifacts/creation-protocol/report.json`
 - 发布构建：`artifacts/creation-publish-delivery.log`
 - WinUI 启动／退出：`artifacts/creation-winui-final.log`
 - 界面导出实物：`artifacts/creation-ui-output/`

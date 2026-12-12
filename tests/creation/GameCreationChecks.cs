@@ -7,10 +7,10 @@ using BepInEx;
 using UnityEngine;
 
 // 仅放入独立验收副本，验证真实 HS2 的读卡和角色装配，不进入发布包。
-[BepInPlugin("hs2manager.agent.acceptance", "HS2 Creation Acceptance", "1.0.0")]
+[BepInPlugin("hs2manager.creation.acceptance", "HS2 Creation Acceptance", "1.0.0")]
 [BepInDependency("com.bepis.bepinex.sideloader")]
 [BepInDependency("com.bepis.bepinex.extendedsave")]
-public class GameAssetChecks : BaseUnityPlugin
+public class GameCreationChecks : BaseUnityPlugin
 {
     [System.Runtime.InteropServices.DllImport("kernel32.dll")]
     static extern bool TerminateProcess(IntPtr process, uint exitCode);
@@ -191,8 +191,8 @@ public class GameAssetChecks : BaseUnityPlugin
             bounds = BoundsOf(onlyPart.GetComponentsInChildren<Renderer>(true).Where(renderer => renderer.gameObject.activeInHierarchy)
                 .SelectMany(renderer => renderer is SkinnedMeshRenderer ? Sample((SkinnedMeshRenderer)renderer) :
                     renderer.GetComponent<MeshFilter>().sharedMesh.vertices.Select(renderer.transform.TransformPoint).ToArray()));
-        var cameraObject = new GameObject("AgentAcceptanceCamera");
-        var lightObject = new GameObject("AgentAcceptanceLight");
+        var cameraObject = new GameObject("CreationAcceptanceCamera");
+        var lightObject = new GameObject("CreationAcceptanceLight");
         var camera = cameraObject.AddComponent<Camera>();
         var light = lightObject.AddComponent<Light>();
         var target = new RenderTexture(512, 768, 24);
@@ -248,7 +248,7 @@ public class GameAssetChecks : BaseUnityPlugin
     {
         Application.runInBackground = true;
         var root = Path.GetDirectoryName(Application.dataPath);
-        var input = new Input { items = File.ReadAllLines(Path.Combine(root, "agent-test-input.tsv"))
+        var input = new Input { items = File.ReadAllLines(Path.Combine(root, "creation-test-input.tsv"))
             .Where(line => !String.IsNullOrEmpty(line)).Select(line => line.Split('\t'))
             .Select(columns => new Item { path = columns[0], kind = columns[1], slot = Int32.Parse(columns[2]), target = columns.Length > 3 ? columns[3] : "face" }).ToArray() };
         var results = new System.Collections.Generic.List<Result>();
@@ -297,12 +297,12 @@ public class GameAssetChecks : BaseUnityPlugin
                 result.character_loaded = character.objBody != null;
                 if (!result.character_loaded) throw new Exception("HS2 asynchronous body assembly failed");
                 File.WriteAllLines(Path.Combine(root, "creation-bones-" + result.sex + ".txt"), character.objBody.transform.GetComponentsInChildren<Transform>(true).Select(bone => bone.name).Distinct().ToArray());
-                File.AppendAllText(Path.Combine(root, "agent-test-diagnostics.txt"), "Agent card " + item.kind + " hair ids=" + String.Join(",", character.fileHair.parts.Select(hairPart => hairPart.id.ToString()).ToArray()) + " hair objects=" + String.Join(",", character.objHair.Select(obj => obj == null ? "null" : obj.name).ToArray()) + " accessory ids=" + String.Join(",", character.nowCoordinate.accessory.parts.Select(accessoryPart => accessoryPart.id.ToString()).ToArray()) + "\n");
+                File.AppendAllText(Path.Combine(root, "creation-test-diagnostics.txt"), "Creation card " + item.kind + " hair ids=" + String.Join(",", character.fileHair.parts.Select(hairPart => hairPart.id.ToString()).ToArray()) + " hair objects=" + String.Join(",", character.objHair.Select(obj => obj == null ? "null" : obj.name).ToArray()) + " accessory ids=" + String.Join(",", character.nowCoordinate.accessory.parts.Select(accessoryPart => accessoryPart.id.ToString()).ToArray()) + "\n");
                 var part = item.kind == "hair" ? character.objHair[item.slot] :
                     item.kind == "clothes" ? character.objClothes[item.slot] :
                     item.kind == "accessory" ? character.objAccessory[item.slot] : item.target == "clothes" ? character.objClothes[0] : item.target == "body" ? character.objBody : character.objHead;
                 if (part == null) throw new Exception("Generated part was not instantiated");
-                File.AppendAllText(Path.Combine(root, "agent-part-diagnostics.txt"), item.kind + " " + item.target + " " + part.name + " " + String.Join(";", part.GetComponentsInChildren<Renderer>(true).Select(renderer => renderer.name + ":" + renderer.enabled + ":" + renderer.gameObject.activeInHierarchy + ":" + renderer.bounds).ToArray()) + "\n");
+                File.AppendAllText(Path.Combine(root, "creation-part-diagnostics.txt"), item.kind + " " + item.target + " " + part.name + " " + String.Join(";", part.GetComponentsInChildren<Renderer>(true).Select(renderer => renderer.name + ":" + renderer.enabled + ":" + renderer.gameObject.activeInHierarchy + ":" + renderer.bounds).ToArray()) + "\n");
                 if (item.kind != "texture")
                 {
                     var points = new System.Collections.Generic.List<Vector3>();
@@ -312,7 +312,7 @@ public class GameAssetChecks : BaseUnityPlugin
                         var sample = skin != null ? Sample(skin) : renderer.GetComponent<MeshFilter>().sharedMesh.vertices.Select(renderer.transform.TransformPoint).ToArray();
                         points.AddRange(sample);
                         var actual = BoundsOf(sample);
-                        File.AppendAllText(Path.Combine(root, "agent-part-diagnostics.txt"), "actual=" + actual + " transform=" + renderer.transform.position + " scale=" + renderer.transform.lossyScale + " local=" + renderer.transform.localScale + "\n");
+                        File.AppendAllText(Path.Combine(root, "creation-part-diagnostics.txt"), "actual=" + actual + " transform=" + renderer.transform.position + " scale=" + renderer.transform.lossyScale + " local=" + renderer.transform.localScale + "\n");
                     }
                     var generated = BoundsOf(points);
                     var body = character.objBody.GetComponentsInChildren<SkinnedMeshRenderer>(true).First(renderer => renderer.name.Contains("o_body"));
@@ -326,7 +326,7 @@ public class GameAssetChecks : BaseUnityPlugin
                 var category = item.kind == "hair" ? 300 + item.slot : item.kind == "clothes" ? (character.chaFile.parameter.sex == 0 ? 140 : 240) + item.slot : character.nowCoordinate.accessory.parts[item.slot].type;
                 var id = item.kind == "hair" ? character.fileHair.parts[item.slot].id : item.kind == "clothes" ? character.nowCoordinate.clothes.parts[item.slot].id : character.nowCoordinate.accessory.parts[item.slot].id;
                 var info = character.lstCtrl.GetListInfo((ChaListDefine.CategoryNo)category, id);
-                result.generated_part_loaded = item.kind == "texture" || (info != null && info.GetInfo(ChaListDefine.KeyType.MainAB).StartsWith("hs2agent/"));
+                result.generated_part_loaded = item.kind == "texture" || (info != null && info.GetInfo(ChaListDefine.KeyType.MainAB).StartsWith("hs2manager/"));
                 var renderers = part.GetComponentsInChildren<Renderer>(true);
                 result.renderers = renderers.Length;
                 foreach (var renderer in renderers)
@@ -346,7 +346,7 @@ public class GameAssetChecks : BaseUnityPlugin
                 {
                     var maskName = info.GetInfo((ChaListDefine.KeyType)Enum.Parse(typeof(ChaListDefine.KeyType), "OverBodyMask"));
                     var maskBundle = info.GetInfo((ChaListDefine.KeyType)Enum.Parse(typeof(ChaListDefine.KeyType), "OverBodyMaskAB"));
-                    if (String.IsNullOrEmpty(maskName) || !maskBundle.StartsWith("hs2agent/"))
+                    if (String.IsNullOrEmpty(maskName) || !maskBundle.StartsWith("hs2manager/"))
                         throw new Exception("Generated clothing mask reference is missing");
                     var mask = CommonLib.LoadAsset<Texture2D>(maskBundle, maskName, false, "abdata");
                     if (mask == null || mask.width == 0 || mask.height == 0)
@@ -403,11 +403,11 @@ public class GameAssetChecks : BaseUnityPlugin
                 yield return null;
                 try
                 {
-                    result.preview = Capture(character, Path.Combine(root, "agent-" + item.kind + "-" + item.target + "-" + result.sex + ".png"));
+                    result.preview = Capture(character, Path.Combine(root, "creation-" + item.kind + "-" + item.target + "-" + result.sex + ".png"));
                     if (item.kind != "texture")
                     {
                         var isolated = item.kind == "hair" ? character.objHair[item.slot] : item.kind == "clothes" ? character.objClothes[item.slot] : character.objAccessory[item.slot];
-                        Capture(character, Path.Combine(root, "agent-" + item.kind + "-only-" + result.sex + ".png"), isolated);
+                        Capture(character, Path.Combine(root, "creation-" + item.kind + "-only-" + result.sex + ".png"), isolated);
                     }
                 }
                 catch (Exception error) { result.error = error.ToString(); }
@@ -423,7 +423,7 @@ public class GameAssetChecks : BaseUnityPlugin
                 ",\"generated_part_loaded\":" + row.generated_part_loaded.ToString().ToLowerInvariant() +
                 ",\"renderers\":" + row.renderers + ",\"vertices\":" + row.vertices +
                 ",\"deformation_checked\":" + row.deformation_checked.ToString().ToLowerInvariant() + ",\"geometry_checked\":" + row.geometry_checked.ToString().ToLowerInvariant() + ",\"dynamic_checked\":" + row.dynamic_checked.ToString().ToLowerInvariant() + ",\"body_variation_checked\":" + row.body_variation_checked.ToString().ToLowerInvariant() + ",\"masks_checked\":" + row.masks_checked.ToString().ToLowerInvariant() + ",\"clothing_states\":" + row.clothing_states + ",\"overlay_width\":" + row.overlay_width + ",\"overlay_height\":" + row.overlay_height + "}");
-            File.WriteAllText(Path.Combine(root, "agent-test-result.json"), "{\"passed\":" + passed.ToString().ToLowerInvariant() + ",\"items\":[" + String.Join(",", rows.ToArray()) + "]}");
+            File.WriteAllText(Path.Combine(root, "creation-test-result.json"), "{\"passed\":" + passed.ToString().ToLowerInvariant() + ",\"items\":[" + String.Join(",", rows.ToArray()) + "]}");
             yield return null;
         }
         // 独立验收进程只在报告落盘后结束，避免游戏插件退出回调阻塞测试和遗留进程。

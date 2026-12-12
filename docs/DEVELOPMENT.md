@@ -15,7 +15,8 @@ HS2-mangement/
             Preview/                   预览界面与渲染工作线程
             Views/                     XAML 视图和共享样式
             Assets/                    图标等界面资源
-        HS2Manager.NativeAgent/        独立 C++ MCP 服务、生成会话、渲染与素材构建
+        HS2Manager.NativeCreation/     创作工程、网格与贴图编辑、素材构建和安装回退
+        HS2Manager.NativeUpdate/       版本检查、包校验和更新助手
         HS2Manager.NativeAssetBuild/   原生素材配方、模型导入与 UnityFS 资源包写入
             ThirdParty/                保持上游原样的 cgltf 依赖
         HS2Manager.NativeCore/         人物卡管理与数据服务
@@ -63,6 +64,7 @@ HS2-mangement/
     tests/
         HS2Manager.Cpp*Checks/         按模块划分的 C++ 回归检查
         NativeFbxCompare/              独立 FBX 文件对照
+        creation/                      创作工程的独立游戏副本与验收插件
         export/                        Blender、Unreal 与导出验证
         native/                        原生渲染、布料和采集诊断
         performance/                   性能对比
@@ -151,5 +153,3 @@ GUI 启动和退出检查通过 `tests/ui/Invoke-CppWinUiSmoke.ps1 -Executable <
 VC++ 运行库按应用、适配层及 Windows App SDK 的普通／延迟导入核对，程序目录只复制 `msvcp140.dll`、`msvcp140_atomic_wait.dll`、`vcruntime140.dll` 和 `vcruntime140_1.dll`；适配层目录保留所需的三个非 `atomic_wait` 文件。更新编译器或 SDK 后需重新核对导入。运行库复制同时清理旧输出中的六个无引用 VC++ DLL 和独立的 64 像素 PNG，包检查拒绝这些文件回流。64 像素图像仍保留在多尺寸 ICO 内。
 
 旧 C# / Unity 工具链、参考工程的编译缓存及对应许可文本已退出当前依赖集合，可在 Git 历史中查看原实现和许可。清理本机旧输出时保留其中的 `Data`、备份和操作日志。`tests/fixtures` 的冻结样本、`tests/unity` 的画面对比脚本及历史验证记录仍用于回归对照；PhysX、原生 FBX SDK、RenderDoc 和 Python 格式化／图像比较工具也继续保留。
-
-原生素材构建也不再依赖旧 Agent 的 Unity 2018.4 编辑器及安装包。`.tools/agent-tools` 中的旧编辑器可清理；素材工程、已生成素材、游戏验收数据与本机配置需分别核对用途，不能随工具链一并删除。

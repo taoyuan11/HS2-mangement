@@ -5,7 +5,7 @@
 #include <iostream>
 using namespace hs2;
 using namespace hs2::creation;
-#include "../HS2Manager.CppAgentChecks/Fixtures.h"
+#include "Fixtures.h"
 
 namespace
 {

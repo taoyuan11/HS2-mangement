@@ -11,9 +11,7 @@ if (!(Test-Path -LiteralPath $root -PathType Container)) {
 }
 $failures = New-Object System.Collections.Generic.List[string]
 $required = @(
-    'HS2Manager.exe', 'HS2Agent.exe', 'HS2Updater.exe', 'resources.pri', 'MainWindow.xaml', 'CharacterEditorView.xaml', 'CreationView.xaml', 'SettingsView.xaml', 'Styles.xaml',
-    'agent.example.json', 'agent.mcp.example.toml', 'AI-INSTALL.md',
-    'skills/hs2-card-agent/SKILL.md', 'skills/hs2-card-agent/references/assets.md',
+    'HS2Manager.exe', 'HS2Updater.exe', 'resources.pri', 'MainWindow.xaml', 'CharacterEditorView.xaml', 'CreationView.xaml', 'SettingsView.xaml', 'Styles.xaml',
     'Microsoft.UI.Xaml.dll', 'Microsoft.UI.Xaml.Controls.dll', 'Microsoft.UI.Xaml.Controls.pri', 'Microsoft.WindowsAppRuntime.dll',
     'zh-CN/Microsoft.ui.xaml.dll.mui', 'zh-CN/Microsoft.UI.Xaml.Phone.dll.mui',
     'en-US/Microsoft.ui.xaml.dll.mui', 'en-US/Microsoft.UI.Xaml.Phone.dll.mui',
@@ -209,12 +207,14 @@ foreach ($file in Get-PackageFiles $root) {
         $failures.Add("Unused runtime language resource: $relative")
     }
     if ($file.Name -in @('concrt140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll', 'msvcp140_codecvt_ids.dll',
-            'vccorlib140.dll', 'vcruntime140_threads.dll', 'hs2-manager-64.png')) {
+            'vccorlib140.dll', 'vcruntime140_threads.dll', 'hs2-manager-64.png',
+            'HS2Agent.exe', 'AI-INSTALL.md', 'agent.example.json', 'agent.mcp.example.toml') -or
+        $relative -match '^skills[\\/]hs2-card-agent[\\/]|^docs[\\/](validation[\\/])?AI-CARD-.*\.md$') {
         $failures.Add("Unused runtime/resource: $relative")
     }
     if (!$DevelopmentOutput -and (($dataFile -and $relative -ne 'Data\README.txt') -or
             $file.Extension -in '.db', '.sqlite', '.sqlite3', '.pdb', '.ilk', '.lib', '.exp', '.iobj', '.ipdb', '.log' -or
-            $file.Name -match '^(settings\.json|library\.db.*|hs2_.*_(checks|fixtures)\.exe|native-.*error.*)$')) {
+            $file.Name -match '^(settings\.json|agent\.json|library\.db.*|hs2_.*_(checks|fixtures)\.exe|native-.*error.*)$')) {
         $failures.Add("Development/user data: $relative")
     }
     if ($file.Name -match '^(coreclr|clr|hostfxr|hostpolicy|mscoree|UnityPlayer|GameAssembly|Assembly-CSharp|mono.*|HS2Manager\.(App|Core|Rendering|Export|Bridge|Preview\.Contracts))\.dll$' -or

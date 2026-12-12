@@ -1,0 +1,105 @@
+{
+  "passed": true,
+  "card": "UserData/chara/female/有利奈绪·02面容.png",
+  "card_sha256": "96a812f7d7a79a6c0703bbed9faff73787985a2d40e05823afeb06f171a5743b",
+  "game": "Honey Select 2",
+  "graphics_device": "Direct3D11",
+  "render_mode": "offscreen game camera, fully dressed, standing, neutral background",
+  "zipmod_sha256_by_guid": {
+    "hs2agent.cb073a55f978c1064b4f261c9695243f38045d913f2f154247d7df9735adbbad": "b0b0bfbfe62c5664b8c14caf605f64520c8f286240f0e86e183ea6d3e09994b6",
+    "hs2agent.5c62f0bf1057464ef63f6dbd0d7a2bf313009afb0bc1169e699010f6986705c6": "b207aa5101170717eca213c102a86d1c03bc81e7064eadda8fd2437aec9e46e3",
+    "hs2agent.49f955e3edc475817bfd0186d19f3adf9278452b03003fe401fc13c479599294": "9b40ced8ead31cf36a90d236833ab3ba98a3499ce3a4d442937c370e80c099cc",
+    "hs2agent.2bc2a308fb1fc63638feab7579aacbc7d1187c8081b0dcddf375d469ea6d08d5": "6ec568b79decbe76f89bf55430ca1a307c74a46ae6730709de924d7a68e5ad6c",
+    "hs2agent.232bec4ed679441a88c70c9762ca9645b17c5697359ea7df46b5abd30d20dae4": "c447160a9088fbc1276aa8463143a0679d1ca10609c41904cb5c6761c80a2c4c",
+    "hs2agent.e23df58612a4f30140fbb6e3d1e5515bb2607812d53b41a33c0792ffc5f18e5a": "91ac6e4fc486e9a24f8e496d8fce083044abe199cb51add866f5c9855fdb11c8",
+    "hs2agent.460be7b507aadcae1f60330fff6f9f69c9bd16611e3dc2b4118b99bf08274e70": "cff4eb059f82ec5223d9d077bcca45cbde2eb1dfab6a940bd9c2e9c65cd7c07c",
+    "hs2agent.4b6565b0f7a2586690175e16ac139c7181a2e9b7b61613808ea55fbc8e057a13": "157077d6b00aa8b3f097b9d87c78758511405db742485e2f80ec7f3d882b70c8",
+    "hs2agent.d142d2c8d45e9434b9673013314975363078aa06b9c14ba6b2b50ca7263a1675": "75efe6a55a7d187bf7b78ace24f75eee0650636bc087d6e14c264b9c80c9d3b3"
+  },
+  "checks": [
+    {
+      "kind": "clothes",
+      "target": "clothes.parts[2].id",
+      "textures": 0,
+      "vertices": 4574,
+      "expressions": 0
+    },
+    {
+      "kind": "clothes",
+      "target": "clothes.parts[3].id",
+      "textures": 0,
+      "vertices": 1410,
+      "expressions": 0
+    },
+    {
+      "kind": "clothes",
+      "target": "clothes.parts[0].id",
+      "textures": 0,
+      "vertices": 11542,
+      "expressions": 0
+    },
+    {
+      "kind": "clothes",
+      "target": "clothes.parts[1].id",
+      "textures": 0,
+      "vertices": 4060,
+      "expressions": 0
+    },
+    {
+      "kind": "clothes",
+      "target": "clothes.parts[6].id",
+      "textures": 0,
+      "vertices": 1858,
+      "expressions": 0
+    },
+    {
+      "kind": "clothes",
+      "target": "clothes.parts[7].id",
+      "textures": 0,
+      "vertices": 10376,
+      "expressions": 0
+    },
+    {
+      "kind": "clothes",
+      "target": "clothes.parts[5].id",
+      "textures": 0,
+      "vertices": 4890,
+      "expressions": 0
+    },
+    {
+      "kind": "hair",
+      "target": "hair.parts[1].id",
+      "textures": 0,
+      "vertices": 32192,
+      "expressions": 0
+    },
+    {
+      "kind": "hair",
+      "target": "hair.parts[0].id",
+      "textures": 0,
+      "vertices": 90138,
+      "expressions": 0
+    },
+    {
+      "kind": "overlay",
+      "target": "face",
+      "textures": 1,
+      "overlay_width": 1024,
+      "overlay_height": 1024
+    }
+  ],
+  "unity": "2018.4.11f1 (7098af2f11ea)",
+  "graphics_adapter": "AMD Radeon RX 9070 GRE (ID=0x7550)",
+  "previews": {
+    "实机正面.png": {
+      "width": 720,
+      "height": 768,
+      "sha256": "3b1f15f6120540bc9e9d509f282b01fae286fb507fc8a0f53298faec5a885ed4"
+    },
+    "实机脸部.png": {
+      "width": 512,
+      "height": 512,
+      "sha256": "d69915a9a2a14f721ae980ebd860a0a526af905eebd832f3ca448383530900a7"
+    }
+  }
+}

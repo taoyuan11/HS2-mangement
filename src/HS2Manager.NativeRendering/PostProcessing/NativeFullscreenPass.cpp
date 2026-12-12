@@ -156,7 +156,7 @@ namespace hs2
     GpuCopyPass::GpuCopyPass(GraphicsDevice &g) : graphics_(g)
     {
         g.VerifyThread();
-        constexpr char source[] = R"hlsl(
+        static constexpr char source[] = R"hlsl(
 Texture2D sourceTexture : register(t0);
 SamplerState sourceSampler : register(s0);
 
@@ -191,7 +191,7 @@ float4 PSFlipVelocity(Vertex i) : SV_Target
     return v;
 }
 )hlsl";
-        auto compile = [&](const char *entry, const char *target)
+        auto compile = [](const char *entry, const char *target)
         {
             ComPtr<ID3DBlob> code, error;
             auto hr = D3DCompile(source, sizeof(source) - 1, "NativeCopy", nullptr, nullptr, entry, target, 0, 0, &code,
@@ -201,18 +201,21 @@ float4 PSFlipVelocity(Vertex i) : SV_Target
                                                : "Copy shader compilation failed.");
             return code;
         };
-        auto v = compile("VS", "vs_5_0");
+        // Bytecode is device independent. Create the D3D objects on each device's owning thread.
+        static const auto v = compile("VS", "vs_5_0");
+        static const auto regular = compile("PS", "ps_5_0");
+        static const auto flip = compile("PSFlip", "ps_5_0");
+        static const auto velocity = compile("PSFlipVelocity", "ps_5_0");
         CheckHResult(g.Device()->CreateVertexShader(v->GetBufferPointer(), v->GetBufferSize(), nullptr, &vertex_),
                      "Create copy vertex shader");
-        auto pixel = [&](const char *entry, auto &shader)
+        auto pixel = [&](const auto &p, auto &shader)
         {
-            auto p = compile(entry, "ps_5_0");
             CheckHResult(g.Device()->CreatePixelShader(p->GetBufferPointer(), p->GetBufferSize(), nullptr, &shader),
                          "Create copy pixel shader");
         };
-        pixel("PS", pixel_);
-        pixel("PSFlip", flipped_);
-        pixel("PSFlipVelocity", velocity_);
+        pixel(regular, pixel_);
+        pixel(flip, flipped_);
+        pixel(velocity, velocity_);
         auto s = DefaultSampler();
         CheckHResult(g.Device()->CreateSamplerState(&s, &linear_), "Create copy sampler");
         s.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;

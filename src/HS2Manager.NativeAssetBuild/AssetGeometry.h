@@ -6,7 +6,7 @@
 namespace hs2::asset
 {
     inline constexpr int SchemaVersion = 3;
-    inline constexpr std::string_view BuilderVersion = "native-assets-3.0.0";
+    inline constexpr std::string_view BuilderVersion = "native-assets-3.0.1";
 
     struct Influence
     {

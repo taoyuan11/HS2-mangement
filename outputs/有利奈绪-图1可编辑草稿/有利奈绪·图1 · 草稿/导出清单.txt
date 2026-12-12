@@ -1,0 +1,36 @@
+导出完成
+
+四级：包含配套资源
+原始人物卡、关联 MOD、依赖插件，以及可识别的外部贴图、独立资源和插件配套文件。
+不包含插件配置、基础加载器或游戏本体；目标游戏需已安装 BepInEx，插件沿用目标游戏设置。
+导出完成表示所选级别范围内的文件已完成复制和校验。
+
+将本文件夹内的游戏目录复制到 HS2 根目录。
+已有同名资源请按实际需要处理。
+
+人物卡：
+有利奈绪·图1 · 草稿 ← D:\project\HS2-mangement\artifacts\nao-image1-refinement\ExampleData\Sessions\0A5ED4FE694444FE86BBD6A3BA9457F9\Created\7D223B3D28EA4D62AA6719D14F54274E\character.png
+
+文件：
+[成功] UserData\chara\female\character.png ← D:\project\HS2-mangement\artifacts\nao-image1-refinement\ExampleData\Sessions\0A5ED4FE694444FE86BBD6A3BA9457F9\Created\7D223B3D28EA4D62AA6719D14F54274E\character.png
+[成功] mods\外部MOD\49F955E3EDC475817BFD0186D19F3ADF9278452B03003FE401FC13C479599294.zipmod ← D:\project\HS2-mangement\artifacts\nao-02-card-20261211\Data\Assets\49F955E3EDC475817BFD0186D19F3ADF9278452B03003FE401FC13C479599294.zipmod
+[成功] mods\外部MOD\2BC2A308FB1FC63638FEAB7579AACBC7D1187C8081B0DCDDF375D469EA6D08D5.zipmod ← D:\project\HS2-mangement\artifacts\nao-02-card-20261211\Data\Assets\2BC2A308FB1FC63638FEAB7579AACBC7D1187C8081B0DCDDF375D469EA6D08D5.zipmod
+[成功] mods\外部MOD\CB073A55F978C1064B4F261C9695243F38045D913F2F154247D7DF9735ADBBAD.zipmod ← D:\project\HS2-mangement\artifacts\nao-02-card-20261211\Data\Assets\CB073A55F978C1064B4F261C9695243F38045D913F2F154247D7DF9735ADBBAD.zipmod
+[成功] mods\外部MOD\5C62F0BF1057464EF63F6DBD0D7A2BF313009AFB0BC1169E699010F6986705C6.zipmod ← D:\project\HS2-mangement\artifacts\nao-02-card-20261211\Data\Assets\5C62F0BF1057464EF63F6DBD0D7A2BF313009AFB0BC1169E699010F6986705C6.zipmod
+[成功] mods\外部MOD\E23DF58612A4F30140FBB6E3D1E5515BB2607812D53B41A33C0792FFC5F18E5A.zipmod ← D:\project\HS2-mangement\artifacts\nao-02-card-20261211\Data\Assets\E23DF58612A4F30140FBB6E3D1E5515BB2607812D53B41A33C0792FFC5F18E5A.zipmod
+[成功] mods\外部MOD\460BE7B507AADCAE1F60330FFF6F9F69C9BD16611E3DC2B4118B99BF08274E70.zipmod ← D:\project\HS2-mangement\artifacts\nao-02-card-20261211\Data\Assets\460BE7B507AADCAE1F60330FFF6F9F69C9BD16611E3DC2B4118B99BF08274E70.zipmod
+[成功] mods\外部MOD\232BEC4ED679441A88C70C9762CA9645B17C5697359EA7DF46B5ABD30D20DAE4.zipmod ← D:\project\HS2-mangement\artifacts\nao-02-card-20261211\Data\Assets\232BEC4ED679441A88C70C9762CA9645B17C5697359EA7DF46B5ABD30D20DAE4.zipmod
+[成功] mods\外部MOD\8322FFCE2A24997A058F5534420EBBE571AC3C2C59ACC46EEB8FAB9519867087.zipmod ← D:\project\HS2-mangement\artifacts\nao-image1-refinement\ExampleData\Assets\8322FFCE2A24997A058F5534420EBBE571AC3C2C59ACC46EEB8FAB9519867087.zipmod
+[成功] mods\外部MOD\6C6378539B156847FD2670C9F9F6EF8A4E966434ADA6B64742C0B8238262EF73.zipmod ← D:\project\HS2-mangement\artifacts\nao-image1-refinement\ExampleData\Assets\6C6378539B156847FD2670C9F9F6EF8A4E966434ADA6B64742C0B8238262EF73.zipmod
+[成功] BepInEx\Plugins\HS2_BepisPlugins\HS2_Sideloader.dll ← D:\games\hs2\HS two DX - TSYMQ\BepInEx\plugins\HS2_BepisPlugins\HS2_Sideloader.dll
+[成功] BepInEx\Plugins\HS2_BepisPlugins\HS2_ExtensibleSaveFormat.dll ← D:\games\hs2\HS two DX - TSYMQ\BepInEx\plugins\HS2_BepisPlugins\HS2_ExtensibleSaveFormat.dll
+[成功] BepInEx\Plugins\HS2_BepisPlugins\HS2_ExtensibleSaveFormat.xml ← D:\games\hs2\HS two DX - TSYMQ\BepInEx\plugins\HS2_BepisPlugins\HS2_ExtensibleSaveFormat.xml
+[成功] BepInEx\Plugins\XUnity.ResourceRedirector\XUnity.ResourceRedirector.BepIn-5x.dll ← D:\games\hs2\HS two DX - TSYMQ\BepInEx\plugins\XUnity.ResourceRedirector\XUnity.ResourceRedirector.BepIn-5x.dll
+[成功] BepInEx\Plugins\XUnity.ResourceRedirector\XUnity.ResourceRedirector.dll ← D:\games\hs2\HS two DX - TSYMQ\BepInEx\plugins\XUnity.ResourceRedirector\XUnity.ResourceRedirector.dll
+[成功] BepInEx\Plugins\HS2_BepisPlugins\ICSharpCode.SharpZipLib.dll ← D:\games\hs2\HS two DX - TSYMQ\BepInEx\plugins\HS2_BepisPlugins\ICSharpCode.SharpZipLib.dll
+[成功] BepInEx\Plugins\HS2_BepisPlugins\ICSharpCode.SharpZipLib.xml ← D:\games\hs2\HS two DX - TSYMQ\BepInEx\plugins\HS2_BepisPlugins\ICSharpCode.SharpZipLib.xml
+[成功] BepInEx\Plugins\HS2_BepisPlugins\HS2_Sideloader.xml ← D:\games\hs2\HS two DX - TSYMQ\BepInEx\plugins\HS2_BepisPlugins\HS2_Sideloader.xml
+[成功] BepInEx\Plugins\MoreAccessories.dll ← D:\games\hs2\HS two DX - TSYMQ\BepInEx\plugins\MoreAccessories.dll
+
+缺失 / 未确认 / 冲突：
+所选级别范围内无已知缺失。未复制的文件不可视为已完成。

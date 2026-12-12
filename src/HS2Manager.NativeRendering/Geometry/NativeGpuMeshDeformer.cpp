@@ -296,12 +296,16 @@ cbuffer Settings : register(b0)
     NativeGpuMeshDeformer::NativeGpuMeshDeformer(GraphicsDevice &g) : graphics_(g)
     {
         g.VerifyThread();
-        ComPtr<ID3DBlob> code, error;
-        const auto result = D3DCompile(Code, sizeof(Code) - 1, "NativeMeshSkin", nullptr, nullptr, "CS", "cs_5_0",
-                                       D3DCOMPILE_IEEE_STRICTNESS, 0, &code, &error);
-        if (FAILED(result))
-            throw std::runtime_error(error ? static_cast<const char *>(error->GetBufferPointer())
-                                           : "GPU deformation shader compilation failed.");
+        static const auto code = []
+        {
+            ComPtr<ID3DBlob> compiled, error;
+            const auto result = D3DCompile(Code, sizeof(Code) - 1, "NativeMeshSkin", nullptr, nullptr, "CS", "cs_5_0",
+                                           D3DCOMPILE_IEEE_STRICTNESS, 0, &compiled, &error);
+            if (FAILED(result))
+                throw std::runtime_error(error ? static_cast<const char *>(error->GetBufferPointer())
+                                               : "GPU deformation shader compilation failed.");
+            return compiled;
+        }();
         CheckHResult(
             g.Device()->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader_),
             "Create GPU deformation shader");

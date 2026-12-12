@@ -418,14 +418,19 @@ namespace hs2
         material.Set("_Texture4Rotator", Lerp(-1, 1, definition_.Face.Float("hlTilt")));
     }
 
-    void GpuCharacterAppearance::HairShader(GpuMaterialInstance &material, const std::string &key)
+    void GpuCharacterAppearance::HairShader(GpuMaterialInstance &material, const CharacterPart &part)
     {
         int queue = material.Queue();
         if (composer_.HasSelection("template.hair"))
             material.SetShader(composer_.Material("template.hair")->Shader);
         composer_.OptimizeShader(material);
-        composer_.SelectTexture(material, "_MainTex",
-                                key + (definition_.Hair.Float("shaderType") == 0 ? ".TexD" : ".TexC"));
+        const auto column = definition_.Hair.Float("shaderType") == 0 ? "TexD" : "TexC";
+        // 工作台导出的发型把贴图嵌入预制体。旧版素材仍使用原来的资源包路径。
+        const auto bundle = part.List.String("MainAB");
+        const bool embedded = part.Role == "hair" && part.List.String(column) == "0" &&
+                              (bundle.starts_with("hs2manager/") || bundle.starts_with("hs2agent/"));
+        if (!embedded)
+            composer_.SelectTexture(material, "_MainTex", part.Role + "." + std::to_string(part.Slot) + "." + column);
         material.Queue(queue);
     }
 
@@ -446,7 +451,7 @@ namespace hs2
                     }
             return;
         }
-        HairShader(material, "hair." + std::to_string(part.Slot));
+        HairShader(material, part);
         if (material.HasProperty("_Ringoff"))
             material.Set("_Ringoff", part.List.String("RingOff") == "1" ? 1.f : 0.f);
         auto opaque = [&](const char *key)
@@ -491,7 +496,7 @@ namespace hs2
         const auto &values = part.Parameters.Get("colorInfo");
         if (data.Float("typeHair") != 0 && normal)
         {
-            HairShader(material, "accessory." + std::to_string(part.Slot));
+            HairShader(material, part);
             constexpr const char *properties[]{"_Color", "_TopColor", "_UnderColor"};
             for (int i = 0; i < 3; ++i)
                 if (data.Float("useColor0" + std::to_string(i + 1)) != 0)

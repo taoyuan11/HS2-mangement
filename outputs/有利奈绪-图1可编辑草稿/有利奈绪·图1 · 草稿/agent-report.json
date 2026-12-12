@@ -1,0 +1,486 @@
+{
+  "analysis": {
+    "inferred": "使用游戏基础五官作为占位并保留可编辑参数。服饰来自按图1制作的已有素材。",
+    "source_sha256": "26465d4b01065afaf4f2b75ee645e8e13936dd5783de9fa8d2e9dde2f42dcd11",
+    "unseen": "手机遮住五官，原图未展示发型与衣服的背面。室内自拍的坐姿、手机和椅子为照片场景。",
+    "visible": "银白偏冷的大卷和不对称束发，红制服外套与浅黄领结，酒红百褶裙及浅色边，炭黑过膝袜与棕色乐福鞋。"
+  },
+  "comparison_images": [
+    {
+      "detail_limited": false,
+      "layout": "left_reference_right_render",
+      "mime_type": "image/png",
+      "path": "Previews\\front-comparison.png",
+      "view": "front"
+    },
+    {
+      "detail_limited": true,
+      "id": "left-curls",
+      "layout": "left_reference_right_render",
+      "mime_type": "image/png",
+      "path": "Previews\\region-left-curls-comparison.png",
+      "render_rect": [
+        0.3541666666666667,
+        0.076171875,
+        0.12760416666666666,
+        0.22265625
+      ],
+      "render_source_pixels": [
+        272,
+        78,
+        98,
+        228
+      ],
+      "view": "front"
+    },
+    {
+      "detail_limited": true,
+      "id": "right-waves",
+      "layout": "left_reference_right_render",
+      "mime_type": "image/png",
+      "path": "Previews\\region-right-waves-comparison.png",
+      "render_rect": [
+        0.5065104166666666,
+        0.0810546875,
+        0.15234375,
+        0.2255859375
+      ],
+      "render_source_pixels": [
+        389,
+        83,
+        117,
+        231
+      ],
+      "view": "front"
+    },
+    {
+      "detail_limited": true,
+      "id": "front-locks",
+      "layout": "left_reference_right_render",
+      "mime_type": "image/png",
+      "path": "Previews\\region-front-locks-comparison.png",
+      "render_rect": [
+        0.5182291666666666,
+        0.1669921875,
+        0.10416666666666667,
+        0.2373046875
+      ],
+      "render_source_pixels": [
+        398,
+        171,
+        80,
+        243
+      ],
+      "view": "front"
+    },
+    {
+      "detail_limited": true,
+      "id": "crown-sweep",
+      "layout": "left_reference_right_render",
+      "mime_type": "image/png",
+      "path": "Previews\\region-crown-sweep-comparison.png",
+      "render_rect": [
+        0.4361979166666667,
+        0.0849609375,
+        0.13541666666666666,
+        0.0732421875
+      ],
+      "render_source_pixels": [
+        335,
+        87,
+        104,
+        75
+      ],
+      "view": "front"
+    },
+    {
+      "detail_limited": true,
+      "id": "butter-bow",
+      "layout": "left_reference_right_render",
+      "mime_type": "image/png",
+      "path": "Previews\\region-butter-bow-comparison.png",
+      "render_rect": [
+        0.4830729166666667,
+        0.216796875,
+        0.053385416666666664,
+        0.0888671875
+      ],
+      "render_source_pixels": [
+        371,
+        222,
+        41,
+        91
+      ],
+      "view": "front"
+    },
+    {
+      "detail_limited": false,
+      "id": "jacket-and-cuff",
+      "layout": "left_reference_right_render",
+      "mime_type": "image/png",
+      "path": "Previews\\region-jacket-and-cuff-comparison.png",
+      "render_rect": [
+        0.3216145833333333,
+        0.208984375,
+        0.3489583333333333,
+        0.2490234375
+      ],
+      "render_source_pixels": [
+        247,
+        214,
+        268,
+        255
+      ],
+      "view": "front"
+    },
+    {
+      "detail_limited": false,
+      "id": "skirt-hem",
+      "layout": "left_reference_right_render",
+      "mime_type": "image/png",
+      "path": "Previews\\region-skirt-hem-comparison.png",
+      "render_rect": [
+        0.3346354166666667,
+        0.4365234375,
+        0.3046875,
+        0.095703125
+      ],
+      "render_source_pixels": [
+        257,
+        447,
+        235,
+        98
+      ],
+      "view": "front"
+    },
+    {
+      "detail_limited": false,
+      "id": "over-knee",
+      "layout": "left_reference_right_render",
+      "mime_type": "image/png",
+      "path": "Previews\\region-over-knee-comparison.png",
+      "render_rect": [
+        0.3880208333333333,
+        0.5517578125,
+        0.23567708333333334,
+        0.228515625
+      ],
+      "render_source_pixels": [
+        298,
+        565,
+        181,
+        234
+      ],
+      "view": "front"
+    },
+    {
+      "detail_limited": false,
+      "id": "penny-loafer",
+      "layout": "left_reference_right_render",
+      "mime_type": "image/png",
+      "path": "Previews\\region-penny-loafer-comparison.png",
+      "render_rect": [
+        0.3971354166666667,
+        0.865234375,
+        0.21614583333333334,
+        0.060546875
+      ],
+      "render_source_pixels": [
+        305,
+        886,
+        166,
+        62
+      ],
+      "view": "three_quarter"
+    }
+  ],
+  "export_report": "D:\\project\\HS2-mangement\\outputs\\有利奈绪-图1可编辑草稿\\导出报告-2026-12-11T14-13-10.421Z.txt",
+  "folders": [
+    "D:\\project\\HS2-mangement\\outputs\\有利奈绪-图1可编辑草稿\\有利奈绪·图1 · 草稿"
+  ],
+  "game_validation": "not_run",
+  "images": [
+    {
+      "camera": {
+        "distance": 45.161067962646484,
+        "field_of_view": 25.0,
+        "side": "left",
+        "target": [
+          0.26357078552246094,
+          8.428834915161133,
+          0.08543837070465088
+        ]
+      },
+      "mime_type": "image/png",
+      "path": "Previews\\front.png",
+      "view": "front"
+    },
+    {
+      "camera": {
+        "distance": 45.161067962646484,
+        "field_of_view": 25.0,
+        "side": "left",
+        "target": [
+          0.26357078552246094,
+          8.428834915161133,
+          0.08543837070465088
+        ]
+      },
+      "mime_type": "image/png",
+      "path": "Previews\\side.png",
+      "view": "side"
+    },
+    {
+      "camera": {
+        "distance": 45.161067962646484,
+        "field_of_view": 25.0,
+        "side": "left",
+        "target": [
+          0.26357078552246094,
+          8.428834915161133,
+          0.08543837070465088
+        ]
+      },
+      "mime_type": "image/png",
+      "path": "Previews\\back.png",
+      "view": "back"
+    },
+    {
+      "camera": {
+        "distance": 5.399689197540283,
+        "field_of_view": 25.0,
+        "side": "left",
+        "target": [
+          0.11296519637107849,
+          15.241270065307617,
+          0.08638328313827515
+        ]
+      },
+      "mime_type": "image/png",
+      "path": "Previews\\face.png",
+      "view": "face"
+    },
+    {
+      "camera": {
+        "distance": 5.500514030456543,
+        "field_of_view": 25.0,
+        "side": "left",
+        "target": [
+          0.11296519637107849,
+          15.241270065307617,
+          0.08638328313827515
+        ]
+      },
+      "mime_type": "image/png",
+      "path": "Previews\\face_side.png",
+      "view": "face_side"
+    },
+    {
+      "camera": {
+        "distance": 32.33966827392578,
+        "field_of_view": 37.0,
+        "pitch": -3.0,
+        "position": [
+          -10.782088279724121,
+          6.736307144165039,
+          30.433137893676758
+        ],
+        "side": "left",
+        "target": [
+          0.26357078552246094,
+          8.428834915161133,
+          0.08543837070465088
+        ],
+        "view_adjustments": {
+          "field_of_view": 37,
+          "pitch": -3,
+          "yaw": -20
+        },
+        "yaw": -20.0
+      },
+      "mime_type": "image/png",
+      "path": "Previews\\three_quarter.png",
+      "view": "three_quarter"
+    }
+  ],
+  "revision": 6,
+  "similarity": {
+    "reason": "NO_VALIDATED_WHOLE_CHARACTER_METRIC",
+    "status": "unverified",
+    "target_percent": 99,
+    "verified_percent": null
+  },
+  "status": "draft_exported",
+  "validation": {
+    "created_assets": false,
+    "creation_issues": [
+      {
+        "kind": "head",
+        "reason": "ASSET_CREATION_REQUIRED",
+        "target_path": "face.headId"
+      },
+      {
+        "kind": "catalog_texture",
+        "reason": "ASSET_CREATION_REQUIRED",
+        "target_path": "face.skinId"
+      },
+      {
+        "kind": "catalog_texture",
+        "reason": "ASSET_CREATION_REQUIRED",
+        "target_path": "face.eyebrowId"
+      },
+      {
+        "kind": "catalog_texture",
+        "reason": "ASSET_CREATION_REQUIRED",
+        "target_path": "face.eyelashesId"
+      },
+      {
+        "kind": "catalog_texture",
+        "reason": "ASSET_CREATION_REQUIRED",
+        "target_path": "face.pupil[0].pupilId"
+      },
+      {
+        "kind": "catalog_texture",
+        "reason": "ASSET_CREATION_REQUIRED",
+        "target_path": "face.pupil[1].pupilId"
+      },
+      {
+        "kind": "catalog_texture",
+        "reason": "ASSET_CREATION_REQUIRED",
+        "target_path": "face.hlId"
+      },
+      {
+        "kind": "catalog_texture",
+        "reason": "ASSET_CREATION_REQUIRED",
+        "target_path": "body.skinId"
+      },
+      {
+        "kind": "catalog_texture",
+        "reason": "ASSET_CREATION_REQUIRED",
+        "target_path": "body.sunburnId"
+      },
+      {
+        "kind": "catalog_texture",
+        "reason": "ASSET_CREATION_REQUIRED",
+        "target_path": "body.underhairId"
+      },
+      {
+        "kind": "catalog_texture",
+        "reason": "ASSET_CREATION_REQUIRED",
+        "target_path": "face.makeup.eyeshadowId"
+      },
+      {
+        "kind": "catalog_texture",
+        "reason": "ASSET_CREATION_REQUIRED",
+        "target_path": "face.makeup.lipId"
+      }
+    ],
+    "dependencies": true,
+    "dependency_issues": [],
+    "game_validation": "not_run",
+    "native_render": true,
+    "review_requirements": {
+      "areas": [
+        "accessories",
+        "body",
+        "face",
+        "hair",
+        "materials",
+        "outfit"
+      ],
+      "automatic_similarity": false,
+      "reference_regions_required": true,
+      "reference_version": 1,
+      "required_views": [
+        "front",
+        "side",
+        "back",
+        "face",
+        "face_side",
+        "three_quarter"
+      ],
+      "review_tool": "hs2_review_render"
+    },
+    "revision": 6,
+    "similarity": {
+      "reason": "NO_VALIDATED_WHOLE_CHARACTER_METRIC",
+      "status": "unverified",
+      "target_percent": 99,
+      "verified_percent": null
+    },
+    "structure": true,
+    "visual_assessment": "needs_work",
+    "warnings": []
+  },
+  "visual_review": {
+    "areas": [
+      {
+        "area": "face",
+        "observed": "基础模型五官只是可编辑占位。",
+        "reference": "手机与刘海遮住脸。",
+        "status": "not_visible"
+      },
+      {
+        "area": "hair",
+        "correction": "打薄发束边缘并增加数层松散细发，结合近照检查发缝。",
+        "observed": "高点已在画面左侧，两侧有不对称 S 卷和胸前长发。前发束仍偏厚，缺少照片的松散边缘。",
+        "reference": "画面左侧高束和饱满的大 S 卷，右侧大块波浪、胸前发束散至腰线。",
+        "reference_ids": [
+          "left-curls",
+          "right-waves",
+          "front-locks",
+          "crown-sweep"
+        ],
+        "status": "needs_work"
+      },
+      {
+        "area": "body",
+        "observed": "卡采用独立站姿补全。",
+        "reference": "交叉腿坐姿及近摄透视遮挡自然站姿和轮廓比例。",
+        "status": "not_visible"
+      },
+      {
+        "area": "outfit",
+        "correction": "放开下摆前襟，增加裙褶高低与边缘层次。",
+        "observed": "五类外观元素齐全。外套的两片前襟与照片的开合有差别，裙褶立体度较弱。",
+        "reference": "红外套、浅色袖口边，酒红百褶裙和浅色裙边、黑过膝袜、低帮皮鞋。",
+        "reference_ids": [
+          "jacket-and-cuff",
+          "skirt-hem",
+          "over-knee",
+          "penny-loafer"
+        ],
+        "status": "needs_work"
+      },
+      {
+        "area": "accessories",
+        "correction": "加宽丝带和结体，从参考角度复核发束叠放。",
+        "observed": "可见淡黄领口和垂丝带，结体小且被胸前发束部分盖住。",
+        "reference": "浅黄色领结在领口起结，有垂下的丝带。",
+        "reference_ids": [
+          "butter-bow"
+        ],
+        "status": "needs_work"
+      },
+      {
+        "area": "materials",
+        "correction": "重做鞋面反光层和袜子透光梯度，固定相机复查。",
+        "observed": "整体色相接近参考描述。角色卡的鞋面高光较平，袜子与发梢的透光不及原图。",
+        "reference": "头发有偏冷的浅银灰高光，袜子炭黑微透，棕色乐福鞋有明显反射。",
+        "reference_ids": [
+          "left-curls",
+          "over-knee",
+          "penny-loafer"
+        ],
+        "status": "needs_work"
+      }
+    ],
+    "created_utc": "2026-12-11T14:13:09.190Z",
+    "reference_version": 1,
+    "render_id": "8EDF1E5BB41242E5B4C56A72DC44D9BE",
+    "reviewer": "caller_ai",
+    "revision": 6,
+    "status": "needs_work",
+    "unseen_regions": "手机遮挡的五官、背面发型与后背服装以及站姿轮廓为补全。手机、椅子和坐姿属于原图场景。"
+  }
+}

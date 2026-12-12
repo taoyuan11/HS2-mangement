@@ -404,7 +404,7 @@
                             </StackPanel>
                             <TextBlock
                                 x:Name="UpdateInstallHint"
-                                Text="重启安装会关闭当前窗口；未保存的编辑将提示保存。请先关闭同一安装的其他实例与 MCP 连接。"
+                                Text="重启安装会关闭当前窗口。未保存的编辑将提示保存。请先关闭同一安装的其他实例。"
                                 Style="{StaticResource SettingHint}"/>
                         </StackPanel>
                     </Border>

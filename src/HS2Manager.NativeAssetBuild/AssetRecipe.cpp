@@ -147,8 +147,19 @@ namespace hs2::asset
                     "曲线宽度／骨骼数量不匹配");
             for (float width : widths)
                 Require(std::isfinite(width) && width > 0, "发束宽度必须为正");
+            bool tube = mode == "tube";
+            int columns = tube ? sides + 1 : 2;
+            size_t rows = (points.size() - 1) * divisions + 1;
+            size_t faces = (rows - 1) * (columns - 1) * 2;
+            Require(rows * columns <= 1000000 && faces <= 250000, "曲线超过建模面数或顶点限制");
+            mesh.Vertices.reserve(rows * columns);
+            mesh.Indices.reserve(faces * 3);
+            mesh.Materials.reserve(faces);
             std::vector<Vector3> samples;
             std::vector<float> sampleWidths, positions;
+            samples.reserve(rows);
+            sampleWidths.reserve(rows);
+            positions.reserve(rows);
             for (std::size_t segment = 0; segment + 1 < points.size(); ++segment)
                 for (int j = 0; j < divisions + (segment + 2 == points.size() ? 1 : 0); ++j)
                 {
@@ -162,10 +173,20 @@ namespace hs2::asset
                     sampleWidths.push_back(Lerp(widths[segment], widths[segment + 1], t));
                     positions.push_back(float(segment) + t);
                 }
-            int columns = mode == "tube" ? sides + 1 : 2;
+            std::vector<Vector2> circle;
+            if (tube)
+            {
+                for (int c = 0; c < sides; ++c)
+                {
+                    float angle = float(c) / sides * 2 * Pi;
+                    circle.push_back({std::cos(angle), std::sin(angle)});
+                }
+                circle.push_back(circle.front());
+            }
             Vector3 previous{1, 0, 0};
             float length = 0;
             std::vector<float> distances{0};
+            distances.reserve(rows);
             for (std::size_t i = 1; i < samples.size(); ++i)
             {
                 length += Length(samples[i] - samples[i - 1]);
@@ -184,10 +205,17 @@ namespace hs2::asset
                 for (int column = 0; column < columns; ++column)
                 {
                     float u = float(column) / (columns - 1);
-                    auto offset = mode == "tube" ? (axis * std::cos(u * 2 * Pi) + other * std::sin(u * 2 * Pi)) *
-                                                       (sampleWidths[i] * .5f)
-                                                 : axis * ((u - .5f) * sampleWidths[i]);
-                    Add(mesh, samples[i] + offset, {u, distances[i] / length});
+                    Vector2 uv{u, distances[i] / length};
+                    if (tube)
+                    {
+                        auto [cosine, sine] = circle[column];
+                        auto radial = axis * cosine + other * sine;
+                        auto tangent = other * cosine - axis * sine;
+                        Add(mesh, samples[i] + radial * (sampleWidths[i] * .5f), uv, radial);
+                        mesh.Vertices.back().Tangent = {tangent.x, tangent.y, tangent.z, 1};
+                    }
+                    else
+                        Add(mesh, samples[i] + axis * ((u - .5f) * sampleWidths[i]), uv);
                     if (!boneNames.empty())
                     {
                         auto segment = std::min(static_cast<std::size_t>(positions[i]), boneNames.size() - 2);
@@ -199,8 +227,27 @@ namespace hs2::asset
                     for (int column = 0; column + 1 < columns; ++column)
                     {
                         auto a = static_cast<std::uint32_t>((i - 1) * columns + column), b = a + columns;
-                        Quad(mesh, a, b, b + 1, a + 1);
+                        if (tube)
+                            Quad(mesh, a, a + 1, b + 1, b);
+                        else
+                            Quad(mesh, a, b, b + 1, a + 1);
                     }
+            }
+            if (tube)
+            {
+                // 两条 UV 边共享周向切线。沿实际表面取纵向差分，使弯曲和收尖处的法线也连续。
+                for (size_t row = 0; row < rows; ++row)
+                {
+                    CheckCancelled(token);
+                    size_t before = (row ? row - 1 : 0) * columns, after = std::min(row + 1, rows - 1) * columns;
+                    for (int c = 0; c < columns; ++c)
+                    {
+                        auto &v = mesh.Vertices[row * columns + c];
+                        auto along = mesh.Vertices[after + c].Position - mesh.Vertices[before + c].Position;
+                        v.Normal = Unit(Cross({v.Tangent.x, v.Tangent.y, v.Tangent.z}, along), v.Normal);
+                    }
+                }
+                mesh.HasNormals = mesh.HasTangents = true;
             }
             return mesh;
         }
@@ -326,12 +373,15 @@ namespace hs2::asset
                 Mesh combined;
                 combined.Name = op.at("name");
                 combined.HasUv = true;
+                combined.HasNormals = combined.HasTangents = true;
                 std::set<std::string> inputs;
                 for (const auto &name : op.at("meshes"))
                 {
                     auto key = name.get<std::string>();
                     Require(inputs.insert(key).second, "合并网格重复");
                     const auto &mesh = find(key);
+                    combined.HasNormals &= mesh.HasNormals;
+                    combined.HasTangents &= mesh.HasTangents;
                     Require(mesh.Shapes.empty(), "带形变网格不能使用合并操作；请直接提交合并后的形变通道");
                     auto start = static_cast<std::uint32_t>(combined.Vertices.size());
                     combined.Vertices.insert(combined.Vertices.end(), mesh.Vertices.begin(), mesh.Vertices.end());

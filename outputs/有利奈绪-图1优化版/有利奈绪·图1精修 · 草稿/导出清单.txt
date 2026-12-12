@@ -1,0 +1,36 @@
+导出完成
+
+四级：包含配套资源
+原始人物卡、关联 MOD、依赖插件，以及可识别的外部贴图、独立资源和插件配套文件。
+不包含插件配置、基础加载器或游戏本体；目标游戏需已安装 BepInEx，插件沿用目标游戏设置。
+导出完成表示所选级别范围内的文件已完成复制和校验。
+
+将本文件夹内的游戏目录复制到 HS2 根目录。
+已有同名资源请按实际需要处理。
+
+人物卡：
+有利奈绪·图1精修 · 草稿 ← D:\project\HS2-mangement\artifacts\nao-image1-iterations\Data\Sessions\0A5ED4FE694444FE86BBD6A3BA9457F9\Created\4A1FCDF1CD5441CCAF89BE539371AA4F\character.png
+
+文件：
+[成功] UserData\chara\female\character.png ← D:\project\HS2-mangement\artifacts\nao-image1-iterations\Data\Sessions\0A5ED4FE694444FE86BBD6A3BA9457F9\Created\4A1FCDF1CD5441CCAF89BE539371AA4F\character.png
+[成功] mods\外部MOD\49F955E3EDC475817BFD0186D19F3ADF9278452B03003FE401FC13C479599294.zipmod ← D:\project\HS2-mangement\artifacts\nao-02-card-20261211\Data\Assets\49F955E3EDC475817BFD0186D19F3ADF9278452B03003FE401FC13C479599294.zipmod
+[成功] mods\外部MOD\2BC2A308FB1FC63638FEAB7579AACBC7D1187C8081B0DCDDF375D469EA6D08D5.zipmod ← D:\project\HS2-mangement\artifacts\nao-02-card-20261211\Data\Assets\2BC2A308FB1FC63638FEAB7579AACBC7D1187C8081B0DCDDF375D469EA6D08D5.zipmod
+[成功] mods\外部MOD\E23DF58612A4F30140FBB6E3D1E5515BB2607812D53B41A33C0792FFC5F18E5A.zipmod ← D:\project\HS2-mangement\artifacts\nao-02-card-20261211\Data\Assets\E23DF58612A4F30140FBB6E3D1E5515BB2607812D53B41A33C0792FFC5F18E5A.zipmod
+[成功] mods\外部MOD\3B7998EF1E2107349AC8FF6BB288D90A0262015B242E6EFD0B42EF5CC8BF9F13.zipmod ← D:\project\HS2-mangement\artifacts\nao-image1-iterations\Data\Assets\3B7998EF1E2107349AC8FF6BB288D90A0262015B242E6EFD0B42EF5CC8BF9F13.zipmod
+[成功] mods\外部MOD\4228673D5644E39834A2E8BEC82CBE48DE4632C8B67A7BB8AEF4F43D20803172.zipmod ← D:\project\HS2-mangement\artifacts\nao-image1-iterations\Data\Assets\4228673D5644E39834A2E8BEC82CBE48DE4632C8B67A7BB8AEF4F43D20803172.zipmod
+[成功] mods\外部MOD\9333567DE5980938B2B08174A157A434B31F223D4BC067E54B7AB104374F977F.zipmod ← D:\project\HS2-mangement\artifacts\nao-image1-iterations\Data\Assets\9333567DE5980938B2B08174A157A434B31F223D4BC067E54B7AB104374F977F.zipmod
+[成功] mods\外部MOD\B79C8344647C00656F99C5633751B53A571246406C982FF2AEBE1C81C80C99F3.zipmod ← D:\project\HS2-mangement\artifacts\nao-image1-iterations\Data\Assets\B79C8344647C00656F99C5633751B53A571246406C982FF2AEBE1C81C80C99F3.zipmod
+[成功] mods\外部MOD\47C136E0CCA31A3BA72C21CFD75AA02704178637ABFF5D6C50082ACC45CC5C2D.zipmod ← D:\project\HS2-mangement\artifacts\nao-image1-iterations\Data\Assets\47C136E0CCA31A3BA72C21CFD75AA02704178637ABFF5D6C50082ACC45CC5C2D.zipmod
+[成功] mods\外部MOD\C5C93E6E15936F41779BD86B0B1C54131826667A97C3D0B670E9773EA84B34A7.zipmod ← D:\project\HS2-mangement\artifacts\nao-image1-iterations\Data\Assets\C5C93E6E15936F41779BD86B0B1C54131826667A97C3D0B670E9773EA84B34A7.zipmod
+[成功] BepInEx\Plugins\HS2_BepisPlugins\HS2_Sideloader.dll ← D:\games\hs2\HS two DX - TSYMQ\BepInEx\plugins\HS2_BepisPlugins\HS2_Sideloader.dll
+[成功] BepInEx\Plugins\HS2_BepisPlugins\HS2_ExtensibleSaveFormat.dll ← D:\games\hs2\HS two DX - TSYMQ\BepInEx\plugins\HS2_BepisPlugins\HS2_ExtensibleSaveFormat.dll
+[成功] BepInEx\Plugins\HS2_BepisPlugins\HS2_ExtensibleSaveFormat.xml ← D:\games\hs2\HS two DX - TSYMQ\BepInEx\plugins\HS2_BepisPlugins\HS2_ExtensibleSaveFormat.xml
+[成功] BepInEx\Plugins\XUnity.ResourceRedirector\XUnity.ResourceRedirector.BepIn-5x.dll ← D:\games\hs2\HS two DX - TSYMQ\BepInEx\plugins\XUnity.ResourceRedirector\XUnity.ResourceRedirector.BepIn-5x.dll
+[成功] BepInEx\Plugins\XUnity.ResourceRedirector\XUnity.ResourceRedirector.dll ← D:\games\hs2\HS two DX - TSYMQ\BepInEx\plugins\XUnity.ResourceRedirector\XUnity.ResourceRedirector.dll
+[成功] BepInEx\Plugins\HS2_BepisPlugins\ICSharpCode.SharpZipLib.dll ← D:\games\hs2\HS two DX - TSYMQ\BepInEx\plugins\HS2_BepisPlugins\ICSharpCode.SharpZipLib.dll
+[成功] BepInEx\Plugins\HS2_BepisPlugins\ICSharpCode.SharpZipLib.xml ← D:\games\hs2\HS two DX - TSYMQ\BepInEx\plugins\HS2_BepisPlugins\ICSharpCode.SharpZipLib.xml
+[成功] BepInEx\Plugins\HS2_BepisPlugins\HS2_Sideloader.xml ← D:\games\hs2\HS two DX - TSYMQ\BepInEx\plugins\HS2_BepisPlugins\HS2_Sideloader.xml
+[成功] BepInEx\Plugins\MoreAccessories.dll ← D:\games\hs2\HS two DX - TSYMQ\BepInEx\plugins\MoreAccessories.dll
+
+缺失 / 未确认 / 冲突：
+所选级别范围内无已知缺失。未复制的文件不可视为已完成。

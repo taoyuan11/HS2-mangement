@@ -20,7 +20,6 @@ add_subdirectory(src/HS2Manager.NativeRendering)
 add_subdirectory(src/HS2Manager.NativeExport)
 add_subdirectory(src/HS2Manager.NativeAssetBuild)
 add_subdirectory(src/HS2Manager.NativeCreation)
-add_subdirectory(src/HS2Manager.NativeAgent)
 add_library(
     hs2_startup STATIC src/HS2Manager.NativeApp/Infrastructure/DataLocation.cpp
                        src/HS2Manager.NativeApp/Infrastructure/GameDiscovery.cpp

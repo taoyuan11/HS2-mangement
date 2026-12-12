@@ -74,6 +74,9 @@ foreach ($name in @('BlenderImport.py', 'BlenderNative.py', 'UnrealImport.py', '
 $licenses = Join-Path $packagePath 'licenses'
 # 清理旧开发输出中已退出当前运行依赖集合的文件，避免后续发布重新带入。
 foreach ($relative in @(
+        'HS2Agent.exe', 'AI-INSTALL.md', 'agent.example.json', 'agent.mcp.example.toml',
+        'skills/hs2-card-agent/SKILL.md', 'skills/hs2-card-agent/references/assets.md',
+        'skills/hs2-card-agent/references/quality.md',
         'Resources/Agent/BlenderAsset.py', 'Resources/Agent/HS2AgentBuilder.cs',
         'Assets/Brand/hs2-manager-64.png',
         'concrt140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll', 'msvcp140_codecvt_ids.dll',
@@ -81,13 +84,17 @@ foreach ($relative in @(
     )) {
     $retired = Join-Path $packagePath $relative
     if (Test-Path -LiteralPath $retired -PathType Leaf) {
+        # 开发目录中的技能可能链接到用户目录，清理时不能沿链接删除外部文件。
+        $parent = (Get-Item -LiteralPath $retired -Force).Directory
+        while ($parent -and $parent.FullName -ne $packagePath.TrimEnd('\', '/')) {
+            if ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw "旧运行文件的目录不能是链接：$($parent.FullName)"
+            }
+            $parent = $parent.Parent
+        }
         Remove-Item -LiteralPath $retired
     }
 }
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../../skills') -Destination $packagePath -Recurse -Force
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../../agent.example.json') -Destination $packagePath
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../../agent.mcp.example.toml') -Destination $packagePath
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../../AI-INSTALL.md') -Destination $packagePath -Force
 New-Item -ItemType Directory -Path $licenses -Force | Out-Null
 foreach ($name in @('7zip-LICENSE.txt', '7zip-LGPL.txt', '7zip-unRAR.txt', 'AssetRipper-Tpk.txt', 'Autodesk-FBX-SDK-2020.3.7.rtf', 'CppWinRT-LICENSE.txt', 'LZMA-PUBLIC-DOMAIN.txt', 'LZ4-LICENSE.txt', 'cgltf-LICENSE.txt', 'miniz-LICENSE.txt', 'nlohmann-json-LICENSE.txt', 'NVIDIA-PhysX-3.4.txt', 'sqlite-LICENSE.txt', 'Unity-PostProcessing.md', 'WindowsAppSDK-LICENSE.txt', 'WindowsAppSDK-NOTICE.txt')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot ('../../licenses/' + $name)) -Destination (Join-Path $licenses $name)

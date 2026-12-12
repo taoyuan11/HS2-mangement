@@ -33,8 +33,10 @@ namespace
     void Package(fs::path const &root, std::string version, bool newer)
     {
         fs::create_directories(root);
-        for (auto name : {L"HS2Manager.exe", L"HS2Agent.exe", L"HS2Updater.exe", L"native/runtime.dll"})
+        for (auto name : {L"HS2Manager.exe", L"HS2Updater.exe", L"native/runtime.dll"})
             WriteText(root / name, version + " test program");
+        if (!newer)
+            WriteText(root / L"HS2Agent.exe", "retired program");
         WriteText(root / (newer ? L"new-resource.txt" : L"old-resource.txt"), version);
         WriteText(root / L"Data/README.txt", "sample only");
         WriteText(root / L"package-info.json",
@@ -391,10 +393,13 @@ int wmain(int argc, wchar_t **argv)
             Require(HashFile(install / L"HS2Manager.exe") == oldHash, "Restart recovery restored old package");
         }
         auto journal = Install(install, package, data);
-        Require(!fs::exists(install / L"old-resource.txt") && fs::exists(install / L"new-resource.txt"),
-                "Obsolete managed file removed");
+        Require(!fs::exists(install / L"old-resource.txt") && !fs::exists(install / L"HS2Agent.exe") &&
+                    fs::exists(install / L"new-resource.txt"),
+                "Obsolete managed files removed");
         Recover(journal);
-        Require(HashFile(install / L"HS2Manager.exe") == oldHash, "Explicit recovery");
+        Require(HashFile(install / L"HS2Manager.exe") == oldHash &&
+                    ReadText(install / L"HS2Agent.exe") == "retired program",
+                "Explicit recovery restores retired files");
         journal = Install(install, package, data);
         Complete(journal);
         Require(ReadText(data / L"library.db") == "database" && ReadText(data / L"settings.json") == "settings" &&

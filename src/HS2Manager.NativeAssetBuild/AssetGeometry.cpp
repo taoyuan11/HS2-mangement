@@ -325,6 +325,15 @@ namespace hs2::asset
 
     void RebuildNormalsTangents(Mesh &mesh)
     {
+        if (mesh.HasNormals && mesh.HasTangents)
+        {
+            for (auto index : mesh.Indices)
+                if (index >= mesh.Vertices.size())
+                    throw std::out_of_range("网格索引超出顶点范围");
+            for (auto &v : mesh.Vertices)
+                v.Normal = Unit(v.Normal, {0, 1, 0});
+            return;
+        }
         std::vector<Vector3> normals(mesh.Vertices.size()), tangents(mesh.Vertices.size()),
             bitangents(mesh.Vertices.size());
         for (std::size_t i = 0; i + 2 < mesh.Indices.size(); i += 3)

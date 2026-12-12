@@ -37,7 +37,7 @@ namespace hs2
         std::vector<NativeSceneRenderer *> PartRenderers(const CharacterPart &part) const;
         void Skin(GpuMaterialInstance &material, bool face);
         void Eye(GpuMaterialInstance &material, int index);
-        void HairShader(GpuMaterialInstance &material, const std::string &key);
+        void HairShader(GpuMaterialInstance &material, const CharacterPart &part);
         void Hair(GpuMaterialInstance &material, const CharacterPart &part, NativeSceneRenderer &renderer);
         void Accessory(GpuMaterialInstance &material, const CharacterPart &part, NativeSceneRenderer &renderer);
         void Clothes(const CharacterPart &part);

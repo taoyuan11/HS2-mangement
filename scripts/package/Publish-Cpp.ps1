@@ -125,7 +125,7 @@ try {
         $relative = $file.FullName.Substring($packageRoot.Length).TrimStart('\', '/')
         if ($relative -match '^(Data|Logs|Covers|CardBackups|Operations|NativeCpp|NativePreview[^\\/]*|UnityPreview)[\\/]' -or
             $file.Extension -in '.pdb', '.ilk', '.exp', '.lib', '.iobj', '.ipdb', '.log' -or
-            $file.Name -match '^(native-.*error.*|hs2_.*_(checks|fixtures)\.exe|library\.db.*|settings\.json|\.hs2-.*)$' -or
+            $file.Name -match '^(native-.*error.*|hs2_.*_(checks|fixtures)\.exe|library\.db.*|settings\.json|agent\.json|\.hs2-.*)$' -or
             (Test-UnusedRuntimeLanguageFile $relative)) {
             continue
         }

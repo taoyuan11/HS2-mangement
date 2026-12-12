@@ -25,8 +25,8 @@ int wmain(int argc, wchar_t **argv)
                 "usage: install_acceptance install|rollback sandbox data runtime native-report output");
         auto mode = Utf8(fs::path(argv[1]));
         fs::path game(argv[2]), output(argv[6]);
-        auto marker = Json::parse(ReadFile(game / "agent-sandbox.json"));
-        Check(marker.value("purpose", "") == "hs2-agent-game-validation", "independent owned game sandbox required");
+        auto marker = Json::parse(ReadFile(game / "creation-sandbox.json"));
+        Check(marker.value("purpose", "") == "hs2-creation-game-validation", "independent owned game sandbox required");
         CreationService service(game, argv[3], argv[4]);
         fs::create_directories(output);
         auto journalPath = output / "installations.json";
@@ -94,12 +94,12 @@ int wmain(int argc, wchar_t **argv)
                 }
             }
             WriteJson(output / "install-result.json", {{"passed", true}, {"operations", operations}, {"items", items}});
-            WriteJson(game / "agent-test-input.json", {{"items", items}});
+            WriteJson(game / "creation-test-input.json", {{"items", items}});
             std::string tsv;
             for (const auto &item : items)
                 tsv += item.at("path").get<std::string>() + "\t" + item.at("kind").get<std::string>() + "\t0\t" +
                        item.at("target").get<std::string>() + "\n";
-            WriteAtomic(game / "agent-test-input.tsv", Bytes(tsv.begin(), tsv.end()));
+            WriteAtomic(game / "creation-test-input.tsv", Bytes(tsv.begin(), tsv.end()));
         }
         else
             throw std::invalid_argument("unknown mode");
