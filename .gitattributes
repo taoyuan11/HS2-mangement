@@ -27,5 +27,6 @@ CMakeLists.txt text eol=lf
 licenses/** text=auto !eol
 tests/fixtures/** text=auto !eol
 *.png binary
+*.hsm binary
 *.ico binary
 *.tpk binary

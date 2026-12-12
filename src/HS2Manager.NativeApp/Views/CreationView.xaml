@@ -70,7 +70,7 @@
                     <MenuFlyout Placement="Bottom">
                         <MenuFlyoutItem x:Name="Rename" Text="重命名…"/>
                         <MenuFlyoutSeparator/>
-                        <MenuFlyoutItem x:Name="Install" Text="安装到游戏…"/>
+                        <MenuFlyoutItem x:Name="Install" Text="安装到独立库…"/>
                         <MenuFlyoutItem x:Name="Rollback" Text="回退安装…"/>
                     </MenuFlyout>
                 </Button.Flyout>
@@ -223,7 +223,7 @@
                         <Button x:Name="RefreshReference" Content="更新体型与姿态参考"/>
                         <Button x:Name="Fit" Content="姿态与体型适配检查"/>
                         <Button x:Name="ResetFit" Content="返回编辑姿态"/>
-                        <Button x:Name="ChangeTemplate" Content="更换或重新确认游戏模板"/>
+                        <Button x:Name="ChangeTemplate" Content="更换或重新确认内置模板"/>
                     </StackPanel>
                 </Expander>
                 <Expander Header="骨骼与权重" Style="{StaticResource PanelSection}" IsExpanded="True">

@@ -1,3 +1,4 @@
+#include "Character/MakerProfile.h"
 #include "Character/CharacterPreparation.h"
 #include "Common/ProgressRange.h"
 #include "Character/CharacterExtensions.h"
@@ -107,7 +108,8 @@ namespace hs2
     NativeCharacterService::NativeCharacterService(fs::path game, fs::path data, fs::path tpk,
                                                    PreviewResources resources)
         : game_(fs::absolute(game)), data_(resources ? resources->Data : fs::absolute(data)),
-          resources_(std::move(resources)), catalog_(game_, data_, std::move(tpk), resources_),
+          builtin_(tpk.parent_path() / "Resources/Standalone"), resources_(std::move(resources)),
+          catalog_(game_, data_, std::move(tpk), resources_),
           blockCache_(std::make_shared<UnityBlockCache>(data_ / "NativeCpp" / "blocks-v1"))
     {
     }
@@ -144,6 +146,9 @@ namespace hs2
                             ProgressRange(progress, 200, 300), cancellation);
         if (progress)
             progress({300, 1000, "读取人物参数与扩展数据"});
+        MakerProfile profile(game_);
+        if (profile.Builtin)
+            return Independent(card, std::move(document), visibility, progress, cancellation);
         auto definition = std::make_shared<CharacterDefinition>();
         definition->Name = card.Name;
         definition->Sex = document.Sex();
@@ -198,22 +203,24 @@ namespace hs2
                     unlocked = true;
                     break;
                 }
+        if (profile.Imported && fs::is_regular_file(profile.Root / "unlocked"))
+            unlocked = true;
         Parameter unlockedFlag;
         unlockedFlag.Name = "unlockedSliders";
         unlockedFlag.Number = unlocked ? 1 : 0;
         definition->Hair.Children.push_back(unlockedFlag);
         if (!shapes_)
-            shapes_ = std::make_shared<NativeShapeRig>(game_, unlocked);
+            shapes_ = std::make_shared<NativeShapeRig>(profile.Imported ? profile.Root / "rig.shapes" : game_, unlocked);
         unlocked_ = unlocked;
         auto &shapes = *shapes_;
         auto assets = reuse ? reuse->Assets
                             : std::make_shared<NativeGpuAssetStore>(std::vector<fs::path>{}, game_, catalog_.Database(),
-                                                                    cancellation, blockCache_);
+                                                                    cancellation, blockCache_, profile.Scene);
         assets->Cancellation(cancellation);
         std::set<fs::path> paths;
         if (!reuse)
         {
-            auto schemas = std::make_shared<NativeMonoSchema>(game_ / "HoneySelect2_Data/Managed", catalog_.Database());
+            auto schemas = std::make_shared<NativeMonoSchema>(profile.Types, catalog_.Database());
             assets->SetScriptSchema(
                 [weak = std::weak_ptr<NativeGpuAssetStore>(assets), schemas](const GpuAssetPointer &pointer,
                                                                              std::string_view version)

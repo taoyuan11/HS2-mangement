@@ -1,5 +1,9 @@
 # Third-party components
 
+## Standalone character resources
+
+The packaged model in `Resources/Standalone/character.hsm` includes adapted MakeHuman mesh data, adult morph targets, clothing, hair, eyes and textures under [CC0 1.0](licenses/MakeHuman-CC0.md). The sources are the [MakeHuman data repository](https://github.com/makehumancommunity/makehuman/tree/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/makehuman/data) and the [CC0 system assets pack](https://static.makehumancommunity.org/assets/assetpacks.html). The offline compiler in `scripts/assets/Build-Standalone.py` remaps the UV coordinates, splits garments, bakes a base layer and generates the two default card files. The package includes no MakeHuman application code.
+
 ## C++ application and portable package
 
 - 7-Zip 26.06 complete format library (`7z.dll`): Igor Pavlov and contributors; GNU LGPL 2.1 or later, BSD components and the unRAR restriction. Built from the unmodified official source at https://github.com/ip7z/7zip/releases/tag/26.06 (source archive https://github.com/ip7z/7zip/releases/download/26.06/7z2606-src.tar.xz). Used only to read temporary ZIP, 7Z and RAR packages. See `licenses/7zip-LICENSE.txt`, `licenses/7zip-LGPL.txt` and `licenses/7zip-unRAR.txt`. Source checksum and reproducible build entry: `scripts/build/Build-NativeArchive.ps1`.

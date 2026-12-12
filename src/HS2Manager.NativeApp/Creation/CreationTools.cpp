@@ -123,7 +123,7 @@ namespace hs2::ui
             cancellation_ = std::stop_source{};
             auto token = cancellation_.get_token();
             Get<Button>(L"Cancel").IsEnabled(true);
-            Message("读取本机游戏材质模板…");
+            Message("读取资源库材质模板…");
             co_await resume_background();
             try
             {
@@ -146,14 +146,14 @@ namespace hs2::ui
             if (!error.empty())
                 throw std::runtime_error(error);
             if (templates.empty())
-                throw std::runtime_error("此位置没有可用的游戏模板，请检查资源与分类");
+                throw std::runtime_error("此位置没有可用的内置模板，请检查资源与分类");
             ComboBox templateChoice;
             templateChoice.Header(box_value(L"材质与组件模板"));
             templateChoice.HorizontalAlignment(HorizontalAlignment::Stretch);
             for (auto &t : templates)
                 templateChoice.Items().Append(box_value(to_hstring(t.at("name").get<std::string>())));
             templateChoice.SelectedIndex(0);
-            if (!(co_await Dialog(L"选择游戏模板", templateChoice)))
+            if (!(co_await Dialog(L"选择内置模板", templateChoice)))
                 co_return;
             auto assetName = to_string(name.Text());
             auto templateId = templates.at(templateChoice.SelectedIndex()).at("asset_id").get<std::string>();
@@ -249,7 +249,7 @@ namespace hs2::ui
             if (!error.empty())
                 throw std::runtime_error(error);
             ComboBox choice;
-            choice.Header(box_value(L"选择兼容的游戏模板"));
+            choice.Header(box_value(L"选择兼容的内置模板"));
             for (auto &item : templates)
                 choice.Items().Append(box_value(to_hstring(item.at("name").get<std::string>())));
             if (templates.empty())
@@ -281,7 +281,7 @@ namespace hs2::ui
                     {
                         if (lifetime->project_->Revision() != revision)
                             throw std::runtime_error("工程已改变，请重新选择模板");
-                        lifetime->project_->Edit("更换游戏模板",
+                        lifetime->project_->Edit("更换内置模板",
                                                  [&](CreationState &s)
                                                  {
                                                      auto a = std::find_if(s.Assets.begin(), s.Assets.end(),
@@ -615,7 +615,7 @@ namespace hs2::ui
                                        target = std::prev(a.Bones.end());
                                    }
                                    if (target == a.Bones.end() || !target->Added)
-                                       throw std::runtime_error("原版参考骨骼不可改变绑定姿态，请新增骨骼");
+                                       throw std::runtime_error("参考骨骼不可改变绑定姿态，请新增骨骼");
                                    auto parentName = to_string(parent.Text());
                                    if (std::none_of(a.Bones.begin(), a.Bones.end(),
                                                     [&](auto &b)

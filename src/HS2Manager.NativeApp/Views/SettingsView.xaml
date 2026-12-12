@@ -104,7 +104,7 @@
                 <TextBlock x:Name="SectionTitle" Text="资源库" FontSize="22" FontWeight="SemiBold"/>
                 <TextBlock
                     x:Name="SectionDescription"
-                    Text="连接游戏与人物卡目录，设置你的检索范围。"
+                    Text="管理独立资源库与人物卡检索范围。"
                     Style="{StaticResource SettingHint}"/>
             </StackPanel>
             <ScrollViewer
@@ -116,8 +116,8 @@
                 <StackPanel Spacing="14" Padding="0,0,12,2">
                     <Border Style="{StaticResource SettingCard}">
                         <StackPanel Spacing="10">
-                            <TextBlock Text="游戏目录" Style="{StaticResource SettingLabel}"/>
-                            <TextBlock Text="选择 HoneySelect 2 的安装位置。" Style="{StaticResource SettingHint}"/>
+                            <TextBlock Text="独立资源库" Style="{StaticResource SettingLabel}"/>
+                            <TextBlock Text="人物卡和 MOD 存放在这里。更换目录时复制原库，保留原文件。" Style="{StaticResource SettingHint}"/>
                             <Grid ColumnSpacing="10">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
@@ -127,15 +127,16 @@
                                     x:Name="GamePathBox"
                                     Height="36"
                                     VerticalContentAlignment="Center"
-                                    PlaceholderText="选择游戏根目录"
-                                    AutomationProperties.Name="HoneySelect 2 游戏目录"/>
+                                    PlaceholderText="选择独立资源库"
+                                    AutomationProperties.Name="独立资源库"/>
                                 <Button
                                     Grid.Column="1"
                                     Style="{StaticResource ToolbarButton}"
                                     Content="浏览…"
                                     x:Name="ActionSettingsView1"/>
                             </Grid>
-                            <TextBlock Text="默认人物卡位置：UserData\chara\female" Style="{StaticResource SettingHint}"/>
+                            <TextBlock x:Name="LibraryCapacity" Style="{StaticResource SettingHint}"/>
+                            <TextBlock Text="默认扫描 UserData\chara 下的 female 和 male 目录" Style="{StaticResource SettingHint}"/>
                         </StackPanel>
                     </Border>
                     <Border Style="{StaticResource SettingCard}">

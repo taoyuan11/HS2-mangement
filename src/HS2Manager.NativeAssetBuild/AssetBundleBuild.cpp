@@ -1,3 +1,4 @@
+#include "Library/StandaloneLibrary.h"
 #include "AssetBundleBuild.h"
 #include "AssetParameters.h"
 #include "Assets/MonoSchema.h"
@@ -67,9 +68,11 @@ namespace hs2::asset
             Graph(const MaterialTemplate &source, const fs::path &game,
                   std::shared_ptr<const UnityClassDatabase> database, std::stop_token token)
                 : Store(source.Assets), Database(std::move(database)),
-                  Schemas(std::make_unique<NativeMonoSchema>(game / "HoneySelect2_Data/Managed", Database)),
-                  Version(source.Assets->Reader(source.Prefab.Bundle)->UnityVersion()), Token(token)
+                  Version(Store ? Store->Reader(source.Prefab.Bundle)->UnityVersion() : "2018.2.21f1"), Token(token)
             {
+                if (!Store)
+                    return;
+                Schemas = std::make_unique<NativeMonoSchema>(game / "HoneySelect2_Data/Managed", Database);
                 auto reader = Store->Reader(source.Prefab.Bundle);
                 Dependencies.insert(Utf8(source.Prefab.Bundle));
                 for (const auto &object : reader->AssetIndex())
@@ -217,6 +220,99 @@ namespace hs2::asset
                                        }
                                    });
                 Get(id) = std::move(p);
+                return id;
+            }
+
+            // 用可序列化的独立组件描述构造类型树。所有对象指针仅引用本包内的实例。
+            std::int64_t IndependentComponent(std::string name)
+            {
+                auto script = New(115);
+                Text(Get(script), "m_Name", name);
+                Text(Get(script), "m_ClassName", name);
+                Text(Get(script), "m_AssemblyName", "Assembly-CSharp");
+                auto type = Standard(114);
+                auto &nodes = type.Nodes;
+                auto reference = [&](std::string kind, std::string field, uint8_t level)
+                {
+                    nodes.push_back({"PPtr<" + kind + ">", field, 12, 0, level});
+                    nodes.push_back({"int", "m_FileID", 4, 0, uint8_t(level + 1)});
+                    nodes.push_back({"SInt64", "m_PathID", 8, 0, uint8_t(level + 1)});
+                };
+                auto renderers = [&](std::string field)
+                {
+                    nodes.push_back({"vector", field, -1, 0, 1});
+                    nodes.push_back({"Array", "Array", -1, 0, 2, 1, 1});
+                    nodes.push_back({"int", "size", 4, 0, 3});
+                    reference("Renderer", "data", 3);
+                };
+                if (name == "CmpAccessory")
+                {
+                    renderers("rendNormal");
+                    reference("Transform", "trfMove01", 1);
+                    reference("Transform", "trfMove02", 1);
+                }
+                else if (name == "CmpHair")
+                    renderers("rendHair");
+                else if (name == "CmpClothes")
+                {
+                    renderers("rendNormal01");
+                    for (auto field : {"objTopDef", "objTopHalf", "objBotDef", "objBotHalf"})
+                        reference("GameObject", field, 1);
+                }
+                else
+                {
+                    reference("Transform", "m_Root", 1);
+                    for (auto field :
+                         {"m_UpdateRate", "m_Damping", "m_Elasticity", "m_Stiffness", "m_Inert", "m_Radius"})
+                        nodes.push_back({"float", field, 4, 0, 1});
+                }
+                auto value = DefaultUnityValue(nodes);
+                Point(value, "m_Script", script);
+                return Add(std::move(type), std::move(value));
+            }
+
+            std::int64_t IndependentMaterial()
+            {
+                auto id = New(21);
+                auto &material = Get(id);
+                Optional(material, "m_CustomRenderQueue", -1);
+                auto &properties = At(material, "m_SavedProperties");
+                for (std::string field : {"m_TexEnvs", "m_Floats", "m_Colors"})
+                {
+                    auto add = [&](std::string name, float initial = 1)
+                    {
+                        auto entry = Element(id, {"m_SavedProperties", field});
+                        Text(entry, "first", name);
+                        auto &value = At(entry, "second");
+                        if (field == "m_TexEnvs")
+                        {
+                            auto &scale = At(value, "m_Scale");
+                            Float(scale, "x", 1);
+                            Float(scale, "y", 1);
+                        }
+                        else if (field == "m_Colors")
+                        {
+                            for (auto &channel : value.Children)
+                                channel.Number = 1;
+                        }
+                        else
+                            value.Number = initial;
+                        Array(At(properties, field)).Children.push_back(std::move(entry));
+                    };
+                    if (field == "m_TexEnvs")
+                    {
+                        add("_MainTex");
+                        add("_BumpMap");
+                        add("_MetallicGlossMap");
+                    }
+                    else if (field == "m_Colors")
+                        add("_Color");
+                    else
+                    {
+                        add("_Glossiness", .35f);
+                        add("_Metallic", 0);
+                    }
+                }
                 return id;
             }
 
@@ -408,6 +504,14 @@ namespace hs2::asset
         MaterialTemplate result;
         result.Entry = *selected;
         result.Database = catalog.Database();
+        if (ResourceContext::Initialized(game))
+        {
+            result.ComponentName = spec.at("kind") == "hair"      ? "CmpHair"
+                                   : spec.at("kind") == "clothes" ? "CmpClothes"
+                                                                  : "CmpAccessory";
+            result.Data = std::make_shared<GpuPrefabData>();
+            return result;
+        }
         auto name = document.Sex() == 0 && !selected->MaleAsset.empty() && selected->MaleAsset != "0"
                         ? selected->MaleAsset
                         : selected->Asset;
@@ -806,7 +910,7 @@ namespace hs2::asset
             for (auto pointer : renderer.Materials)
                 if (pointer.PathId)
                     templateMaterials.push_back(pointer);
-        Require(!templateMaterials.empty(), "模板没有兼容材质");
+        Require(!source.Assets || !templateMaterials.empty(), "模板没有兼容材质");
         int materialCount = 1;
         for (const auto &mesh : geometry.Meshes)
             for (int slot : mesh.Materials)
@@ -814,6 +918,13 @@ namespace hs2::asset
         std::vector<std::int64_t> materials;
         for (int slot = 0; slot < materialCount; ++slot)
         {
+            if (!source.Assets)
+            {
+                auto material = graph.IndependentMaterial();
+                Text(graph.Get(material), "m_Name", "independent_" + std::to_string(slot));
+                materials.push_back(material);
+                continue;
+            }
             auto pointer = templateMaterials[std::min(static_cast<std::size_t>(slot), templateMaterials.size() - 1)];
             auto copied = graph.Copy(pointer);
             // Each output slot is independently editable, even when it uses the same source material.
@@ -862,7 +973,19 @@ namespace hs2::asset
                                       });
             Require(entry != entries.end(), "模板材质不支持指定参数");
             if (color)
-                Vector(At(*entry, "second"), Vector4Of(property.at("value")));
+            {
+                auto value = Vector4Of(property.at("value"));
+                auto &field = At(*entry, "second");
+                if (field.Has("r"))
+                {
+                    Float(field, "r", value.x);
+                    Float(field, "g", value.y);
+                    Float(field, "b", value.z);
+                    Float(field, "a", value.w);
+                }
+                else
+                    Vector(field, value);
+            }
             else
             {
                 auto value = property.at("value").get<double>();
@@ -896,7 +1019,8 @@ namespace hs2::asset
                                                    used, bones, rootBone));
             }
         }
-        auto component = graph.Component(source.Component);
+        auto component =
+            source.Assets ? graph.Component(source.Component) : graph.IndependentComponent(source.ComponentName);
         graph.Attach(root, component);
         auto &cmp = graph.Get(component);
         Set(cmp, "m_Enabled", 1);
@@ -922,7 +1046,8 @@ namespace hs2::asset
         }
         for (const auto &name : spec.value("dynamic_roots", Json::array()))
         {
-            auto dynamic = graph.Component(DynamicTemplate(graph, source, game));
+            auto dynamic = source.Assets ? graph.Component(DynamicTemplate(graph, source, game))
+                                         : graph.IndependentComponent("DynamicBone");
             graph.Attach(root, dynamic);
             auto &value = graph.Get(dynamic);
             Point(value, "m_Root", bones.at(name.get<std::string>()));

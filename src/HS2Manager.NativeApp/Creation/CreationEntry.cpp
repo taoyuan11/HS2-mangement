@@ -53,7 +53,7 @@ namespace hs2::ui
                 content.Children().Append(text);
             }
             TextBlock hint;
-            hint.Text(L"默认角色读取本机游戏原版预设。资源缺失时，可选择已有卡继续创建。");
+            hint.Text(L"使用内置男女预设，也可以从已有角色卡创建。");
             hint.TextWrapping(TextWrapping::Wrap);
             content.Children().Append(hint);
             dialog.Content(content);

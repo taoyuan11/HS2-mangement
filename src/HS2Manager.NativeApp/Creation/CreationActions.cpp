@@ -701,11 +701,11 @@ namespace hs2::ui
                     owner->ShowReport(L"安装冲突", to_hstring(plan.Summary()));
                     co_return;
                 }
-                if (!(co_await owner->Confirm(L"安装到游戏", to_hstring(plan.Summary()))))
+                if (!(co_await owner->Confirm(L"安装到独立库", to_hstring(plan.Summary()))))
                     co_return;
                 if (project_->Revision() != revision)
                     throw std::runtime_error("工程已改变，请重新检查安装计划");
-                Job("安装到游戏",
+                Job("安装到独立库",
                     [lifetime, plan](std::stop_token token)
                     {
                         auto result = lifetime->service_->Install(plan, {}, token);

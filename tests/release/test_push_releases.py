@@ -347,6 +347,7 @@ class PushReleaseCases:
             "scripts/build/Build-Cpp.ps1",
             "param([string]$ResultFile)\n"
             "$root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))\n"
+            "Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256 | Out-Null\n"
             "New-Item -ItemType Directory (Split-Path -Parent $ResultFile) -Force | Out-Null\n"
             "@{Executable = (Join-Path $root 'fake-app.ps1')} | ConvertTo-Json | "
             "Set-Content -LiteralPath $ResultFile -Encoding UTF8\n",
@@ -359,6 +360,11 @@ class PushReleaseCases:
             "$global:LASTEXITCODE = 0\n",
         )
         self.env["LOCALAPPDATA"] = str(self.root / "local")
+        # 从各版本的默认模块路径启动，覆盖 PowerShell 7 模块遮蔽 5.1 内置命令的情况。
+        self.env.pop("PSMODULEPATH", None)
+        self.env["PSMODULEPATH"] = self.command(
+            [self.shell, "-NoProfile", "-NonInteractive", "-Command", "$env:PSModulePath"]
+        ).stdout.strip()
         self.command(self.cmd_line("start.cmd", "--data", "D:\\Test Data"))
         result = json.loads((self.repo / "launch-result.json").read_text(encoding="utf-8-sig"))
         # Windows 临时目录可能使用 8.3 短路径，启动脚本会将其展开为长路径。

@@ -1,10 +1,13 @@
 #include "Update.h"
 #include "AppVersion.h"
+#include <string_view>
 #include "third_party/json.hpp"
 #include "Archive/ZipArchive.h"
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+
+static_assert(std::string_view(HS2_EXPECTED_VERSION) == HS2_VERSION);
 
 using namespace hs2::update;
 using Json = nlohmann::json;

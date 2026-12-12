@@ -5,6 +5,8 @@ pushd "%~dp0"
 if errorlevel 1 goto directory_error
 
 set "MSBUILDDISABLENODEREUSE=1"
+rem Let Windows PowerShell rebuild its module path so PowerShell 7 cannot shadow Get-FileHash.
+set "PSModulePath="
 echo Building and starting HS2 Manager (C++ / WinUI 3)...
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\development\Start-CppSource.ps1" %*
 set "HS2_EXIT_CODE=%ERRORLEVEL%"

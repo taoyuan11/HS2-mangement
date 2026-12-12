@@ -1,3 +1,4 @@
+#include "Library/StandaloneLibrary.h"
 #include "CreationService.h"
 #include "Assets/AssetReader.h"
 #include "Animation/SimulationMath.h"
@@ -35,6 +36,12 @@ namespace hs2::creation
     {
         if (sex != 0 && sex != 1)
             throw std::invalid_argument("请选择男性或女性");
+        if (ResourceContext::Initialized(game_))
+        {
+            auto file = runtime_ / "Resources/Standalone" / (sex ? "female.png" : "male.png");
+            return CharacterDocument::FromBytes(ReadFile(file, 16 * 1024 * 1024, token),
+                                                data_ / "Creation/Defaults" / file.filename());
+        }
         auto bundle =
             game_ / (sex == 0 ? "abdata/custom/00/presets_m_00.unity3d" : "abdata/custom/00/presets_f_00.unity3d");
         if (!fs::is_regular_file(bundle))
@@ -67,6 +74,8 @@ namespace hs2::creation
     CharacterDocument CreationService::ResolveBodySelection(const CharacterDocument &document,
                                                             PreviewResources resources, std::stop_token token)
     {
+        if (ResourceContext::Initialized(game_))
+            return document;
         const std::string id = "com.deathweasel.bepinex.uncensorselector";
         auto extensions = document.Extensions().value_or(MessagePack::Map());
         auto existing = extensions.Find(id);
@@ -166,6 +175,16 @@ namespace hs2::creation
             catalog, *state.Character,
             {{"kind", item.Kind}, {"target_path", item.TargetPath}, {"template_asset_id", item.TemplateId}}, game_,
             token);
+        if (!source.Assets)
+        {
+            Json values = Json::array();
+            for (auto name : {"_MainTex", "_BumpMap", "_MetallicGlossMap"})
+                values.push_back({{"property", name}, {"kind", "texture"}});
+            values.push_back({{"property", "_Color"}, {"kind", "color"}, {"value", {1, 1, 1, 1}}});
+            values.push_back({{"property", "_Glossiness"}, {"kind", "number"}, {"value", .35}});
+            values.push_back({{"property", "_Metallic"}, {"kind", "number"}, {"value", 0}});
+            return Json::array({{{"slot", 0}, {"name", "独立标准材质"}, {"values", values}}});
+        }
         Json result = Json::array();
         int slot = 0;
         for (const auto &renderer : source.Data->Renderers)
@@ -196,7 +215,7 @@ namespace hs2::creation
         if (!binding || (kind != "accessory" && kind != "hair" && kind != "clothes"))
             throw std::invalid_argument("素材类别或目标位置无效");
         if (templateId.empty())
-            throw std::invalid_argument("请选择兼容的游戏材质与组件模板");
+            throw std::invalid_argument("请选择兼容的材质与组件模板");
         CreationAsset asset;
         asset.Kind = std::move(kind);
         asset.Name = std::move(name);
@@ -210,10 +229,11 @@ namespace hs2::creation
             {{"target_path", asset.TargetPath}, {"kind", asset.Kind}, {"template_asset_id", asset.TemplateId}}, game_,
             token);
         auto values = Json(source.Entry.Values).dump();
-        asset.TemplateSource = {{"bundle", Utf8(source.Prefab.Bundle)},
-                                {"asset", source.Prefab.Asset},
-                                {"bundle_hash", HashFile(source.Prefab.Bundle, token)},
-                                {"list_hash", Sha256(Bytes(values.begin(), values.end()))}};
+        asset.TemplateSource = {
+            {"bundle", Utf8(source.Prefab.Bundle)},
+            {"asset", source.Prefab.Asset},
+            {"bundle_hash", source.Assets ? HashFile(source.Prefab.Bundle, token) : "standalone-v1"},
+            {"list_hash", Sha256(Bytes(values.begin(), values.end()))}};
         for (const auto &item : state.Assets)
             asset.Slot = std::max(asset.Slot, item.Slot + 1);
         return asset;

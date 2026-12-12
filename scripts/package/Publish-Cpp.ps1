@@ -1,6 +1,6 @@
 ﻿[CmdletBinding()]
 param(
-    [string]$GamePath = 'Z:\games\hs2\HS two DX - TSYMQ',
+    [string]$GamePath = '',
     [switch]$SkipTests,
     [switch]$PreviewTest,
     [string]$PreviewCard = '',
@@ -98,7 +98,15 @@ try {
     if (!(Test-Path -LiteralPath $build.Executable -PathType Leaf)) {
         throw '原生构建没有生成程序。'
     }
-    if ($PreviewTest) {
+    if ($PreviewTest -and !$GamePath) {
+        $check = Join-Path $build.BuildDirectory 'modules/src/HS2Manager.NativeCreation/Release/hs2_standalone_checks.exe'
+        $checkOutput = Join-Path $env:LOCALAPPDATA ('HS2Manager/CppValidation/Standalone/' + $id)
+        & $check $build.Package $checkOutput (Join-Path $build.Package 'native/win-x64/HS2Manager.FbxBridge.dll')
+        if ($LASTEXITCODE -ne 0) {
+            throw '独立资源库预览、导出或安装回退检查失败。'
+        }
+    }
+    elseif ($PreviewTest) {
         if (!(Test-Path -LiteralPath (Join-Path $GamePath 'abdata/chara/oo_base.unity3d'))) {
             throw '预览检查需要有效的本机游戏资源。'
         }
@@ -123,7 +131,7 @@ try {
     $copyTargets = [Collections.Generic.List[string]]::new()
     foreach ($file in Get-SafeFiles $packageRoot) {
         $relative = $file.FullName.Substring($packageRoot.Length).TrimStart('\', '/')
-        if ($relative -match '^(Data|Logs|Covers|CardBackups|Operations|NativeCpp|NativePreview[^\\/]*|UnityPreview)[\\/]' -or
+        if ($relative -match '^(docs|Data|Logs|Covers|CardBackups|Operations|NativeCpp|NativePreview[^\\/]*|UnityPreview)[\\/]' -or
             $file.Extension -in '.pdb', '.ilk', '.exp', '.lib', '.iobj', '.ipdb', '.log' -or
             $file.Name -match '^(native-.*error.*|hs2_.*_(checks|fixtures)\.exe|library\.db.*|settings\.json|agent\.json|\.hs2-.*)$' -or
             (Test-UnusedRuntimeLanguageFile $relative)) {

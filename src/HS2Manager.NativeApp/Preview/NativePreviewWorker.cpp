@@ -313,7 +313,8 @@ namespace hs2::ui
                 if (prepared.Scene->Definition->Visibility == visibility)
                     return;
                 runtime->Visibility(visibility);
-                pipeline->Appearance().UpdateVisibility();
+                if (!prepared.Scene->Definition->Standalone)
+                    pipeline->Appearance().UpdateVisibility();
                 pipeline->ResetHistory();
                 if (active)
                     active->Visibility = visibility;
@@ -490,7 +491,9 @@ namespace hs2::ui
                         progress({820, 1000, "准备材质与渲染管线"});
                         pipeline = std::make_unique<NativeFramePipeline>(*graphics, *prepared.Scene, *prepared.Assets,
                                                                          environment);
-                        pipeline->Renderer().SupersampleHair = true;
+                        // CTAA already accumulates hair coverage. A second resolve erases the maker's dither pattern.
+                        if (!prepared.Scene->Definition->Standalone && !prepared.Scene->Definition->Environment.BetterAA)
+                            pipeline->Renderer().SupersampleHair = true;
                         CheckCancelled(token);
                         size.Width = std::max(1, size.Width);
                         size.Height = std::max(1, size.Height);
@@ -566,43 +569,59 @@ namespace hs2::ui
                         }
                         auto next = service->Prepare(active->Card, &*draft, visibility, {}, token, true, &prepared);
                         CheckCancelled(token);
-                        auto previous = *prepared.Scene->Definition;
-                        // 材质比较只需参数快照，不能让共享的部件定义被原地更新覆盖。
-                        previous.Parts.clear();
-                        for (auto const &part : prepared.Scene->Definition->Parts)
+                        if (next.Scene->Definition->Standalone)
                         {
-                            auto snapshot = std::make_shared<CharacterPart>();
-                            snapshot->Role = part->Role;
-                            snapshot->Slot = part->Slot;
-                            snapshot->Prefab = part->Prefab;
-                            snapshot->Parameters = part->Parameters;
-                            previous.Parts.push_back(std::move(snapshot));
-                        }
-                        bool reshape = CharacterSceneRequiresRuntimeReset(*prepared.Scene, *next.Scene);
-                        if (reshape)
-                        {
-                            if (CharacterSceneTopologyMatches(*prepared.Scene, *next.Scene))
-                                runtime->RefreshRestPose(*next.Scene);
-                            else
-                                runtime.reset();
-                        }
-                        UpdateCharacterScene(*prepared.Scene, *next.Scene);
-                        bool created = !runtime;
-                        if (created)
-                        {
-                            runtime = std::make_unique<NativeCharacterRuntime>(
-                                prepared.Scene, prepared.Assets, tpk_.parent_path() / L"native" / L"win-x64");
+                            auto animation = std::make_unique<NativeCharacterRuntime>(next.Scene, next.Assets);
                             if (selectedMotion)
-                                runtime->Motion(*selectedMotion);
+                                animation->Motion(*selectedMotion);
+                            animation->Update(time);
+                            auto frames = std::make_unique<NativeFramePipeline>(*graphics, *next.Scene, *next.Assets,
+                                                                                environment);
+                            runtime = std::move(animation);
+                            pipeline = std::move(frames);
+                            prepared = std::move(next);
+                            active->Draft = prepared.Document;
                         }
-                        else if (reshape)
-                            runtime->Reset();
-                        if (created || reshape)
-                            runtime->AdvanceFrame(0, time);
-                        prepared.Document = std::move(next.Document);
-                        active->Draft = prepared.Document;
-                        ApplyCharacterVisibility(*prepared.Scene);
-                        pipeline->UpdateCharacter(previous);
+                        else
+                        {
+                            auto previous = *prepared.Scene->Definition;
+                            // 材质比较只需参数快照，不能让共享的部件定义被原地更新覆盖。
+                            previous.Parts.clear();
+                            for (auto const &part : prepared.Scene->Definition->Parts)
+                            {
+                                auto snapshot = std::make_shared<CharacterPart>();
+                                snapshot->Role = part->Role;
+                                snapshot->Slot = part->Slot;
+                                snapshot->Prefab = part->Prefab;
+                                snapshot->Parameters = part->Parameters;
+                                previous.Parts.push_back(std::move(snapshot));
+                            }
+                            bool reshape = CharacterSceneRequiresRuntimeReset(*prepared.Scene, *next.Scene);
+                            if (reshape)
+                            {
+                                if (CharacterSceneTopologyMatches(*prepared.Scene, *next.Scene))
+                                    runtime->RefreshRestPose(*next.Scene);
+                                else
+                                    runtime.reset();
+                            }
+                            UpdateCharacterScene(*prepared.Scene, *next.Scene);
+                            bool created = !runtime;
+                            if (created)
+                            {
+                                runtime = std::make_unique<NativeCharacterRuntime>(
+                                    prepared.Scene, prepared.Assets, tpk_.parent_path() / L"native" / L"win-x64");
+                                if (selectedMotion)
+                                    runtime->Motion(*selectedMotion);
+                            }
+                            else if (reshape)
+                                runtime->Reset();
+                            if (created || reshape)
+                                runtime->AdvanceFrame(0, time);
+                            prepared.Document = std::move(next.Document);
+                            active->Draft = prepared.Document;
+                            ApplyCharacterVisibility(*prepared.Scene);
+                            pipeline->UpdateCharacter(previous);
+                        }
                         {
                             std::lock_guard lock(mutex_);
                             visibility = visibility_;
@@ -668,7 +687,8 @@ namespace hs2::ui
                             if (*motion > 0)
                             {
                                 auto const &entry = motions.at(*motion - 1);
-                                reference = entry.Get("Clip") == "mannequin"
+                                reference = entry.Bundle == "builtin" ? AssetReference{"builtin", entry.Get("Clip")}
+                                            : entry.Get("Clip") == "mannequin"
                                                 ? AssetReference{}
                                                 : AssetReference{service->Catalog().Bundle(entry.Bundle, entry.Archive),
                                                                  entry.Get("Clip")};

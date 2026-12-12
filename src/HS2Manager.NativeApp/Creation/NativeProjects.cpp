@@ -1,4 +1,5 @@
 #include "Creation/NativeProjects.h"
+#include <map>
 #include "Creation/NativeCreation.h"
 
 using namespace winrt;
@@ -243,6 +244,41 @@ namespace hs2::ui
                 project = action == "Duplicate"
                               ? creation::CreationProject::Duplicate(service->ProjectsRoot(), summary.Path, name)
                               : creation::CreationProject::Open(summary.Path, action == "Recover");
+                // 在可撤销的工程修订中转换旧的内置模板，用户保存前不改动原始工程。
+                if (action != "Rename" && project->State().Character)
+                {
+                    std::map<std::string, creation::CreationAsset> replacements;
+                    for (const auto &asset : project->State().Assets)
+                    {
+                        if (asset.TemplateId.find("::") == std::string::npos ||
+                            asset.TemplateSource.value("bundle_hash", "") == "standalone-v1")
+                            continue;
+                        auto choices = service->Templates(project->State(), asset.TargetPath);
+                        auto choice = std::find_if(choices.begin(), choices.end(),
+                                                   [](const Json &entry)
+                                                   {
+                                                       return entry.at("asset_id").get<std::string>().find("::") !=
+                                                              std::string::npos;
+                                                   });
+                        if (choice == choices.end())
+                            continue;
+                        replacements.emplace(asset.Id,
+                                             service->NewAsset(project->State(), asset.Kind, asset.TargetPath,
+                                                               asset.Name, choice->at("asset_id").get<std::string>()));
+                    }
+                    if (!replacements.empty())
+                        project->Edit("转换为独立资源模板",
+                                      [&](creation::CreationState &state)
+                                      {
+                                          for (auto &asset : state.Assets)
+                                              if (auto it = replacements.find(asset.Id); it != replacements.end())
+                                              {
+                                                  asset.TemplateId = it->second.TemplateId;
+                                                  asset.TemplateSource = it->second.TemplateSource;
+                                              }
+                                          state.LastBuild = nullptr;
+                                      });
+                }
                 if (action == "Rename")
                 {
                     project->Edit("重命名",

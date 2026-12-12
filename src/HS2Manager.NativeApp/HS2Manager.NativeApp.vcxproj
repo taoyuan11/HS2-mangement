@@ -79,7 +79,7 @@
             <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
         </ClCompile>
         <ClCompile
-            Include="Infrastructure/DataLocation.cpp;Infrastructure/GameDiscovery.cpp;Infrastructure/ProcessLifetime.cpp;Preview/NativePreviewWorker.cpp;Creation/CreationViewport.cpp"/>
+            Include="Infrastructure/DataLocation.cpp;Infrastructure/ProcessLifetime.cpp;Preview/NativePreviewWorker.cpp;Creation/CreationViewport.cpp"/>
         <ClCompile
             Include="Creation/NativeCreation.cpp;Creation/NativeProjects.cpp;Creation/CreationActions.cpp;Creation/CreationTools.cpp;Creation/CreationInteraction.cpp;Creation/CreationEntry.cpp;Application/Main.cpp;Application/NativeWindow.cpp;Application/NativeActions.cpp;Application/NativeStartup.cpp;Application/NativeUpdates.cpp;Editor/NativeEditor.cpp;Preview/NativePreview.cpp;Preview/NativeTemporaryPreview.cpp;Export/NativeCardExport.cpp;Editor/NativeEditorAssets.cpp;Editor/NativeEditorBackups.cpp;Export/NativeModelExport.cpp">
             <PrecompiledHeader>Use</PrecompiledHeader>
@@ -102,6 +102,10 @@
             Command="&quot;$(VSInstallDir)Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe&quot; --build &quot;$(NativeBuildRoot)\modules&quot; --config $(Configuration) --target HS2Updater hs2_update hs2_creation hs2_core hs2_archive hs2_character hs2_rendering hs2_card_export hs2_core_components hs2_model_export --parallel $(NativeBuildParallelism) -- /nr:false /v:minimal"/>
     </Target>
     <Target Name="CopyNativeUiResources" AfterTargets="Build">
+        <ItemGroup>
+            <StandaloneFiles Include="$(ProjectDir)..\HS2Manager.NativeScene\Resources\Standalone\*" />
+        </ItemGroup>
+        <Copy SourceFiles="@(StandaloneFiles)" DestinationFolder="$(OutDir)Resources\Standalone" SkipUnchangedFiles="true"/>
         <ItemGroup>
             <_UiFiles Include="$(ProjectDir)Views\*.xaml"/>
             <_Brand Include="$(ProjectDir)Assets\Brand\*.png;$(ProjectDir)Assets\Brand\*.ico"/>

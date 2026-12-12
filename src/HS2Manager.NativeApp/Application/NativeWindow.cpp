@@ -5,7 +5,7 @@
 #include "Preview/NativePreview.h"
 #include "Infrastructure/UiEvents.h"
 #include "Infrastructure/ProcessLifetime.h"
-#include "Infrastructure/GameDiscovery.h"
+#include "Library/StandaloneLibrary.h"
 #include <Shobjidl.h>
 #include <dwmapi.h>
 #include <fstream>
@@ -166,6 +166,7 @@ namespace hs2::ui
         : dataDirectory_(std::move(directory)), settings_(AppSettings::Load(dataDirectory_)),
           repository_(std::move(repository)), model_(make_self<Observable>())
     {
+        ResourceContext::Resolve(settings_, dataDirectory_, ExecutableDirectory());
         library_ = std::make_unique<CardLibraryService>(*repository_);
         files_ = std::make_unique<CardFileService>(*repository_);
     }
@@ -440,7 +441,7 @@ namespace hs2::ui
                             if (auto current = weak.lock())
                                 MinimumWindowSize(current->window_, current->Handle());
                         });
-                    self->DiscoverGame();
+                    self->StartLibraryScan();
                 }
             });
         ApplyTheme();
@@ -578,6 +579,12 @@ namespace hs2::ui
 
     void NativeWindow::Refresh()
     {
+        if (!settings_.MigrationSource.empty() || !ResourceContext::Initialized(Path(settings_.GamePath)) ||
+            !ResourceContext::PendingSummary(*repository_).empty())
+        {
+            StartLibraryScan();
+            return;
+        }
         Work("刷新人物卡索引",
              [this](auto stop, auto progress)
              {
@@ -599,6 +606,12 @@ namespace hs2::ui
         auto selection = SelectedIds();
         auto currentId = selectedCardId_;
         cards_ = repository_->All();
+        if (!settings_.MigrationSource.empty())
+            std::erase_if(cards_,
+                          [&](const auto &card)
+                          {
+                              return !Within(Path(card.Path), Path(settings_.GamePath));
+                          });
         mods_ = std::make_unique<ModDependencyService>(*repository_);
         duplicates_.clear();
         std::unordered_map<std::string, std::vector<std::string>> hashes;
@@ -634,8 +647,8 @@ namespace hs2::ui
         model_->Text(L"LibrarySummary", std::to_string(total) + " 张人物卡 · 你的本地角色资源库");
         get_self<Observable>(model_->Get(L"Settings").as<data::ICustomPropertyProvider>())
             ->Text(L"GamePath", settings_.GamePath);
-        bool connected = IsGameDirectory(Path(settings_.GamePath));
-        model_->Put(L"GameConnection", connected ? L"游戏目录已连接" : L"游戏目录离线");
+        bool connected = ResourceContext::Initialized(Path(settings_.GamePath));
+        model_->Put(L"GameConnection", connected ? L"独立库已连接" : L"独立库未就绪");
         model_->Text(L"GameFolderName", Utf8(Path(settings_.GamePath).filename()));
         model_->Set(L"GameConnectionBrush", Brush(connected ? L"SuccessBrush" : L"WarningBrush"), false);
         updating_ = true;

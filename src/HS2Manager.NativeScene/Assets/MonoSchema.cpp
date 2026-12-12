@@ -113,7 +113,10 @@ namespace hs2
             auto key = Lower(assembly);
             if (auto found = Modules.find(key); found != Modules.end())
                 return found->second;
-            auto value = std::make_shared<Assembly>(Directory / Path(assembly));
+            auto value = Directory.filename() == "Types"
+                             ? std::make_shared<Assembly>(Directory / Path(assembly).replace_extension(".types"),
+                                                          Assembly::SchemaOnly{})
+                             : std::make_shared<Assembly>(Directory / Path(assembly));
             Require(value->Managed, "Script assembly has no CLI metadata.");
             Modules[key] = value;
             return value;

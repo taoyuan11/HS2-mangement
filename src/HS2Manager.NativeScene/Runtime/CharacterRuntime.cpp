@@ -88,6 +88,8 @@ namespace hs2
             Require(Scene && Scene->Definition && Assets, "Character runtime inputs are missing.");
             for (auto *node : Scene->Root->Traverse())
                 Initial[node] = GetPose(*node);
+            if (Scene->Definition->Standalone)
+                return;
             ReadSources();
             ReadAnimations();
             Cloth = std::make_unique<NativeClothRuntime>(*Scene, PhysicsDirectory);
@@ -595,8 +597,34 @@ namespace hs2
                 Cloth->Step(delta);
         }
 
+        void PoseIndependent(float time)
+        {
+            auto &motion = Scene->Definition->MotionState;
+            auto rotate = [&](const char *name, float x, float y, float z)
+            {
+                if (auto it = Scene->Bones.find(name); it != Scene->Bones.end())
+                    it->second->LocalRotation(EulerRotation({x, y, z}));
+            };
+            const bool still = motion == "mannequin";
+            float blink = still ? 0.f : std::max(0.f, 1.f - std::abs(std::fmod(time, 3.8f) - 2.4f) * 9.f);
+            for (auto &r : Scene->Renderers)
+                if (r->Role == "head" && !r->BlendWeights.empty() && r->Mesh->BlendShapes.back().Name == "Blink")
+                    r->BlendWeights.back() = blink * 100;
+            float breath = still ? 0.f : std::sin(time * 2.2f);
+            rotate("cf_J_Spine02", breath * 1.15f, 0, 0);
+            rotate("cf_J_Head", breath * .75f, motion == "look" ? std::sin(time * 1.45f) * 33 : 0, 0);
+            rotate("cf_J_ArmUp00_L", 0, 0, motion == "wave" ? 62.f : 0.f);
+            rotate("cf_J_ArmLow01_L", 0, 0, motion == "wave" ? 70.f + std::sin(time * 4) * 12 : 0.f);
+            Time = time;
+        }
+
         void Reset()
         {
+            if (Scene->Definition->Standalone)
+            {
+                PoseIndependent(0);
+                return;
+            }
             for (auto &[node, pose] : Initial)
                 SetPose(*node, pose);
             for (auto &r : Scene->Renderers)
@@ -623,6 +651,11 @@ namespace hs2
 
         void Update(float time)
         {
+            if (Scene->Definition->Standalone)
+            {
+                PoseIndependent(time);
+                return;
+            }
             Require(std::isfinite(time) && time >= 0 && time < 360000, "Invalid character playback time.");
             if (time == Time)
                 return;
@@ -644,6 +677,11 @@ namespace hs2
 
         void AdvanceFrame(float delta, float time)
         {
+            if (Scene->Definition->Standalone)
+            {
+                PoseIndependent(time);
+                return;
+            }
             Require(std::isfinite(delta) && delta >= 0 && delta <= .333334f && std::isfinite(time) && time >= 0 &&
                         time < 360000,
                     "Invalid character frame time.");
@@ -760,6 +798,12 @@ namespace hs2
 
     void NativeCharacterRuntime::Visibility(CharacterPreviewVisibility value)
     {
+        if (impl_->Scene->Definition->Standalone)
+        {
+            impl_->Scene->Definition->Visibility = value;
+            ApplyCharacterVisibility(*impl_->Scene);
+            return;
+        }
         impl_->Visibility(value);
     }
 
@@ -791,6 +835,14 @@ namespace hs2
     void NativeCharacterRuntime::Motion(const AssetReference &clip)
     {
         // 先完成读取和绑定；无效动作不会破坏当前播放状态。
+        if (impl_->Scene->Definition->Standalone)
+        {
+            if (!clip.Bundle.empty() && clip.Bundle != "builtin")
+                throw std::runtime_error("此动作需要外部控制器");
+            impl_->Scene->Definition->MotionState = clip.Asset.empty() ? "mannequin" : clip.Asset;
+            impl_->PoseIndependent(0);
+            return;
+        }
         auto player = impl_->MotionPlayer(clip);
         impl_->Reset();
         // 原待机的固定 IK 目标和朝前颈部控制会覆盖其它动作的四肢与头部。

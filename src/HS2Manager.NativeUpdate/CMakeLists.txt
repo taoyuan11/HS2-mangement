@@ -34,7 +34,10 @@ target_compile_options(HS2Updater PRIVATE /utf-8 /W4 /EHsc)
 target_link_libraries(HS2Updater PRIVATE winhttp bcrypt shell32)
 
 # 1.5.0 至 1.5.7 的主程序和安装助手都会检查 HS2Agent.exe。仅在发布时使用旧文件名。
-add_executable(HS2LegacyAgentNotice LegacyAgentNotice.cpp LegacyAgentNotice.rc)
+# MSBuild 的资源编译增量检查可能遗漏 AppVersion.h 的变化，按版本生成独立输入。
+set(notice_resource "${CMAKE_BINARY_DIR}/generated/LegacyAgentNotice-${PROJECT_VERSION}.rc")
+configure_file(LegacyAgentNotice.rc "${notice_resource}" COPYONLY)
+add_executable(HS2LegacyAgentNotice LegacyAgentNotice.cpp "${notice_resource}")
 target_include_directories(HS2LegacyAgentNotice PRIVATE "${CMAKE_BINARY_DIR}/generated")
 target_compile_options(HS2LegacyAgentNotice PRIVATE /utf-8 /W4)
 set_property(TARGET HS2LegacyAgentNotice PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -42,6 +45,7 @@ set_property(TARGET HS2LegacyAgentNotice PROPERTY MSVC_RUNTIME_LIBRARY "MultiThr
 if(BUILD_TESTING)
     add_executable(hs2_update_checks ../../tests/HS2Manager.CppUpdateChecks/Checks.cpp)
     target_compile_features(hs2_update_checks PRIVATE cxx_std_20)
+    target_compile_definitions(hs2_update_checks PRIVATE HS2_EXPECTED_VERSION="${PROJECT_VERSION}")
     target_compile_options(hs2_update_checks PRIVATE /utf-8 /W4 /EHsc)
     target_include_directories(hs2_update_checks PRIVATE ../HS2Manager.NativeCore)
     target_link_libraries(hs2_update_checks PRIVATE hs2_update hs2_archive)

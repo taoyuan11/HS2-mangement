@@ -424,6 +424,44 @@ namespace hs2
         return index;
     }
 
+    std::vector<fs::path> ModDependencyService::AdditionalRoots(const fs::path &game, bool *migrationEnabled)
+    {
+        std::vector<fs::path> roots;
+        std::ifstream config(game / L"BepInEx" / L"config" / L"com.bepis.bepinex.sideloader.cfg");
+        std::string line;
+        while (std::getline(config, line))
+        {
+            if (line.starts_with("\xEF\xBB\xBF"))
+                line.erase(0, 3);
+            auto equal = line.find('=');
+            if (equal == std::string::npos)
+                continue;
+            auto key = Lower(Trim(line.substr(0, equal)));
+            if (key == "additional mods directory")
+            {
+                auto additional = Trim(line.substr(equal + 1));
+                if (!additional.empty())
+                {
+                    auto path = Path(additional);
+                    roots.push_back((path.is_absolute() ? path : game / path).lexically_normal());
+                }
+            }
+            if (migrationEnabled && key == "migration enabled")
+                *migrationEnabled = Lower(Trim(line.substr(equal + 1))) != "false";
+        }
+        return roots;
+    }
+
+    std::vector<fs::path> ModDependencyService::ModArchives(const fs::path &root, std::stop_token token)
+    {
+        return Files(root, token,
+                     [](const auto &path)
+                     {
+                         auto extension = Lower(Utf8(path.extension()));
+                         return extension == ".zipmod" || extension == ".zip";
+                     });
+    }
+
     ModIndex ModDependencyService::ScanTransient(const fs::path &gamePath, const ModIndex *previous, Progress progress,
                                                  std::stop_token token)
     {
@@ -432,39 +470,15 @@ namespace hs2
         index.GamePath = Utf8(game);
         index.UpdatedUtc = UtcNow();
         index.Complete = true;
-        std::vector<fs::path> roots{game / L"mods"};
-        std::ifstream config(game / L"BepInEx" / L"config" / L"com.bepis.bepinex.sideloader.cfg");
-        std::string line;
-        while (std::getline(config, line))
-        {
-            auto normalized = Lower(line);
-            auto equal = line.find('=');
-            if (equal == std::string::npos)
-                continue;
-            if (normalized.starts_with("additional mods directory ="))
-            {
-                auto additional = Trim(line.substr(equal + 1));
-                if (!additional.empty())
-                {
-                    auto path = Path(additional);
-                    roots.push_back(path.is_absolute() ? path : game / path);
-                }
-            }
-            if (normalized.starts_with("migration enabled ="))
-                index.MigrationEnabled = Lower(Trim(line.substr(equal + 1))) != "false";
-        }
+        auto roots = AdditionalRoots(game, &index.MigrationEnabled);
+        roots.insert(roots.begin(), game / L"mods");
         std::map<std::string, fs::path> paths;
         for (auto &root : roots)
         {
             CheckCancelled(token);
             try
             {
-                for (auto &path : Files(root, token,
-                                        [](auto &path)
-                                        {
-                                            auto extension = Lower(Utf8(path.extension()));
-                                            return extension == ".zipmod" || extension == ".zip";
-                                        }))
+                for (auto &path : ModArchives(root, token))
                     paths.emplace(Lower(Utf8(fs::absolute(path))), path);
             }
             catch (const Cancelled &)
@@ -488,13 +502,12 @@ namespace hs2
             ModFileInfo item;
             try
             {
-                auto previous = cached.find(key);
-                if (previous != cached.end() &&
-                    previous->second->Size == static_cast<std::int64_t>(fs::file_size(path)) &&
-                    previous->second->ModifiedUtcTicks == ModifiedTicks(path) && previous->second->Error.empty() &&
-                    previous->second->ArchiveEntries && previous->second->ExportMetadata &&
-                    previous->second->ExportMetadata->Version >= 2)
-                    item = *previous->second;
+                auto found = cached.find(key);
+                if (found != cached.end() && found->second->Size == static_cast<std::int64_t>(fs::file_size(path)) &&
+                    found->second->ModifiedUtcTicks == ModifiedTicks(path) && found->second->Error.empty() &&
+                    found->second->ArchiveEntries && found->second->ExportMetadata &&
+                    found->second->ExportMetadata->Version >= 2)
+                    item = *found->second;
                 else
                     item = ReadManifest(path);
             }

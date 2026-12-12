@@ -321,7 +321,7 @@ namespace hs2
     void CardExportService::ValidateOutput(const fs::path &game, const fs::path &output)
     {
         if (Within(output, game) || SamePath(output, game))
-            throw std::invalid_argument("请选择游戏目录之外的导出位置，以免修改或重复扫描原游戏资源");
+            throw std::invalid_argument("请选择资源库之外的导出位置，以免修改或重复扫描现有资源");
         ExportPaths::NoLinks(output);
     }
 

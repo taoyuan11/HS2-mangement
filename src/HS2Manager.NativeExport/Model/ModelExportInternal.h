@@ -5,6 +5,7 @@
 
 namespace hs2
 {
+    std::pair<Vector3, Vector3> MeasureReferenceBounds(NativeCharacterScene &scene, std::stop_token cancellation = {});
     // 转换器拥有所有外部进程，并在返回或抛出异常前将其停止；
     // 结果沿用现有 ModelExportResult JSON 结构。
     void ProbeModelExport(const ModelExportOptions &options, const fs::path &executable, const fs::path &runtime,

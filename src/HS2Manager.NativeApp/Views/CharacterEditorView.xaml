@@ -168,12 +168,12 @@
                                     <ComboBox
                                         SelectedIndex="{Binding PreviewBackgroundIndex, Mode=TwoWay}"
                                         HorizontalAlignment="Stretch">
-                                        <ComboBoxItem Content="游戏背景"/>
+                                        <ComboBoxItem Content="默认背景"/>
                                         <ComboBoxItem Content="深色背景"/>
                                         <ComboBoxItem Content="灰色背景"/>
                                         <ComboBoxItem Content="浅色背景"/>
                                     </ComboBox>
-                                    <Button Content="恢复游戏环境" x:Name="ActionCharacterEditorView16"/>
+                                    <Button Content="恢复默认环境" x:Name="ActionCharacterEditorView16"/>
                                 </StackPanel>
                             </Flyout>
                         </Button.Flyout>

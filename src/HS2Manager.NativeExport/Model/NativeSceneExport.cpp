@@ -266,6 +266,11 @@ float4 LutPS(Vertex i) : SV_Target
         }
     }
 
+    std::pair<Vector3, Vector3> MeasureReferenceBounds(NativeCharacterScene &scene, std::stop_token cancellation)
+    {
+        return ReferenceBounds(scene, cancellation);
+    }
+
     std::vector<std::string> ExportNativeScene(GraphicsDevice &graphics, NativeCharacterScene &character,
                                                NativeGpuAssetStore &assets, const fs::path &directory,
                                                ModelExportView view, bool includeScene, Progress progress,
@@ -299,7 +304,7 @@ float4 LutPS(Vertex i) : SV_Target
         NativeFramePipeline pipeline(graphics, character, assets, options);
         if (progress)
             progress({0, 0, "捕获预览灯光、反射和调色…"});
-        for (int i = 0; i < 12; ++i)
+        for (int i = 0; i < (character.Definition->Standalone ? 1 : 12); ++i)
         {
             CheckCancelled(cancellation);
             pipeline.Draw(camera, view.Width, view.Height, 0);
@@ -310,14 +315,32 @@ float4 LutPS(Vertex i) : SV_Target
         SavePng(directory / Path("预览参考.png"), view.Width, view.Height, pixels);
         if (!includeScene)
             return {};
-        auto images = CaptureEnvironment(graphics, assets, *character.Definition, pipeline.GradingLut(), cancellation);
+        EnvironmentImages images;
+        if (character.Definition->Standalone)
+        {
+            images.Lighting.resize(1024 * 512 * 4);
+            for (int y = 0; y < 512; y++)
+                for (int x = 0; x < 1024; x++)
+                {
+                    auto pixel = &images.Lighting[(y * 1024 + x) * 4];
+                    auto light = .18f + .37f * (1 - y / 512.f);
+                    pixel[0] = light;
+                    pixel[1] = light * 1.04f;
+                    pixel[2] = light * 1.12f;
+                    pixel[3] = 1;
+                }
+            images.Reflection = images.Lighting;
+        }
+        else
+            images = CaptureEnvironment(graphics, assets, *character.Definition, pipeline.GradingLut(), cancellation);
         auto folder = directory / "Environment";
         fs::create_directories(folder);
         WriteRadiance(folder / "lighting.hdr", 1024, 512, images.Lighting);
         WriteRadiance(folder / "reflection.hdr", 1024, 512, images.Reflection);
         if (!images.Grading.empty())
             WriteOpenExr(folder / "grading.exr", images.LutSize * images.LutSize, images.LutSize, images.Grading);
-        auto &settings = pipeline.PostSettings();
+        NativePostSettings defaults(environment);
+        auto &settings = character.Definition->Standalone ? defaults : pipeline.PostSettings();
         auto &render = environment.RenderSettings;
         std::vector<std::string> warnings;
         auto cg = [&](const std::string &key, float fallback = 0)

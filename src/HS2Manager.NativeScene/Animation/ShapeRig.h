@@ -16,6 +16,8 @@ namespace hs2
     {
     public:
         explicit NativeShapeRig(const std::filesystem::path &game, bool unlockedSliders = false);
+        // Compile the two supported numerical recipes for offline use.
+        std::vector<std::uint8_t> ExportRecipes() const;
         void Apply(std::unordered_map<std::string, BonePose> &bones, std::string_view recipe,
                    std::span<const std::uint8_t> animation, std::string_view categories, std::span<const float> values,
                    std::stop_token cancellation = {}) const;

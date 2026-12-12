@@ -689,6 +689,10 @@ namespace hs2
         for (auto &p : scene.Parts)
         {
             auto &role = p->Definition->Role;
+            if (role == "body" && scene.Definition->Standalone)
+                for (auto &r : scene.Renderers)
+                    if (r->Part == p->Definition && r->Slot > 0)
+                        r->Enabled = !scene.Definition->Visibility.ClothesVisible(r->Slot - 1);
             if (role == "body" && !scene.Definition->BodyVisible)
                 for (auto &r : scene.Renderers)
                     if (r->Part == p->Definition)

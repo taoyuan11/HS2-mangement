@@ -11,11 +11,12 @@ if (!(Test-Path -LiteralPath $root -PathType Container)) {
 }
 $failures = New-Object System.Collections.Generic.List[string]
 $required = @(
-    'HS2Manager.exe', 'HS2Updater.exe', 'resources.pri', 'MainWindow.xaml', 'CharacterEditorView.xaml', 'CreationView.xaml', 'SettingsView.xaml', 'Styles.xaml',
+    'HS2Manager.exe', 'HS2Updater.exe', 'HS2MakerImport.exe', 'HS2MakerRender.exe',
+    'resources.pri', 'MainWindow.xaml', 'CharacterEditorView.xaml', 'CreationView.xaml', 'SettingsView.xaml', 'Styles.xaml',
     'Microsoft.UI.Xaml.dll', 'Microsoft.UI.Xaml.Controls.dll', 'Microsoft.UI.Xaml.Controls.pri', 'Microsoft.WindowsAppRuntime.dll',
     'zh-CN/Microsoft.ui.xaml.dll.mui', 'zh-CN/Microsoft.UI.Xaml.Phone.dll.mui',
     'en-US/Microsoft.ui.xaml.dll.mui', 'en-US/Microsoft.UI.Xaml.Phone.dll.mui',
-    'msvcp140.dll', 'msvcp140_atomic_wait.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'classdata.tpk', 'native-runtime.json',
+    'msvcp140.dll', 'msvcp140_atomic_wait.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'classdata.tpk', 'native-runtime.json', 'Resources/Standalone/character.hsm', 'Resources/Standalone/manifest.json', 'Resources/Standalone/male.png', 'Resources/Standalone/female.png',
     'Assets/Brand/hs2-manager.ico', 'Assets/Brand/hs2-manager.png', 'README.md', 'THIRD-PARTY-NOTICES.md',
     'native/win-x64/HS2Manager.Physics.dll', 'native/win-x64/PhysX3_x64.dll', 'native/win-x64/PhysX3Common_x64.dll',
     'native/win-x64/PxFoundation_x64.dll', 'native/win-x64/PxPvdSDK_x64.dll',
@@ -25,10 +26,18 @@ $required = @(
     'Resources/ModelExport/BlenderImport.py', 'Resources/ModelExport/BlenderNative.py',
     'Resources/ModelExport/UnrealImport.py', 'Resources/ModelExport/UnrealNative.py',
     'licenses/AssetRipper-Tpk.txt', 'licenses/Autodesk-FBX-SDK-2020.3.7.rtf', 'licenses/CppWinRT-LICENSE.txt',
-    'licenses/LZMA-PUBLIC-DOMAIN.txt', 'licenses/LZ4-LICENSE.txt', 'licenses/cgltf-LICENSE.txt', 'licenses/miniz-LICENSE.txt', 'licenses/nlohmann-json-LICENSE.txt',
+    'licenses/LZMA-PUBLIC-DOMAIN.txt', 'licenses/LZ4-LICENSE.txt', 'licenses/cgltf-LICENSE.txt', 'licenses/miniz-LICENSE.txt', 'licenses/MakeHuman-CC0.md', 'licenses/nlohmann-json-LICENSE.txt',
     'licenses/NVIDIA-PhysX-3.4.txt', 'licenses/sqlite-LICENSE.txt', 'licenses/Unity-PostProcessing.md',
     'licenses/WindowsAppSDK-LICENSE.txt', 'licenses/WindowsAppSDK-NOTICE.txt'
 )
+$builtin = Join-Path $root 'Resources/Standalone'
+$manifest = Get-Content -LiteralPath (Join-Path $builtin 'manifest.json') -Raw | ConvertFrom-Json
+foreach ($name in 'character.hsm', 'male.png', 'female.png') {
+    $hash = (Get-FileHash -LiteralPath (Join-Path $builtin $name) -Algorithm SHA256).Hash
+    if ($manifest.version -ne 1 -or $manifest.files.$name -ne $hash) {
+        $failures.Add("Invalid standalone resource: $name")
+    }
+}
 if (!$DevelopmentOutput) {
     $required += 'package-info.json', 'HS2Agent.exe'
     . (Join-Path $PSScriptRoot '../build/Version.ps1')

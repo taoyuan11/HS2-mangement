@@ -396,7 +396,14 @@ namespace hs2
     {
         j = Json::object();
         HS2_JSON_WRITE(LastCardExportLevel);
-        HS2_JSON_WRITE(GamePath);
+        if (v.Standalone)
+        {
+            j["LibraryPath"] = v.GamePath;
+            if (!v.MigrationSource.empty())
+                HS2_JSON_WRITE(MigrationSource);
+        }
+        else
+            HS2_JSON_WRITE(GamePath);
         HS2_JSON_WRITE(ExtraRoots);
         HS2_JSON_WRITE(Collections);
         HS2_JSON_WRITE(RecursiveCardSearch);
@@ -414,7 +421,14 @@ namespace hs2
     void from_json(const Json &j, AppSettings &v)
     {
         HS2_JSON_READ(LastCardExportLevel);
-        HS2_JSON_READ(GamePath);
+        if (j.contains("LibraryPath"))
+        {
+            v.Standalone = true;
+            v.GamePath = j.at("LibraryPath").get<std::string>();
+            HS2_JSON_READ(MigrationSource);
+        }
+        else
+            HS2_JSON_READ(GamePath);
         HS2_JSON_READ(ExtraRoots);
         HS2_JSON_READ(Collections);
         HS2_JSON_READ(RecursiveCardSearch);
@@ -478,7 +492,13 @@ namespace hs2
 
     std::vector<fs::path> AppSettings::ScanRoots() const
     {
-        std::vector<fs::path> result{Path(GamePath) / L"UserData" / L"chara" / L"female"};
+        std::vector<fs::path> result;
+        if (!GamePath.empty())
+        {
+            result.push_back(Path(GamePath) / "UserData/chara/female");
+            if (Standalone)
+                result.push_back(Path(GamePath) / "UserData/chara/male");
+        }
         for (auto &root : ExtraRoots)
         {
             auto p = Path(root);

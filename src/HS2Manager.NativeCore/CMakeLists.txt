@@ -11,6 +11,7 @@ add_library(
     Serialization/MessagePack.cpp
     Serialization/CardData.cpp
     Library/Repository.cpp
+    Library/StandaloneLibrary.cpp
     Library/FileService.cpp
     Editing/EditService.cpp
     Editing/EditRules.cpp

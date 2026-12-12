@@ -198,7 +198,7 @@ namespace hs2::ui
             if (result != ContentDialogResult::Primary)
                 co_return;
             auto captured = form->Capture();
-            auto folder = co_await PickFolder(L"选择 3D 模型导出位置（游戏目录之外）");
+            auto folder = co_await PickFolder(L"选择 3D 模型导出位置（独立资源库之外）");
             if (folder.empty() || closing_)
                 co_return;
             settings_.BlenderPath = captured.BlenderPath;

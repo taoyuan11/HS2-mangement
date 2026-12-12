@@ -286,6 +286,7 @@ namespace hs2
         GpuRendererData Source;
         std::shared_ptr<GpuMeshData> Mesh;
         std::vector<std::shared_ptr<GpuMaterialData>> Materials;
+        std::shared_ptr<const GpuTextureData> Diffuse;
         std::vector<NativeSceneNode *> Bones;
         std::vector<float> BlendWeights;
         bool Enabled = true;

@@ -106,11 +106,21 @@ namespace hs2::ui
                                             result.Diagnostics.insert(result.Diagnostics.end(),
                                                                       owner->temporaryPreview_->Warnings.begin(),
                                                                       owner->temporaryPreview_->Warnings.end());
+                                        const bool builtin = result.Definition->Standalone;
+                                        if (builtin)
+                                            result.Diagnostics.insert(
+                                                result.Diagnostics.begin(),
+                                                "当前库未导入捏人场景资源。内置模型会替代缺失的脸型、头发和服装。"
+                                                "如需原版外观，请用 HS2MakerImport.exe 将本机资源导入当前独立库，"
+                                                "再重新打开预览。操作步骤见 docs/STANDALONE.md。");
                                         owner->model_->Text(L"PreviewWarnings", JoinLines(result.Diagnostics));
                                         owner->model_->Put(L"HasPreviewWarnings", !result.Diagnostics.empty());
-                                        owner->model_->Put(L"PreviewStatus",
-                                                           self->resources_ ? L"临时预览 · 包内资源优先 · Direct3D 11"
-                                                                            : L"原生 Direct3D 11 · 游戏环境");
+                                        owner->model_->Put(
+                                            L"PreviewStatus",
+                                            builtin ? (self->resources_ ? L"临时预览 · 当前库未导入捏人资源，使用内置替代模型"
+                                                                       : L"独立预览 · 当前库未导入捏人资源，使用内置替代模型")
+                                                    : (self->resources_ ? L"临时预览 · 包内资源优先 · 已加载捏人场景资源"
+                                                                       : L"独立预览 · 已加载捏人场景资源"));
                                     }
                                     catch (hresult_error const &e)
                                     {

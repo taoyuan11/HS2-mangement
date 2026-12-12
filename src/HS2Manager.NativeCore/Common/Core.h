@@ -131,7 +131,9 @@ namespace hs2
     struct AppSettings
     {
         CardExportLevel LastCardExportLevel = CardExportLevel::WithMods;
-        std::string GamePath = "Z:\\games\\hs2\\HS two DX - TSYMQ";
+        // GamePath 保留为原生服务的工作路径，升级完成后只指向独立库。
+        std::string GamePath, MigrationSource;
+        bool Standalone = false;
         std::vector<std::string> ExtraRoots, Collections;
         bool RecursiveCardSearch = false;
         bool AutoCheckUpdates = true;
@@ -222,6 +224,7 @@ namespace hs2
         std::optional<CardRecord> FindById(const std::string &id) const;
         std::optional<CardRecord> FindByPath(const fs::path &path) const;
         void Save(const CardRecord &card);
+        void CommitRelocation(const std::vector<CardRecord> &records, const Json &pending, const Json &archived);
         CardRecord SaveScan(CardRecord parsed);
         void UpdateMetadata(const std::vector<std::string> &ids, const std::function<void(CardRecord &)> &update);
         void Remove(const std::string &id);

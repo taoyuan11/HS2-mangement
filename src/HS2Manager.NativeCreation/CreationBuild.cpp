@@ -1,3 +1,4 @@
+#include "Library/StandaloneLibrary.h"
 #include "CreationService.h"
 #include "Assets/AssetReader.h"
 #include <algorithm>
@@ -129,9 +130,10 @@ namespace hs2::creation
                 if (!item.TemplateSource.empty())
                 {
                     auto values = Json(source.Entry.Values).dump();
-                    if (HashFile(source.Prefab.Bundle, token) != item.TemplateSource.value("bundle_hash", "") ||
+                    if ((source.Assets ? HashFile(source.Prefab.Bundle, token) : "standalone-v1") !=
+                            item.TemplateSource.value("bundle_hash", "") ||
                         Sha256(Bytes(values.begin(), values.end())) != item.TemplateSource.value("list_hash", ""))
-                        throw std::runtime_error(item.Name + " 的游戏模板已改变，请重新选择并确认模板后构建");
+                        throw std::runtime_error(item.Name + " 的素材模板已改变，请重新选择并确认模板后构建");
                 }
                 auto built = asset::BuildGameBundle(geometry, source, spec, game_, work / "Package", token);
                 asset::WriteSideloaderList(source, spec, built, work / "Package");
@@ -188,10 +190,25 @@ namespace hs2::creation
             if (progress)
                 progress({static_cast<int>(state.Assets.size()), static_cast<int>(state.Assets.size()) + 2,
                           "回读资源并渲染检查"});
+            auto unresolved = [&](const Json &sample)
+            {
+                for (auto &message : sample.at("diagnostics"))
+                {
+                    auto text = message.get<std::string>();
+                    // 部分外部扩展只能保留原始数据。当前工程的每个素材仍须成功回读。
+                    if (!ResourceContext::Initialized(game_) || text.find(request.Guid) != std::string::npos ||
+                        text.starts_with("覆盖图未应用"))
+                        return true;
+                    for (const auto &item : state.Assets)
+                        if (text.starts_with(item.TargetPath + " "))
+                            return true;
+                }
+                return false;
+            };
             auto render =
                 RenderCharacter(game_, data_ / "Creation/Cache", runtime_, document,
                                 {{"views", {"front", "side", "back", "face"}}}, work / "Previews", resources, token);
-            if (!render.at("diagnostics").empty())
+            if (unresolved(render))
                 throw std::runtime_error("原生试渲染存在未解决的问题：" + render.at("diagnostics").dump());
             Json checks = Json::array({render});
             bool fitted = std::any_of(state.Assets.begin(), state.Assets.end(),
@@ -204,7 +221,7 @@ namespace hs2::creation
                 auto motion =
                     RenderCharacter(game_, data_ / "Creation/Cache", runtime_, document,
                                     {{"views", {"front"}}, {"sample_time", .5}}, work / "Motion", resources, token);
-                if (!motion.at("diagnostics").empty())
+                if (unresolved(motion))
                     throw std::runtime_error("动态采样未通过");
                 checks.push_back(motion);
                 for (const auto &field : CharacterEditSchema::Build(document))
@@ -216,7 +233,7 @@ namespace hs2::creation
                             auto frame = RenderCharacter(
                                 game_, data_ / "Creation/Cache", runtime_, changed, {{"views", {"front"}}},
                                 work / Path(value < .5f ? "BodySmall" : "BodyLarge"), resources, token);
-                            if (!frame.at("diagnostics").empty())
+                            if (unresolved(frame))
                                 throw std::runtime_error("体型适配采样未通过");
                             checks.push_back(frame);
                         }
@@ -233,7 +250,7 @@ namespace hs2::creation
                     auto frame = RenderCharacter(game_, data_ / "Creation/Cache", runtime_, document,
                                                  {{"views", {"front"}}, {"clothing_state", clothing}},
                                                  work / Path("Clothing" + std::to_string(clothing)), resources, token);
-                    if (!frame.at("diagnostics").empty())
+                    if (unresolved(frame))
                         throw std::runtime_error("服装状态采样未通过");
                     checks.push_back(frame);
                 }
@@ -253,7 +270,9 @@ namespace hs2::creation
             if (parsed.Status != CardStatus::Valid)
                 throw std::runtime_error("构建后的角色卡回读失败");
             CardExportDependencies collector(game_, resources->Index, token, runtime_ / "classdata.tpk");
-            auto dependencies = collector.Collect(parsed, CardExportLevel::WithResources);
+            auto dependencies =
+                collector.Collect(parsed, ResourceContext::Initialized(game_) ? CardExportLevel::WithMods
+                                                                              : CardExportLevel::WithResources);
             result.Report = {{"status", "complete"},
                              {"revision", request.Revision},
                              {"token", state.Token},

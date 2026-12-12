@@ -114,6 +114,12 @@ namespace hs2::ui
                                                 {
                                                     return e.Id == 0;
                                                 });
+                    if (initial == entries.end())
+                        initial = std::find_if(entries.begin(), entries.end(),
+                                               [](auto const &entry)
+                                               {
+                                                   return entry.Guid.empty();
+                                               });
                     if (initial != entries.end())
                         changed = state->Catalog->Select(document, path, *initial);
                 }
@@ -158,7 +164,7 @@ namespace hs2::ui
         catalogCancellation_ = std::stop_source{};
         owner->dialogOpen_ = true;
         saving_ = true;
-        owner->model_->Put(L"WorkLabel", L"正在读取原版与 MOD 素材目录…");
+        owner->model_->Put(L"WorkLabel", L"正在读取内置与 MOD 素材目录…");
         owner->model_->Put(L"ProgressIndeterminate", true);
         owner->SetBusy(true);
         UpdateState();
@@ -220,7 +226,7 @@ namespace hs2::ui
             query.Width(280);
             ComboBox source;
             source.Items().Append(box_value(L"全部来源"));
-            source.Items().Append(box_value(L"原版"));
+            source.Items().Append(box_value(L"内置"));
             source.Items().Append(box_value(L"MOD"));
             source.SelectedIndex(0);
             source.Width(120);

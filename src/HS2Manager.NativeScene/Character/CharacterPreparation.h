@@ -30,7 +30,10 @@ namespace hs2
         }
 
     private:
-        std::filesystem::path game_, data_;
+        std::filesystem::path game_, data_, builtin_;
+        std::shared_ptr<const Json> standaloneModel_;
+        PreparedCharacter Independent(const CardRecord &card, CharacterDocument document,
+                                      CharacterPreviewVisibility visibility, Progress progress, std::stop_token token);
         PreviewResources resources_;
         CharacterCatalog catalog_;
         std::shared_ptr<UnityBlockCache> blockCache_;

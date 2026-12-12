@@ -131,6 +131,7 @@ namespace hs2
         };
 
         std::vector<uint8_t> Bytes;
+        std::map<uint32_t, std::span<const uint8_t>> Recipes;
         std::vector<Section> Sections;
         std::span<const uint8_t> Tables, Strings, Blobs;
         std::array<uint32_t, 64> Rows{}, Sizes{}, Offsets{};
@@ -201,6 +202,22 @@ namespace hs2
         explicit Metadata(const std::filesystem::path &path) : Bytes(Load(path))
         {
             Cursor pe(Bytes);
+            if (path.extension() == ".shapes")
+            {
+                Require(pe.Read<uint32_t>() == 0x31505348, "Invalid shape recipe version.");
+                Tables = pe.Take(pe.Read<uint32_t>());
+                Strings = pe.Take(pe.Read<uint32_t>());
+                Blobs = pe.Take(pe.Read<uint32_t>());
+                ReadTables();
+                for (auto name : {"ShapeBodyInfoFemale", "ShapeHeadInfoFemale"})
+                {
+                    auto length = pe.Read<uint32_t>();
+                    Require(length && length <= 128 * 1024, "Invalid shape recipe size.");
+                    Recipes.emplace(FindType(name), pe.Take(length));
+                }
+                Require(pe.Position == Bytes.size(), "Unexpected shape recipe data.");
+                return;
+            }
             Require(pe.Read<uint16_t>() == 0x5a4d, "Invalid PE signature.");
             pe.Seek(0x3c);
             auto nt = pe.Read<uint32_t>();
@@ -259,6 +276,11 @@ namespace hs2
                 else if (name == "#Blob")
                     Blobs = data;
             }
+            ReadTables();
+        }
+
+        void ReadTables()
+        {
             Require(!Tables.empty() && !Strings.empty() && !Blobs.empty(), "CLI metadata streams are missing.");
             Cursor table(Tables);
             table.Skip(6);
@@ -414,6 +436,8 @@ namespace hs2
 
         std::span<const uint8_t> Update(uint32_t type) const
         {
+            if (!Recipes.empty())
+                return Recipes.at(type);
             auto first = Lists(type).second, last = type < Rows[2] ? Lists(type + 1).second : Rows[6] + 1;
             for (auto i = first; i < last; ++i)
             {
@@ -443,9 +467,27 @@ namespace hs2
     };
 
     NativeShapeRig::NativeShapeRig(const std::filesystem::path &game, bool unlocked)
-        : metadata_(std::make_shared<Metadata>(game / "HoneySelect2_Data/Managed/Assembly-CSharp.dll")),
+        : metadata_(std::make_shared<Metadata>(game.extension() == ".shapes" ? game :
+                                                game / "HoneySelect2_Data/Managed/Assembly-CSharp.dll")),
           unlocked_(unlocked)
     {
+    }
+
+    std::vector<uint8_t> NativeShapeRig::ExportRecipes() const
+    {
+        std::vector<uint8_t> result{'H', 'S', 'P', '1'};
+        auto append = [&](std::span<const uint8_t> bytes)
+        {
+            for (int shift = 0; shift < 32; shift += 8)
+                result.push_back(static_cast<uint8_t>(bytes.size() >> shift));
+            result.insert(result.end(), bytes.begin(), bytes.end());
+        };
+        append(metadata_->Tables);
+        append(metadata_->Strings);
+        append(metadata_->Blobs);
+        for (auto name : {"ShapeBodyInfoFemale", "ShapeHeadInfoFemale"})
+            append(metadata_->Update(metadata_->FindType(name)));
+        return result;
     }
 
     NativeShapeRig::Keys NativeShapeRig::ReadKeys(std::span<const uint8_t> bytes)

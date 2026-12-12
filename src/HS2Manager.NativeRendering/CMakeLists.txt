@@ -27,6 +27,7 @@ add_library(
     PostProcessing/NativeMotion.cpp
     PostProcessing/NativeScreenEffects.cpp
     Pipeline/NativeFramePipeline.cpp
+    Pipeline/IndependentFrame.cpp
 )
 target_compile_features(hs2_rendering PUBLIC cxx_std_20)
 target_compile_definitions(hs2_rendering PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)

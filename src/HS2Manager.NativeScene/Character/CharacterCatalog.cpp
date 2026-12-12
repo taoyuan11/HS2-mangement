@@ -1,3 +1,4 @@
+#include "Character/MakerProfile.h"
 #include "Character/CharacterCatalog.h"
 #include "Character/CharacterAssembly.h"
 #include "Archive/ZipArchive.h"
@@ -403,6 +404,7 @@ namespace hs2
     struct CharacterCatalog::Impl
     {
         fs::path Game, Data, Cache;
+        MakerProfile Profile;
         PreviewResources Resources;
         std::shared_ptr<UnityClassDatabase> Database;
         std::vector<NativeAssetEntry> Entries, StockEntries;
@@ -417,7 +419,7 @@ namespace hs2
 
         Impl(fs::path game, fs::path data, fs::path tpk, PreviewResources resources)
             : Game(fs::absolute(game)), Data(fs::absolute(data)), Cache(Data / "NativeCpp" / "resources"),
-              Resources(std::move(resources)), Database(std::make_shared<UnityClassDatabase>(tpk))
+              Profile(Game), Resources(std::move(resources)), Database(std::make_shared<UnityClassDatabase>(tpk))
         {
             fs::create_directories(Cache);
         }
@@ -425,7 +427,7 @@ namespace hs2
         fs::path Physical(std::string relative) const
         {
             std::replace(relative.begin(), relative.end(), '\\', '/');
-            auto root = fs::weakly_canonical(Game / "abdata");
+            auto root = fs::weakly_canonical(Profile.Bundles);
             auto target = fs::weakly_canonical(root / Path(relative));
             if (!Within(target, root))
                 throw std::runtime_error("Asset reference escapes abdata: " + relative + " -> " + Utf8(target) +
@@ -817,10 +819,51 @@ namespace hs2
         p.Entries.clear();
         p.EntryKeys.clear();
         std::vector<fs::path> stock;
-        auto directory = p.Game / "abdata/list/characustom";
-        if (!fs::is_directory(directory))
+        auto directory = p.Profile.Bundles / "list/characustom";
+        if (p.Profile.Builtin)
+        {
+            auto add = [&](int category, int id, std::string name, std::string asset)
+            {
+                NativeAssetEntry e;
+                e.Category = category;
+                e.Id = id;
+                e.Source = "内置";
+                e.Asset = asset;
+                e.Values = {{"Name", name}, {"Parent", "N_Head"}, {"ID", std::to_string(id)}};
+                if (category >= 500)
+                {
+                    e.Bundle = "builtin";
+                    e.Values["Clip"] = asset;
+                }
+                entries.push_back(std::move(e));
+            };
+            for (int cat : {500, 501})
+            {
+                add(cat, 1, "基准站姿", "mannequin");
+                add(cat, 2, "环顾", "look");
+                add(cat, 3, "招手", "wave");
+            }
+            add(300, 0, "短发", "short01");
+            add(300, 1, "波波头", "bob02");
+            add(300, 2, "长发", "long01");
+            add(300, 3, "马尾", "ponytail01");
+            for (int cat : {140, 141, 240, 241, 147, 247})
+            {
+                add(cat, 0, "无", "p_dummy");
+                add(cat, 1, "日常款", "casualsuit01");
+                if (cat % 100 != 47)
+                    add(cat, 2, "休闲款", "casualsuit02");
+            }
+            for (int cat : {301, 302, 303})
+                add(cat, 1, "发型组件模板", "hair_part");
+            for (int cat : {142, 143, 144, 145, 146, 242, 243, 244, 245, 246})
+                add(cat, 1, "服装组件模板", "clothing_part");
+            for (int cat = 351; cat <= 363; ++cat)
+                add(cat, 1, "礼帽", "fedora01");
+        }
+        else if (!fs::is_directory(directory))
             throw std::runtime_error("Game character lists are missing.");
-        if (p.Resources)
+        else if (p.Resources && !p.Profile.Imported)
         {
             for (auto &path : p.Resources->Enumerate("abdata/list/characustom"))
                 if (Normal(Utf8(path.extension())) == ".unity3d")
@@ -1089,7 +1132,7 @@ namespace hs2
         }
         if (!p.ManifestLoaded)
         {
-            for (auto &f : fs::directory_iterator(p.Game / "abdata"))
+            for (auto &f : fs::directory_iterator(p.Profile.Bundles))
             {
                 auto name = Utf8(f.path().filename());
                 if (!f.is_regular_file() || (name != "abdata" && !(name.starts_with("add") && name.size() > 3 &&

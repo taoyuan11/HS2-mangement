@@ -1,4 +1,5 @@
 #include "Preview/NativePreviewWorker.h"
+#include "Preview/TemporaryPreviewSession.h"
 #include <cmath>
 #include <iostream>
 
@@ -8,9 +9,11 @@ using namespace hs2::ui;
 int wmain(int argc, wchar_t **argv)
 {
     bool loadOnly = argc == 6 && std::wstring_view(argv[5]) == L"--load-only";
-    if (argc != 5 && !loadOnly)
+    bool temporary = argc == 6 && std::wstring_view(argv[5]) == L"--temporary-maker";
+    if (argc != 5 && !loadOnly && !temporary)
     {
-        std::cerr << "Usage: hs2_preview_visibility_checks game data classdata.tpk card.png [--load-only]\n";
+        std::cerr << "Usage: hs2_preview_visibility_checks library data classdata.tpk card-or-zip "
+                     "[--load-only|--temporary-maker]\n";
         return 2;
     }
     try
@@ -96,17 +99,26 @@ int wmain(int argc, wchar_t **argv)
             if (!error.empty())
                 throw std::runtime_error(error);
         };
-        auto card = CardParser().Parse(argv[4]);
+        std::shared_ptr<TemporaryPreviewSession> session;
+        PreviewResources packageResources;
+        if (temporary)
+        {
+            auto decoder = fs::path(argv[3]).parent_path() / "native/win-x64/7z.dll";
+            session = TemporaryPreviewSession::Open(argv[4], argv[1], argv[2], decoder, {}, {}, {});
+            packageResources = session->Cards.at(0).Resources;
+            std::cout << "cards=" << session->Cards.size() << " mods=" << packageResources->Index.Files.size() << std::endl;
+        }
+        auto card = session ? session->Cards.at(0).Card : CardParser().Parse(argv[4]);
         if (card.Status != CardStatus::Valid)
             throw std::runtime_error(card.Error);
         NativePreviewWorker worker(argv[1], argv[2], argv[3], std::move(events));
         worker.Paused(true);
         NativeFrameOptions options;
-        options.StaticReference = true;
+        options.StaticReference = !temporary;
         worker.Environment(options);
-        worker.Resize({480, 640, 1});
-        auto generation = worker.Load(card);
-        CharacterPreviewVisibility initialVisibility{loadOnly ? 0 : 2, false};
+        worker.Resize(temporary ? PreviewViewportSize{946, 484, 1} : PreviewViewportSize{480, 640, 1});
+        auto generation = worker.Load(card, {}, {}, false, packageResources);
+        CharacterPreviewVisibility initialVisibility{loadOnly || temporary ? 0 : 2, temporary};
         worker.Visibility(initialVisibility);
         wait(
             [&]
@@ -133,10 +145,13 @@ int wmain(int argc, wchar_t **argv)
         auto bounds = viewBounds;
         NativeRenderCamera camera;
         camera.Target = bounds.Center;
-        float distance = std::max(bounds.Extents.x * 2 / .75f, bounds.Extents.y * 2) /
+        float aspect = temporary ? 946.f / 484 : .75f;
+        float distance = std::max(bounds.Extents.x * 2 / aspect, bounds.Extents.y * 2) /
                              (2 * std::tan(35.f * 3.14159265f / 360)) * 1.12f +
                          bounds.Extents.z * 2;
-        camera.Position = {bounds.Center.x, bounds.Center.y, bounds.Center.z + distance};
+        float pitch = temporary ? 5 * DirectX::XM_PI / 180 : 0;
+        camera.Position = {bounds.Center.x, bounds.Center.y + distance * std::sin(pitch),
+                           bounds.Center.z + distance * std::cos(pitch)};
         camera.FieldOfView = 35;
         if (!worker.ConfirmView(generation, camera))
             throw std::runtime_error("The current character camera was rejected.");
@@ -150,6 +165,20 @@ int wmain(int argc, wchar_t **argv)
                 "Ready must follow exactly one framed presentation, without a default-camera frame.");
         if (result->Generation != generation || result->Definition->Visibility != initialVisibility)
             throw std::runtime_error("Navigation during loading lost the latest visibility state.");
+        if (temporary)
+        {
+            if (result->Definition->Standalone)
+                throw std::runtime_error("ZIP preview used the builtin substitute instead of the imported maker.");
+            for (auto &warning : result->Diagnostics)
+                std::cout << warning << std::endl;
+            auto path = output / "temporary-maker.png";
+            worker.Screenshot({path, {}});
+            wait([&] { return screenshots == 1; });
+            if (!fs::is_regular_file(path))
+                throw std::runtime_error("No ZIP preview frame.");
+            std::cout << "PASS: temporary maker " << result->Definition->CardHash << " " << Utf8(path) << std::endl;
+            return 0;
+        }
         auto cancelReload = [&]
         {
             worker.Quiesce();

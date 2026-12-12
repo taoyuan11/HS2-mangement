@@ -611,6 +611,12 @@ namespace hs2
     {
         std::vector<std::string> messages;
         auto operations = Operations();
+        if (auto archived = repository_.LoadMetadata("legacy-operation-ids"))
+            std::erase_if(operations,
+                          [&](const auto &op)
+                          {
+                              return archived->contains(op.Id);
+                          });
         for (auto &op : operations)
         {
             CheckCancelled(token);

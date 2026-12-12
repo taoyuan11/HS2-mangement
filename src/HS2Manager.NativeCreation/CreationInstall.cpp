@@ -1,4 +1,5 @@
 #include "CreationService.h"
+#include "Library/StandaloneLibrary.h"
 #include <windows.h>
 #include <algorithm>
 #include <sstream>
@@ -22,7 +23,7 @@ namespace hs2::creation
         {
             ExportPaths::NoLinks(path);
             if (!Within(path, game / "mods") && !Within(path, game / "UserData/chara"))
-                throw std::invalid_argument("创作安装仅允许写入游戏 mods 和 UserData/chara 目录");
+                throw std::invalid_argument("创作安装仅允许写入资源库 mods 和 UserData/chara 目录");
         }
 
         std::shared_ptr<void> InstallLock(const fs::path &game)
@@ -38,7 +39,7 @@ namespace hs2::creation
             if (waited != WAIT_OBJECT_0 && waited != WAIT_ABANDONED)
             {
                 CloseHandle(handle);
-                throw std::runtime_error("另一个窗口正在安装或恢复此游戏的创作文件");
+                throw std::runtime_error("另一个窗口正在安装或恢复此资源库的创作文件");
             }
             return std::shared_ptr<void>(handle,
                                          [](void *value)
@@ -215,8 +216,8 @@ namespace hs2::creation
         plan.Game = game_;
         plan.ProjectId = projectId;
         plan.Guid = state.LastBuild.at("guid");
-        if (!fs::is_directory(game_ / "abdata"))
-            throw std::runtime_error("游戏目录离线或无效");
+        if (!ResourceContext::Initialized(game_) && !fs::is_directory(game_ / "abdata"))
+            throw std::runtime_error("独立库离线或无效");
         auto mod = Path(state.LastBuild.value("mod", ""));
         auto card = Path(state.LastBuild.at("card"));
         if (!fs::is_regular_file(card) || HashFile(card, token) != state.LastBuild.at("card_hash").get<std::string>())
@@ -299,7 +300,9 @@ namespace hs2::creation
         if (!currentResources->Index.Complete)
             plan.Conflicts.push_back("当前资源索引不完整，无法确认安装依赖");
         CardExportDependencies dependencies(game_, currentResources->Index, token, runtime_ / "classdata.tpk");
-        auto checked = dependencies.Collect(CardParser().Parse(card, token), CardExportLevel::WithResources);
+        auto checked = dependencies.Collect(CardParser().Parse(card, token), ResourceContext::Initialized(game_)
+                                                                                 ? CardExportLevel::WithMods
+                                                                                 : CardExportLevel::WithResources);
         plan.Conflicts.insert(plan.Conflicts.end(), checked.Issues.begin(), checked.Issues.end());
         plan.Warnings.insert(plan.Warnings.end(), checked.Warnings.begin(), checked.Warnings.end());
         for (const auto &file : checked.Files)
@@ -335,7 +338,7 @@ namespace hs2::creation
     InstallResult CreationService::Install(const InstallPlan &plan, Progress progress, std::stop_token token)
     {
         if (!SamePath(plan.Game, game_) || !Identifier(plan.Id) || !plan.Conflicts.empty())
-            throw std::invalid_argument("安装计划存在冲突或目标游戏已改变");
+            throw std::invalid_argument("安装计划存在冲突或目标资源库已改变");
         auto lock = InstallLock(game_);
         for (const auto &[path, hash] : plan.Dependencies)
             if (!fs::is_regular_file(path) || HashFile(path, token) != hash)
@@ -484,7 +487,7 @@ namespace hs2::creation
         ExportPaths::NoLinks(directory);
         auto journal = ReadJournal(directory / "operation.json");
         if (journal.at("id") != id || !SamePath(Path(journal.at("game")), game_))
-            throw std::runtime_error("安装日志不属于当前游戏");
+            throw std::runtime_error("安装日志不属于当前资源库");
         auto result = RestoreJournal(journal, directory, game_, token);
         try
         {

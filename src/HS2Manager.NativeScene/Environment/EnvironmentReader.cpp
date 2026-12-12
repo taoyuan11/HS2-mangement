@@ -1,4 +1,5 @@
 #include "Environment/EnvironmentReader.h"
+#include "Character/MakerProfile.h"
 #include "Scene/SceneXml.h"
 #include "Animation/SimulationMath.h"
 #include <charconv>
@@ -76,6 +77,19 @@ namespace hs2
         }
     }
 
+    void CheckMakerLighting(const fs::path &root)
+    {
+        const auto settings = root / "DHH_Data/UserSetting.ini";
+        const auto graphic = root / "DHH_Data/GraphicSetting.dhs";
+        if (!fs::is_regular_file(settings) || !fs::is_regular_file(graphic) ||
+            !fs::is_regular_file(root / "DHH_Data/ModData/dhpost") ||
+            Tags(ReadText(settings))["GraphicEnable"] != "True")
+            throw std::runtime_error("导入需要已开启且资源完整的 DHH 环境光照");
+        const auto sky = Number(Tags(ReadText(graphic))["SkyboxID"]);
+        if (sky < 1 || sky > 5 || std::floor(sky) != sky)
+            throw std::runtime_error("当前导入支持 DHH 天空盒 1 到 5");
+    }
+
     std::vector<fs::path> ExtractUnityBundles(const fs::path &source, const fs::path &cache,
                                               std::stop_token cancellation)
     {
@@ -140,7 +154,8 @@ namespace hs2
     {
         using namespace sim;
         EnvironmentDefinition result;
-        auto root = game / "HoneySelect2_Data";
+        MakerProfile maker(game);
+        auto root = maker.Scene;
         auto build = assets.Reader(root / "globalgamemanagers");
         result.Physics = build->Metadata(Single(*build, 55).PathId);
         auto quality = build->Metadata(Single(*build, 47).PathId);
@@ -272,8 +287,11 @@ namespace hs2
                 }
                 result.Profiles.push_back(std::move(output));
             }
-        auto setup = PreviewResourceFile(game, resources, "UserData/setup.xml"),
-             system = PreviewResourceFile(game, resources, "UserData/config/system.xml");
+        auto setting = [&](const std::string &relative)
+        {
+            return maker.Imported ? maker.Root / Path(relative) : PreviewResourceFile(game, resources, relative);
+        };
+        auto setup = setting("UserData/setup.xml"), system = setting("UserData/config/system.xml");
         if (fs::is_regular_file(setup))
         {
             auto xml = ReadSceneXml(ReadFile(setup, 4 * 1024 * 1024));
@@ -299,10 +317,10 @@ namespace hs2
         Require(selected >= 0 && static_cast<size_t>(selected) < quality.Get("m_QualitySettings").Children.size(),
                 "Quality preset index is invalid.");
         result.Quality = quality.Get("m_QualitySettings").Children[selected];
-        if (fs::is_regular_file(
+        if ((maker.Imported && fs::is_regular_file(maker.Root / "gravity")) || fs::is_regular_file(
                 PreviewResourceFile(game, resources, "BepInEx/plugins/IllusionFixes/HS2_Fix_GravityAdjust.dll")))
             Child(Child(result.Physics, "m_Gravity"), "y").Number = -98.1;
-        auto custom = PreviewResourceFile(game, resources, "UserData/custom/customscene.dat");
+        auto custom = setting("UserData/custom/customscene.dat");
         if (fs::is_regular_file(custom))
         {
             auto bytes = ReadFile(custom, 16 * 1024 * 1024);
@@ -332,8 +350,7 @@ namespace hs2
             assets.AddPath(bundle);
             selections.push_back({key, {bundle, name}});
         };
-        auto user = PreviewResourceFile(game, resources, "DHH_Data/UserSetting.ini"),
-             graphic = PreviewResourceFile(game, resources, "DHH_Data/GraphicSetting.dhs");
+        auto user = setting("DHH_Data/UserSetting.ini"), graphic = setting("DHH_Data/GraphicSetting.dhs");
         if (fs::is_regular_file(user) && fs::is_regular_file(graphic))
         {
             result.DhhEnabled = Tags(ReadText(user))["GraphicEnable"] == "True";
@@ -352,12 +369,11 @@ namespace hs2
                     result.DhhColors[i * 3 + index++] = Number(it->str());
             }
             result.SkyboxId = static_cast<int>(Number(values["SkyboxID"]));
-            result.LutPath = Utf8(PreviewResourceFile(
-                game, resources,
+            result.LutPath = Utf8(setting(
                 "DHH_Data/LutTextures/Lut_" + std::to_string(static_cast<int>(result.DhhFloats[43])) + ".png"));
             if (result.DhhEnabled)
             {
-                auto bundle = PreviewResourceFile(game, resources, "DHH_Data/ModData/dhpost");
+                auto bundle = setting("DHH_Data/ModData/dhpost");
                 Require(fs::is_regular_file(bundle), "DHH environment resources are missing.");
                 assets.AddPath(bundle);
                 if (result.SkyboxId > 0 && result.SkyboxId < 6)
@@ -369,8 +385,9 @@ namespace hs2
                     diagnostics.push_back("DHH 当前环境贴图配置尚未完成还原：" + std::to_string(result.SkyboxId));
             }
         }
-        auto aaConfig = PreviewResourceFile(game, resources, "BepInEx/config/BetterAA.cfg"),
-             aaPlugin = PreviewResourceFile(game, resources, "BepInEx/plugins/HS2_BetterAA.dll");
+        auto aaConfig = setting("BepInEx/config/BetterAA.cfg"),
+             aaPlugin = maker.Imported ? maker.Root / "Antialiasing.unity3d" :
+                                           setting("BepInEx/plugins/HS2_BetterAA.dll");
         if (fs::is_regular_file(aaConfig) && fs::is_regular_file(aaPlugin))
         {
             std::map<std::string, std::string> config;
@@ -391,7 +408,8 @@ namespace hs2
                 if (config.contains(keys[i]))
                     result.Temporal[i] = Number(config[keys[i]]);
             if (result.BetterAA)
-                for (auto &bundle : ExtractUnityBundles(aaPlugin, cache / "shader-data", cancellation))
+                for (auto &bundle : maker.Imported ? std::vector<fs::path>{aaPlugin} :
+                                                       ExtractUnityBundles(aaPlugin, cache / "shader-data", cancellation))
                 {
                     assets.AddPath(bundle);
                     auto reader = assets.Reader(bundle);

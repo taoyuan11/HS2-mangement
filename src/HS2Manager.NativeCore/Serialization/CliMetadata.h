@@ -168,6 +168,20 @@ namespace hs2::metadata
             return cursor.Take(count);
         }
 
+        // The local maker library stores just the three schema streams, without a PE image.
+        struct SchemaOnly {};
+
+        Assembly(const fs::path &path, SchemaOnly) : Data(ReadFile(path, 256ull * 1024 * 1024))
+        {
+            Cursor source(Data);
+            Require(source.Read<std::uint32_t>() == 0x31545348, "Invalid schema stream version");
+            Tables = source.Take(source.Read<std::uint32_t>());
+            Strings = source.Take(source.Read<std::uint32_t>());
+            Blobs = source.Take(source.Read<std::uint32_t>());
+            Require(source.Position == Data.size(), "Unexpected schema data");
+            ReadTables();
+        }
+
         explicit Assembly(const fs::path &path) : Data(ReadFile(path, 256ull * 1024 * 1024))
         {
             Cursor pe(Data);
@@ -241,6 +255,11 @@ namespace hs2::metadata
                 else if (name == "#Blob")
                     Blobs = bytes;
             }
+            ReadTables();
+        }
+
+        void ReadTables()
+        {
             Require(!Tables.empty() && !Strings.empty() && !Blobs.empty(), "CLI metadata streams missing");
             Cursor table(Tables);
             table.Skip(6);

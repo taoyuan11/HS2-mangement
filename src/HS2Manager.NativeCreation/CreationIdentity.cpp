@@ -1,3 +1,4 @@
+#include "Library/StandaloneLibrary.h"
 #include "CreationService.h"
 #include "Assets/MonoSchema.h"
 #include <algorithm>
@@ -7,6 +8,14 @@ namespace hs2::creation
     std::map<std::string, std::vector<CharacterChoice>> InformationChoices(const fs::path &game, const fs::path &tpk,
                                                                            std::stop_token token)
     {
+        if (ResourceContext::Initialized(game))
+        {
+            std::map<std::string, std::vector<CharacterChoice>> choices;
+            for (auto field : {"personality", "trait", "mind", "hAttribute", "state"})
+                for (int i = 0; i < 32; ++i)
+                    choices[field].push_back({std::int64_t(i), "编号 " + std::to_string(i)});
+            return choices;
+        }
         auto database = std::make_shared<UnityClassDatabase>(tpk);
         NativeMonoSchema schemas(game / "HoneySelect2_Data/Managed", database);
         std::vector<fs::path> paths;

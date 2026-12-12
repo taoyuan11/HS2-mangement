@@ -3,7 +3,7 @@
 #include "Creation/NativeProjects.h"
 #include "Preview/NativePreview.h"
 #include "Application/NativeWindow.h"
-#include "Infrastructure/GameDiscovery.h"
+#include "Library/StandaloneLibrary.h"
 #include "Infrastructure/UiEvents.h"
 #include <ShlObj.h>
 #include <Shobjidl.h>
@@ -732,6 +732,16 @@ namespace hs2::ui
                 return view.FindName(name).as<T>();
             };
             find.operator()<TextBox>(L"GamePathBox").Text(to_hstring(settings_.GamePath));
+            std::error_code spaceError;
+            auto space = fs::space(Path(settings_.GamePath), spaceError);
+            auto summary =
+                spaceError ? "尚未连接资源库" : "可用空间 " + std::to_string(space.available / 1073741824) + " GiB";
+            if (!settings_.MigrationSource.empty())
+                summary += " · 迁移来源 " + settings_.MigrationSource + "，重连后刷新继续";
+            auto pending = ResourceContext::PendingSummary(*repository_);
+            if (!pending.empty())
+                summary += " · " + pending;
+            find.operator()<TextBlock>(L"LibraryCapacity").Text(to_hstring(summary));
             find.operator()<TextBox>(L"BlenderPathBox").Text(to_hstring(settings_.BlenderPath));
             find.operator()<TextBox>(L"UnrealPathBox").Text(to_hstring(settings_.UnrealEditorPath));
             find.operator()<CheckBox>(L"RecursiveBox").IsChecked(settings_.RecursiveCardSearch);
@@ -807,7 +817,7 @@ namespace hs2::ui
                 view.FindName(L"SectionDescription")
                     .as<TextBlock>()
                     .Text(section == L"update"         ? L"从 GitHub 获取正式版本，确认后下载与安装。"
-                          : section == L"library"      ? L"连接游戏与人物卡目录，设置你的检索范围。"
+                          : section == L"library"      ? L"管理独立资源库与人物卡检索范围。"
                           : section == L"appearance"   ? L"让工作空间适应你的使用习惯。"
                           : section == L"model-export" ? L"配置生成原生模型所需的本机软件。"
                                                        : L"管理本地数据、数据库备份与预览缓存。");
@@ -831,7 +841,7 @@ namespace hs2::ui
                                     if (handler == L"BrowseGame_Click" || handler == L"AddRoot_Click")
                                     {
                                         auto path = co_await PickFolder(
-                                            handler == L"BrowseGame_Click" ? L"选择游戏目录" : L"选择人物卡目录");
+                                            handler == L"BrowseGame_Click" ? L"选择独立资源库" : L"选择人物卡目录");
                                         if (!path.empty())
                                         {
                                             if (handler == L"BrowseGame_Click")
@@ -923,13 +933,16 @@ namespace hs2::ui
                     {
                         auto next = settings_;
                         auto path = Trim(to_string(view.FindName(L"GamePathBox").as<TextBox>().Text()));
-                        if (path.empty())
-                            throw std::runtime_error("请选择游戏目录。");
-                        next.GamePath = Utf8(fs::absolute(Path(path)));
-                        if (!SamePath(Path(next.GamePath), Path(settings_.GamePath)) &&
-                            !IsGameDirectory(Path(next.GamePath)))
-                            throw std::runtime_error(
-                                "请选择包含 HoneySelect2.exe、HoneySelect2_Data 和 abdata 的 HS2 游戏根目录。");
+                        if (path.empty() || !Path(path).is_absolute())
+                            throw std::runtime_error("请选择独立资源库的完整路径。");
+                        next.GamePath = Utf8(Path(path).lexically_normal());
+                        if (!SamePath(Path(next.GamePath), Path(settings_.GamePath)))
+                        {
+                            if (next.MigrationSource.empty())
+                                next.MigrationSource = settings_.GamePath;
+                            ResourceContext::Resolve(next, dataDirectory_, ExecutableDirectory())
+                                .Initialize(dataDirectory_, Path(next.MigrationSource));
+                        }
                         next.ExtraRoots.clear();
                         for (auto const &value : roots)
                             next.ExtraRoots.push_back(Utf8(fs::absolute(Path(to_string(unbox_value<hstring>(value))))));
@@ -972,7 +985,7 @@ namespace hs2::ui
             {
                 ApplyTheme();
                 Reload();
-                Refresh();
+                StartLibraryScan();
             }
         }
         catch (hresult_error const &e)

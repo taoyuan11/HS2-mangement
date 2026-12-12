@@ -37,8 +37,10 @@ namespace hs2
 
     NativeGpuAssetStore::NativeGpuAssetStore(std::vector<std::filesystem::path> paths, std::filesystem::path game,
                                              std::shared_ptr<const UnityClassDatabase> database,
-                                             std::stop_token cancellation, std::shared_ptr<UnityBlockCache> blockCache)
-        : game_(std::move(game)), database_(std::move(database)), blockCache_(std::move(blockCache)),
+                                             std::stop_token cancellation, std::shared_ptr<UnityBlockCache> blockCache,
+                                             std::filesystem::path sceneDirectory)
+        : sceneDirectory_(sceneDirectory.empty() && !game.empty() ? game / "HoneySelect2_Data" : std::move(sceneDirectory)),
+          database_(std::move(database)), blockCache_(std::move(blockCache)),
           cancellation_(cancellation)
     {
         for (auto &path : paths)
@@ -323,9 +325,9 @@ namespace hs2
         GpuAssetPointer result;
         if (identity == "unity default resources" || identity == "unity_builtin_extra")
         {
-            if (game_.empty())
+            if (sceneDirectory_.empty())
                 throw std::runtime_error("Game directory is required for built-in resource data.");
-            auto path = game_ / "HoneySelect2_Data/Resources" / cab;
+            auto path = sceneDirectory_ / "Resources" / cab;
             if (!std::filesystem::is_regular_file(path))
                 throw std::runtime_error("Built-in resource data is missing.");
             result = {path, 0, pointer.PathId};
@@ -333,8 +335,8 @@ namespace hs2
         else if (identity.ends_with(".assets"))
         {
             auto path = pointer.Bundle.parent_path() / cab;
-            if (!std::filesystem::is_regular_file(path) && !game_.empty())
-                path = game_ / "HoneySelect2_Data" / cab;
+            if (!std::filesystem::is_regular_file(path) && !sceneDirectory_.empty())
+                path = sceneDirectory_ / cab;
             if (!std::filesystem::is_regular_file(path))
                 throw std::runtime_error("Referenced serialized file is missing.");
             result = {path, 0, pointer.PathId};
@@ -432,13 +434,13 @@ namespace hs2
     GpuAssetPointer NativeGpuAssetStore::GameResource(std::string_view name, int classId, int textureSize)
     {
         Cancel();
-        if (game_.empty() || textureSize < 0 || (textureSize > 0 && classId != 28))
+        if (sceneDirectory_.empty() || textureSize < 0 || (textureSize > 0 && classId != 28))
             throw std::runtime_error("Invalid game resource request.");
         auto key = std::string(name) + "|" + std::to_string(classId) + "|" + std::to_string(textureSize);
         auto found = gameResources_.find(key);
         if (found != gameResources_.end())
             return found->second;
-        auto root = game_ / "HoneySelect2_Data";
+        auto root = sceneDirectory_;
         std::vector<std::filesystem::path> files;
         for (auto &file : std::filesystem::directory_iterator(root))
             if (file.is_regular_file() && file.path().extension() == ".assets")

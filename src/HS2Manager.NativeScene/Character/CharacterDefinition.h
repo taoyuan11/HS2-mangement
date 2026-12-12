@@ -122,6 +122,7 @@ namespace hs2
 
     struct CharacterDefinition
     {
+        bool Standalone = false;
         int SchemaVersion = 1;
         std::int64_t EditRevision = 0;
         CharacterPreviewVisibility Visibility;

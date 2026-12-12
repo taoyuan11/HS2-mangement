@@ -1089,20 +1089,20 @@
                                         VerticalAlignment="Center"
                                         IsEnabled="{Binding CanControlPreview}"
                                         AutomationProperties.Name="灯光强度"
-                                        ToolTipService.ToolTip="相对游戏灯光强度；1 为原始亮度"/>
+                                        ToolTipService.ToolTip="灯光强度，1 为默认亮度"/>
                                     <ComboBox
                                         x:Name="BackgroundChoice"
                                         Width="132"
                                         SelectedIndex="{Binding PreviewBackgroundIndex, Mode=TwoWay}"
                                         IsEnabled="{Binding CanControlPreview}"
                                         AutomationProperties.Name="预览背景">
-                                        <ComboBoxItem Content="游戏背景"/>
+                                        <ComboBoxItem Content="默认背景"/>
                                         <ComboBoxItem Content="深色背景"/>
                                         <ComboBoxItem Content="灰色背景"/>
                                         <ComboBoxItem Content="浅色背景"/>
                                     </ComboBox>
                                     <Button
-                                        Content="恢复游戏环境"
+                                        Content="恢复默认环境"
                                         Style="{StaticResource QuietButton}"
                                         IsEnabled="{Binding CanControlPreview}"
                                         x:Name="ActionMainWindow46"/>

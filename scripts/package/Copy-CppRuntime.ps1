@@ -62,6 +62,9 @@ Get-ChildItem -LiteralPath $native -File -Filter '*.dll' | Sort-Object Name | Fo
         Bytes = $_.Length
     }
 } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $packagePath 'native-runtime.json') -Encoding utf8
+$standalone = Join-Path $packagePath 'Resources/Standalone'
+New-Item -ItemType Directory -Path $standalone -Force | Out-Null
+Copy-Item -Path (Join-Path $PSScriptRoot '../../src/HS2Manager.NativeScene/Resources/Standalone/*') -Destination $standalone -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../../src/HS2Manager.NativeScene/Resources/classdata.tpk') -Destination (Join-Path $packagePath 'classdata.tpk')
 foreach ($name in @('README.md', 'THIRD-PARTY-NOTICES.md')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot ('../../' + $name)) -Destination $packagePath
@@ -70,6 +73,11 @@ $converter = Join-Path $packagePath 'Resources/ModelExport'
 New-Item -ItemType Directory -Path $converter -Force | Out-Null
 foreach ($name in @('BlenderImport.py', 'BlenderNative.py', 'UnrealImport.py', 'UnrealNative.py')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot ('../../src/HS2Manager.NativeExport/Resources/ModelExport/' + $name)) -Destination (Join-Path $converter $name)
+}
+$docs = Join-Path $packagePath 'docs'
+New-Item -ItemType Directory -Path $docs -Force | Out-Null
+foreach ($name in 'STANDALONE.md', 'CREATION-WORKBENCH.md') {
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot ('../../docs/' + $name)) -Destination (Join-Path $docs $name)
 }
 $licenses = Join-Path $packagePath 'licenses'
 # 清理旧开发输出中已退出当前运行依赖集合的文件，避免后续发布重新带入。
@@ -96,6 +104,6 @@ foreach ($relative in @(
     }
 }
 New-Item -ItemType Directory -Path $licenses -Force | Out-Null
-foreach ($name in @('7zip-LICENSE.txt', '7zip-LGPL.txt', '7zip-unRAR.txt', 'AssetRipper-Tpk.txt', 'Autodesk-FBX-SDK-2020.3.7.rtf', 'CppWinRT-LICENSE.txt', 'LZMA-PUBLIC-DOMAIN.txt', 'LZ4-LICENSE.txt', 'cgltf-LICENSE.txt', 'miniz-LICENSE.txt', 'nlohmann-json-LICENSE.txt', 'NVIDIA-PhysX-3.4.txt', 'sqlite-LICENSE.txt', 'Unity-PostProcessing.md', 'WindowsAppSDK-LICENSE.txt', 'WindowsAppSDK-NOTICE.txt')) {
+foreach ($name in @('7zip-LICENSE.txt', '7zip-LGPL.txt', '7zip-unRAR.txt', 'AssetRipper-Tpk.txt', 'Autodesk-FBX-SDK-2020.3.7.rtf', 'CppWinRT-LICENSE.txt', 'LZMA-PUBLIC-DOMAIN.txt', 'LZ4-LICENSE.txt', 'cgltf-LICENSE.txt', 'miniz-LICENSE.txt', 'MakeHuman-CC0.md', 'nlohmann-json-LICENSE.txt', 'NVIDIA-PhysX-3.4.txt', 'sqlite-LICENSE.txt', 'Unity-PostProcessing.md', 'WindowsAppSDK-LICENSE.txt', 'WindowsAppSDK-NOTICE.txt')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot ('../../licenses/' + $name)) -Destination (Join-Path $licenses $name)
 }

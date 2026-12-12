@@ -37,6 +37,7 @@ namespace hs2
 
     private:
         struct State;
+        std::unique_ptr<class IndependentFrame> independent_;
         std::unique_ptr<State> state_;
     };
 }

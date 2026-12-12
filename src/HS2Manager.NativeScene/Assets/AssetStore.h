@@ -11,7 +11,7 @@ namespace hs2
     public:
         NativeGpuAssetStore(std::vector<std::filesystem::path> bundles, std::filesystem::path game,
                             std::shared_ptr<const UnityClassDatabase> database, std::stop_token cancellation = {},
-                            std::shared_ptr<UnityBlockCache> blockCache = {});
+                            std::shared_ptr<UnityBlockCache> blockCache = {}, std::filesystem::path sceneDirectory = {});
         std::shared_ptr<NativeGpuAssetReader> Reader(const std::filesystem::path &path);
         std::shared_ptr<const GpuPrefabData> Prefab(const std::filesystem::path &path, const std::string &name);
         void IndexShaderNames(const std::shared_ptr<NativeGpuAssetReader> &reader);
@@ -64,7 +64,7 @@ namespace hs2
         }
 
     private:
-        std::filesystem::path game_;
+        std::filesystem::path sceneDirectory_;
         std::shared_ptr<const UnityClassDatabase> database_;
         std::shared_ptr<UnityBlockCache> blockCache_;
         std::stop_token cancellation_;

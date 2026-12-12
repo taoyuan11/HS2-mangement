@@ -1,3 +1,4 @@
+#include "Pipeline/IndependentFrame.h"
 #include "Pipeline/NativeFramePipeline.h"
 #include "PostProcessing/NativePostProcessor.h"
 #include "PostProcessing/NativeMotion.h"
@@ -74,14 +75,19 @@ namespace hs2
 
     NativeFramePipeline::NativeFramePipeline(GraphicsDevice &g, NativeCharacterScene &scene,
                                              NativeGpuAssetStore &assets, NativeFrameOptions options)
-        : state_(std::make_unique<State>(g, scene, assets, options))
     {
+        if (scene.Definition->Standalone)
+            independent_ = std::make_unique<IndependentFrame>(g, scene, options);
+        else
+            state_ = std::make_unique<State>(g, scene, assets, options);
     }
 
     NativeFramePipeline::~NativeFramePipeline() = default;
 
     void NativeFramePipeline::UpdateCharacter(const CharacterDefinition &previous)
     {
+        if (independent_)
+            return;
         auto &s = *state_;
         s.Graphics.VerifyThread();
         s.Composer.UpdateSelections();
@@ -95,6 +101,8 @@ namespace hs2
 
     void NativeFramePipeline::ResetHistory()
     {
+        if (independent_)
+            return;
         auto &s = *state_;
         s.Graphics.VerifyThread();
         s.Post.ResetHistory();
@@ -108,6 +116,8 @@ namespace hs2
 
     void NativeFramePipeline::SetInteractive(bool value)
     {
+        if (independent_)
+            return;
         auto &s = *state_;
         s.Graphics.VerifyThread();
         if (value || s.Interactive != value)
@@ -117,6 +127,11 @@ namespace hs2
 
     void NativeFramePipeline::SetEnvironment(const NativeFrameOptions &options)
     {
+        if (independent_)
+        {
+            independent_->Options = options;
+            return;
+        }
         auto &s = *state_;
         s.Graphics.VerifyThread();
         s.Renderer.UseGameBackground = options.UseGameBackground;
@@ -127,6 +142,8 @@ namespace hs2
 
     const GpuTexture &NativeFramePipeline::Draw(NativeRenderCamera camera, int width, int height, float time)
     {
+        if (independent_)
+            return independent_->Draw(camera, width, height);
         auto &s = *state_;
         s.Graphics.VerifyThread();
         if (width < 1 || height < 1 || width > 8192 || height > 8192)
@@ -198,6 +215,8 @@ namespace hs2
 
     const GpuTexture &NativeFramePipeline::LastFrame() const
     {
+        if (independent_)
+            return independent_->LastFrame();
         if (!state_->Output)
             throw std::logic_error("No native preview frame has been drawn.");
         return *state_->Output;
@@ -205,31 +224,46 @@ namespace hs2
 
     GpuCharacterAppearance &NativeFramePipeline::Appearance()
     {
+        if (!state_)
+            throw std::logic_error("独立渲染管线不使用游戏材质或后处理");
         return state_->Appearance;
     }
 
     GpuMaterialComposer &NativeFramePipeline::Composer()
     {
+        if (!state_)
+            throw std::logic_error("独立渲染管线不使用游戏材质或后处理");
         return state_->Composer;
     }
 
     NativeForwardRenderer &NativeFramePipeline::Renderer()
     {
+        if (!state_)
+            throw std::logic_error("独立渲染管线不使用游戏材质或后处理");
         return state_->Renderer;
     }
 
     const NativePostSettings &NativeFramePipeline::PostSettings() const
     {
+        if (!state_)
+            throw std::logic_error("独立渲染管线不使用游戏材质或后处理");
         return state_->Post.Settings();
     }
 
     const GpuVolume *NativeFramePipeline::GradingLut() const
     {
+        if (independent_)
+            return nullptr;
         return state_->Post.GradingLut();
     }
 
     const std::unordered_set<std::string> &NativeFramePipeline::SourceReferenceDiagnostics() const
     {
+        if (independent_)
+        {
+            static const std::unordered_set<std::string> empty;
+            return empty;
+        }
         return state_->Composer.SourceReferenceDiagnostics;
     }
 }

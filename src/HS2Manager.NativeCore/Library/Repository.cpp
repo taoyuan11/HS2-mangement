@@ -153,7 +153,7 @@ namespace hs2
     {
         std::lock_guard guard(impl_->Gate);
         Statement statement(impl_->Database, "SELECT Json FROM Cards WHERE Path=?1");
-        statement.Bind(1, Utf8(fs::absolute(path)));
+        statement.Bind(1, Utf8(fs::absolute(path).lexically_normal()));
         return statement.Next() ? std::optional(Json::parse(statement.Text(0)).get<CardRecord>()) : std::nullopt;
     }
 
@@ -166,6 +166,27 @@ namespace hs2
         statement.Bind(2, card.Path);
         statement.Bind(3, Json(card).dump());
         statement.Next();
+    }
+
+    void CardRepository::CommitRelocation(const std::vector<CardRecord> &records, const Json &pending,
+                                          const Json &archived)
+    {
+        std::lock_guard guard(impl_->Gate);
+        auto db = impl_->Database;
+        CheckSql(sqlite3_exec(db, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr), db);
+        try
+        {
+            for (auto const &record : records)
+                Save(record);
+            StoreMetadata("pending-migration", pending);
+            StoreMetadata("legacy-operation-ids", archived);
+            CheckSql(sqlite3_exec(db, "COMMIT", nullptr, nullptr, nullptr), db);
+        }
+        catch (...)
+        {
+            sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
+            throw;
+        }
     }
 
     CardRecord CardRepository::SaveScan(CardRecord card)

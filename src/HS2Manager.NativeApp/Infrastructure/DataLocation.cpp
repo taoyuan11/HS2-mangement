@@ -362,7 +362,7 @@ namespace hs2::ui
         if (explicitData)
         {
             if (IsNetworkPath(*explicitData))
-                throw std::runtime_error("资料库必须位于本地磁盘；人物卡和游戏目录可位于 NAS。");
+                throw std::runtime_error("资料库必须位于本地磁盘；人物卡和独立资源库可位于 NAS。");
             return {*explicitData, {}};
         }
         auto sourceLength = GetEnvironmentVariableW(L"HS2MANAGER_SOURCE_OUTPUT", nullptr, 0);
