@@ -966,7 +966,9 @@
                                         FontSize="18"
                                         HorizontalAlignment="Center"/>
                                     <ProgressBar
-                                        IsIndeterminate="True"
+                                        Value="{Binding PreviewProgress, Mode=OneWay}"
+                                        Maximum="100"
+                                        AutomationProperties.Name="人物预览加载进度"
                                         Width="180"
                                         Height="3"
                                         Margin="0,20,0,15"
@@ -1235,6 +1237,8 @@
         IsOpen="False"
         IsClosable="True"
         Severity="Informational"
+        Background="{ThemeResource SurfaceBrush}"
+        BorderBrush="{ThemeResource BorderBrush}"
         HorizontalAlignment="Right"
         VerticalAlignment="Top"
         MaxWidth="540"

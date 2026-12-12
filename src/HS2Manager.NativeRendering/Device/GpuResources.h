@@ -54,7 +54,7 @@ namespace hs2
     class GpuDepthSurface
     {
     public:
-        GpuDepthSurface(GraphicsDevice &graphics, int width, int height);
+        GpuDepthSurface(GraphicsDevice &graphics, int width, int height, bool stencil = true);
         ComPtr<ID3D11Texture2D> Texture;
         ComPtr<ID3D11DepthStencilView> Depth, ReadOnlyDepth;
         ComPtr<ID3D11ShaderResourceView> View;

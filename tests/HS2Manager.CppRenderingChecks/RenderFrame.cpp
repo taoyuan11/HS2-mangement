@@ -149,6 +149,7 @@ int wmain(int argc, wchar_t **argv)
             auto runtimeSeconds = elapsed() - prepareSeconds;
             memory["Runtime"] = Memory();
             NativeFramePipeline pipeline(graphics, *prepared.Scene, *prepared.Assets);
+            pipeline.Renderer().SupersampleHair = true;
             auto pipelineSeconds = elapsed() - prepareSeconds - runtimeSeconds;
             memory["Pipeline"] = Memory();
             runtime.Update(0);

@@ -1,5 +1,6 @@
 #include "Pipeline/NativeForwardRenderer.h"
 #include "Pipeline/NativeDeferredRenderer.h"
+#include "Pipeline/NativeHairPass.h"
 #include "Lighting/NativeSkybox.h"
 #include "Common/RenderMath.h"
 #include <algorithm>
@@ -54,6 +55,7 @@ namespace hs2
         std::map<std::tuple<const GpuMaterialInstance *, bool, bool>, std::unique_ptr<NativeMaterialPass>> DepthPasses;
         std::unordered_map<std::string, std::unique_ptr<GpuTexture>> Grabs;
         std::unique_ptr<GpuDepthSurface> MainDepth, CameraDepth;
+        std::unique_ptr<NativeHairPass> Hair;
         const GpuTexture *LastTarget = nullptr;
         std::optional<NativeDirectionalLight> PreviousLight;
 
@@ -164,6 +166,7 @@ namespace hs2
             NativeSceneRenderer *Renderer;
             GpuMaterialInstance *Material;
             int Submesh;
+            bool Hair;
         };
 
         std::vector<DrawItem> opaque, transparent;
@@ -176,8 +179,14 @@ namespace hs2
                 for (size_t i = 0; i < materials.size(); ++i)
                     if (materials[i])
                     {
-                        auto &list = materials[i]->Queue() <= 2500 ? opaque : transparent;
-                        list.push_back({r, materials[i].get(), static_cast<int>(i)});
+                        const bool solid = materials[i]->Queue() <= 2500;
+                        auto &list = solid ? opaque : transparent;
+                        // 仅游戏的柔和透明头发使用固定 2×2 网点。保留裁切、透明队列及自定义材质的绘制方式。
+                        const bool hair = SupersampleHair && solid && r->Part &&
+                                          (r->Part->Role == "hair" || r->Part->Role == "accessory") &&
+                                          materials[i]->Shader->Name == "Shader Forge/hair_07" &&
+                                          !NativeDeferredRenderer::Supports(*materials[i]);
+                        list.push_back({r, materials[i].get(), static_cast<int>(i), hair});
                     }
             }
         auto shaderKey = [](const DrawItem &d)
@@ -239,6 +248,18 @@ namespace hs2
                 if (d.Renderer->Bounds().Intersects(cameraVP))
                     cameraDeformed[d.Renderer] = stream;
             }
+        std::vector<DrawItem> hair;
+        for (auto d : opaque)
+            if (d.Hair && cameraDeformed.contains(d.Renderer) && d.Renderer->ShadowCasting != 3)
+                hair.push_back(d);
+        if (hair.empty())
+            s.Hair.reset();
+        else
+        {
+            if (!s.Hair)
+                s.Hair = std::make_unique<NativeHairPass>(graphics);
+            s.Hair->Begin(target.Width(), target.Height());
+        }
         auto drawDepth = [&](const DrawItem &draw, const ShaderValues &frameValues, bool casting)
         {
             auto &renderer = *draw.Renderer;
@@ -276,6 +297,8 @@ namespace hs2
             auto values = MaterialValues(renderer, material, frameValues);
             if (!casting)
             {
+                if (draw.Hair)
+                    values["_ScreenParams"] = s.Hair->ScreenParams();
                 values["unity_LightShadowBias"] = {0, 0, 0, 0};
                 values["_WorldSpaceLightPos0"] = {0, 1, 0, 0};
             }
@@ -298,18 +321,26 @@ namespace hs2
                          values, textures, nullptr, views, nullptr, &deformed.at(&renderer), nullptr,
                          GeometryMirrored(renderer));
         };
-        s.Deferred.Draw(target, camera, *s.MainDepth, *s.CameraDepth, globals, lights, s.Shadows, cameraDeformed,
+        s.Deferred.Draw(target, camera, *s.MainDepth, globals, lights, s.Shadows, cameraDeformed,
                         [&](const GpuDepthSurface &shared)
                         {
                             context->ClearState();
                             SetTarget(graphics, s.Deferred.Buffers[0]->Target.Get(), target.Width(), target.Height(),
                                       shared.Depth.Get());
                             for (auto d : draws)
-                                if (cameraDeformed.contains(d.Renderer) && d.Material->Queue() <= 2500 &&
+                                if (!d.Hair && cameraDeformed.contains(d.Renderer) && d.Material->Queue() <= 2500 &&
                                     d.Renderer->ShadowCasting != 3 && !NativeDeferredRenderer::Supports(*d.Material))
                                     drawDepth(d, globals, false);
                             context->ClearState();
                             context->CopyResource(s.CameraDepth->Texture.Get(), shared.Texture.Get());
+                            // 阴影和后处理需要发丝深度，主深度要保留发丝后面的皮肤和天空，直到合成。
+                            if (s.Hair)
+                            {
+                                s.Hair->Bind();
+                                for (auto d : hair)
+                                    drawDepth(d, globals, false);
+                                s.Hair->ResolveDepth(*s.CameraDepth);
+                            }
                             s.Shadows.Render(camera, target.Width(), target.Height(), lights, *s.CameraDepth,
                                              [&](const NativeShadowCamera &shadow)
                                              {
@@ -334,8 +365,14 @@ namespace hs2
         {
             opaqueComplete = true;
             context->ClearState();
+            if (s.Hair)
+            {
+                if (UseGameBackground)
+                    s.Skybox.Draw(target, camera, s.MainDepth->Depth.Get());
+                s.Hair->Resolve(target, s.Deferred.OpaqueDepth(), *s.MainDepth);
+            }
             s.DepthNormals.Draw(target.Width(), target.Height(), *s.MainDepth, globals, s.Appearance, cameraDeformed);
-            if (UseGameBackground)
+            if (!s.Hair && UseGameBackground)
                 s.Skybox.Draw(target, camera, s.MainDepth->Depth.Get());
             if (AfterGeometry)
                 AfterGeometry(camera, *s.MainDepth, *s.CameraDepth, cameraDeformed);
@@ -412,13 +449,24 @@ namespace hs2
             }
             flush();
         }
+        bool drawingHair = false;
         for (const auto &item : scheduled)
         {
             auto &renderer = *item.Draw.Renderer;
             auto &material = *item.Draw.Material;
             if (!opaqueComplete && material.Queue() > 2500)
                 finishOpaque();
+            if (drawingHair != item.Draw.Hair)
+            {
+                drawingHair = item.Draw.Hair;
+                if (drawingHair)
+                    s.Hair->Bind();
+                else
+                    SetTarget(graphics, target.Target.Get(), target.Width(), target.Height(), s.MainDepth->Depth.Get());
+            }
             auto values = MaterialValues(renderer, material, globals);
+            if (drawingHair)
+                values["_ScreenParams"] = s.Hair->ScreenParams();
             if (item.Add)
             {
                 for (const auto *k :

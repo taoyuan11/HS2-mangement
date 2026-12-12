@@ -109,7 +109,11 @@
                         Padding="12"
                         Visibility="{Binding PreviewBusy, Converter={StaticResource BoolVisible}}">
                         <StackPanel Spacing="6">
-                            <ProgressBar IsIndeterminate="True" Height="3"/>
+                            <ProgressBar
+                                Value="{Binding PreviewProgress, Mode=OneWay}"
+                                Maximum="100"
+                                AutomationProperties.Name="人物预览加载进度"
+                                Height="3"/>
                             <TextBlock
                                 Text="{Binding PreviewStatus}"
                                 Foreground="White"

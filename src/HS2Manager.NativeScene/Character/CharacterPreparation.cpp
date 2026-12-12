@@ -1,4 +1,5 @@
 #include "Character/CharacterPreparation.h"
+#include "Common/ProgressRange.h"
 #include "Character/CharacterExtensions.h"
 #include "Character/CharacterBodyCatalog.h"
 #include "Environment/EnvironmentReader.h"
@@ -134,8 +135,15 @@ namespace hs2
             heels_ = {};
             heelDiagnostics_.clear();
         }
+        if (progress)
+            progress({0, 1000, "读取人物卡"});
         auto document = draft ? *draft : CharacterDocument::Open(Path(card.Path), cancellation);
-        catalog_.Load(progress, cancellation);
+        if (progress)
+            progress({30, 1000, "准备素材清单"});
+        catalog_.LoadStages(ProgressRange(progress, 30, 90), ProgressRange(progress, 90, 200),
+                            ProgressRange(progress, 200, 300), cancellation);
+        if (progress)
+            progress({300, 1000, "读取人物参数与扩展数据"});
         auto definition = std::make_shared<CharacterDefinition>();
         definition->Name = card.Name;
         definition->Sex = document.Sex();
@@ -244,11 +252,12 @@ namespace hs2
                 found = texts_.emplace(std::move(key), assets->Reader(ref.Bundle)->ReadText(name)).first;
             return found->second;
         };
+        int modelProgress = 350;
         auto read = [&](const std::string &bundle, const std::string &name, const fs::path &archive,
                         const std::string &role, int slot)
         {
             if (progress)
-                progress({0, 0, "读取原始模型结构：" + name});
+                progress({modelProgress, 1000, "读取原始模型结构：" + name});
             auto ref = reference(bundle, name, archive);
             auto templateKey = Utf8(ref.Bundle) + "\n" + name;
             if (auto cached = partTemplates_.find(templateKey); cached != partTemplates_.end())
@@ -330,6 +339,7 @@ namespace hs2
              bodyCategories = text("list/customshape.unity3d", "cf_custombody");
         applyShape(*rig, "ShapeBodyInfoFemale", bodyAnimation, bodyCategories, definition->Body.Get("shapeValueBody"));
         ApplyBoneModifiers(*rig, definition->BoneModifiers);
+        modelProgress = 390;
         read("chara/oo_base.unity3d", definition->Sex == 0 ? "p_cm_body_00" : "p_cf_body_00", {}, "body", 0);
         auto parameterBytes = document.BlockBytes("Parameter");
         if (!bodySelectionCached_ || bodySelection_ != extensions.Uncensor ||
@@ -562,23 +572,42 @@ namespace hs2
                 definition->Diagnostics.push_back(path + ": " + e.what());
             }
         };
+        modelProgress = 440;
         add("face.headId", "head", -1, definition->Face);
         auto &hair = definition->Hair.Get("parts").Children;
-        for (size_t i = 0; i < std::min<size_t>(4, hair.size()); ++i)
+        auto hairCount = std::min<size_t>(4, hair.size());
+        for (size_t i = 0; i < hairCount; ++i)
+        {
+            modelProgress = 480 + static_cast<int>(60 * i / hairCount);
             add("hair.parts[" + std::to_string(i) + "].id", "hair", static_cast<int>(i), hair[i]);
+        }
         auto &clothes = definition->Clothes.Get("parts").Children;
-        for (size_t i = 0; i < std::min<size_t>(8, clothes.size()); ++i)
+        auto clothesCount = std::min<size_t>(8, clothes.size());
+        for (size_t i = 0; i < clothesCount; ++i)
+        {
+            modelProgress = 540 + static_cast<int>(80 * i / clothesCount);
             if (definition->Sex != 0 || (i != 2 && i != 3 && i != 5 && i != 6))
                 add("clothes.parts[" + std::to_string(i) + "].id", "clothes", static_cast<int>(i), clothes[i]);
+        }
         auto accessories = ParameterOf(document.Node("accessory"));
         auto &accessoryParts = accessories.Get("parts").Children;
-        for (size_t i = 0; i < std::min<size_t>(256, accessoryParts.size()); ++i)
+        auto slots = std::min<size_t>(256, accessoryParts.size());
+        auto accessoryCount = slots + extensions.Accessories.size();
+        for (size_t i = 0; i < slots; ++i)
+        {
+            modelProgress = 620 + static_cast<int>(80 * i / accessoryCount);
             if (accessoryParts[i].Int("type") >= 351 && accessoryParts[i].Int("type") <= 399)
                 add("accessory.parts[" + std::to_string(i) + "].id", "accessory", static_cast<int>(i),
                     accessoryParts[i]);
+        }
         for (auto &extra : extensions.Accessories)
+        {
+            modelProgress = 620 + static_cast<int>(80 * slots++ / accessoryCount);
             add("accessory.parts[" + std::to_string(extra.Slot) + "].id", "accessory", extra.Slot, extra.Parameters,
                 &extra);
+        }
+        if (progress)
+            progress({700, 1000, "读取人物材质与贴图"});
         if (!cacheClothingStates)
             ApplyCharacterPushUp(*definition, extensions, bodyAnimation,
                                  worn.contains(2) && visibility.ClothesVisible(2),
@@ -700,7 +729,7 @@ namespace hs2
                                           overlaySelections_.end());
         }
         if (progress)
-            progress({0, 0, "读取角色光照与后处理设置"});
+            progress({780, 1000, "读取角色光照与后处理设置"});
         if (reuse)
         {
             definition->Environment = reuse->Scene->Definition->Environment;
@@ -716,7 +745,7 @@ namespace hs2
             environmentSelections_.assign(definition->Selections.begin() + start, definition->Selections.end());
         }
         if (progress)
-            progress({0, 0, "读取材质编辑器着色器配置"});
+            progress({820, 1000, "读取材质编辑器着色器配置"});
         bool knownShaders = reuse && std::all_of(definition->MaterialEdits.begin(), definition->MaterialEdits.end(),
                                                  [&](auto const &edit)
                                                  {
@@ -765,10 +794,12 @@ namespace hs2
             }
         definition->BundlePaths = assets->Paths();
         if (progress)
-            progress({0, 0, "组装角色网格与骨骼"});
+            progress({860, 1000, "组装角色网格与骨骼"});
         auto scene = AssembleCharacter(definition, *assets, cancellation);
         CheckCancelled(cancellation);
         Require(!scene->Renderers.empty(), "No character renderers were assembled.");
+        if (progress)
+            progress({1000, 1000, "人物场景已就绪"});
         return {scene, assets, document};
     }
 }

@@ -1,5 +1,6 @@
 #include "Preview/TemporaryPreviewSession.h"
 #include "Archive/PackageArchive.h"
+#include "Common/ProgressRange.h"
 #include <windows.h>
 #include <algorithm>
 #include <fstream>
@@ -314,7 +315,7 @@ namespace hs2
         if (extension == ".png")
         {
             if (progress)
-                progress({0, 0, "读取临时角色卡"});
+                progress({0, 1000, "读取临时角色卡"});
             auto bytes = ReadFile(source, 512ULL * 1024 * 1024, cancellation);
             WriteAtomic(payload / source.filename(), bytes);
         }
@@ -323,13 +324,13 @@ namespace hs2
             try
             {
                 if (progress)
-                    progress({0, 0, "正在打开压缩包"});
+                    progress({0, 1000, "正在打开压缩包"});
                 ExtractPackage(
                     source, payload, decoder, password,
                     [&](uint64_t completed, uint64_t total)
                     {
                         if (progress)
-                            progress({total ? static_cast<int>(1000.0 * completed / total) : 0, total ? 1000 : 0,
+                            progress({total ? static_cast<int>(400.0 * completed / total) : 0, 1000,
                                       "正在解压临时预览资源"});
                     },
                     cancellation);
@@ -340,6 +341,8 @@ namespace hs2
                 throw;
             }
         }
+        if (progress)
+            progress({400, 1000, "整理临时预览文件"});
         std::vector<fs::path> paths;
         for (auto &entry : fs::recursive_directory_iterator(payload))
         {
@@ -355,14 +358,15 @@ namespace hs2
                   });
         CardParser parser;
         size_t ignored = 0;
+        auto identify = ProgressRange(progress, 420, 550);
         for (size_t i = 0; i < paths.size(); ++i)
         {
             CheckCancelled(cancellation);
             auto &path = paths[i];
             if (Lower(Utf8(path.extension())) != ".png")
                 continue;
-            if (progress)
-                progress({static_cast<int>(i), static_cast<int>(paths.size()), "识别包内角色卡"});
+            if (identify)
+                identify({static_cast<int>(i), static_cast<int>(paths.size()), "识别包内角色卡"});
             auto card = parser.Parse(path, cancellation);
             if (card.Status != CardStatus::Valid)
             {
@@ -379,6 +383,7 @@ namespace hs2
         if (ignored)
             session->Warnings.push_back("已跳过 " + std::to_string(ignored) + " 张普通图片、服装卡或无效卡。");
         std::vector<PackageFile> files;
+        auto index = ProgressRange(progress, 550, 700);
         for (size_t i = 0; i < paths.size(); ++i)
         {
             CheckCancelled(cancellation);
@@ -386,8 +391,8 @@ namespace hs2
             file.Path = paths[i];
             Identify(file, payload);
             auto ext = Lower(Utf8(file.Path.extension()));
-            if (progress && i % 40 == 0)
-                progress({static_cast<int>(i), static_cast<int>(paths.size()), "索引包内预览资源"});
+            if (index && i % 40 == 0)
+                index({static_cast<int>(i), static_cast<int>(paths.size()), "索引包内预览资源"});
             if (ext == ".zipmod" || ext == ".zip")
             {
                 try
@@ -421,11 +426,20 @@ namespace hs2
             files.push_back(std::move(file));
         }
         if (progress)
-            progress({0, 0, "读取本机资源，补齐包内依赖"});
-        auto base = ModDependencyService::ScanTransient(game, previous ? &*previous : nullptr, progress, cancellation);
+            progress({700, 1000, "读取本机资源，补齐包内依赖"});
+        auto base = ModDependencyService::ScanTransient(game, previous ? &*previous : nullptr,
+                                                        ProgressRange(progress, 700, 900), cancellation);
+        auto resolve = ProgressRange(progress, 900, 1000);
+        int completed = 0;
         for (auto &card : session->Cards)
+        {
+            if (resolve)
+                resolve({completed++, static_cast<int>(session->Cards.size()), "准备角色预览资源"});
             card.Resources = ResourcesFor(card, files, base, session->Storage, game, data, cancellation);
+        }
         CheckCancelled(cancellation);
+        if (progress)
+            progress({1000, 1000, "临时预览资源已就绪"});
         return session;
     }
 }

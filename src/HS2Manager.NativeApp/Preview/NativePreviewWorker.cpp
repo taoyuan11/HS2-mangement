@@ -1,4 +1,5 @@
 #include "Preview/NativePreviewWorker.h"
+#include "Common/ProgressRange.h"
 #include "Runtime/CharacterRuntime.h"
 #include <algorithm>
 #include <chrono>
@@ -436,10 +437,10 @@ namespace hs2::ui
                     }
                     try
                     {
-                        auto progress = [&](WorkProgress const &value)
+                        auto progress = [&](WorkProgress value)
                         {
                             if (callbacks_.Progress)
-                                callbacks_.Progress(request->Generation, value.Message);
+                                callbacks_.Progress(request->Generation, std::move(value));
                         };
                         auto token = request->Cancellation.get_token();
                         if (!service || serviceResources != request->Resources)
@@ -449,8 +450,9 @@ namespace hs2::ui
                             service = std::make_unique<NativeCharacterService>(game_, data_, tpk_, serviceResources);
                         }
                         prepared = service->Prepare(request->Card, request->Draft ? &*request->Draft : nullptr,
-                                                    request->Visibility, progress, token, true);
+                                                    request->Visibility, ProgressRange(progress, 0, 750), token, true);
                         CheckCancelled(token);
+                        progress({750, 1000, "准备人物动作与物理模拟"});
                         motions.clear();
                         motionNames.clear();
                         defaultMotion = {};
@@ -485,8 +487,10 @@ namespace hs2::ui
                         if (selectedMotion)
                             runtime->Motion(*selectedMotion);
                         PoseCharacterFace(*prepared.Scene, 1);
+                        progress({820, 1000, "准备材质与渲染管线"});
                         pipeline = std::make_unique<NativeFramePipeline>(*graphics, *prepared.Scene, *prepared.Assets,
                                                                          environment);
+                        pipeline->Renderer().SupersampleHair = true;
                         CheckCancelled(token);
                         size.Width = std::max(1, size.Width);
                         size.Height = std::max(1, size.Height);
@@ -522,8 +526,7 @@ namespace hs2::ui
                                             motionIndex};
                         }
                         CheckCancelled(token);
-                        if (callbacks_.Progress)
-                            callbacks_.Progress(loaded, "正在渲染人物首帧…");
+                        progress({970, 1000, "正在渲染人物首帧…"});
                         if (callbacks_.PrepareView)
                             callbacks_.PrepareView(loaded, Bounds(*prepared.Scene, false),
                                                    Bounds(*prepared.Scene, true));
@@ -768,7 +771,7 @@ namespace hs2::ui
                             active->Recovery = true;
                             pending_ = active;
                             if (callbacks_.Progress)
-                                callbacks_.Progress(loaded, "正在恢复显卡设备…");
+                                callbacks_.Progress(loaded, {0, 1000, "正在恢复显卡设备…"});
                         }
                     }
                     else if (callbacks_.Failure)

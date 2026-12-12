@@ -1,4 +1,5 @@
 #include "Preview/NativePreview.h"
+#include "Common/ProgressRange.h"
 #include "Editor/NativeEditor.h"
 #include <Shobjidl.h>
 #include <cmath>
@@ -98,6 +99,7 @@ namespace hs2::ui
                                         self->body_ = result.Body;
                                         self->face_ = result.Face;
                                         self->Motions(result);
+                                        owner->model_->Put(L"PreviewProgress", 100.0);
                                         owner->model_->Put(L"PreviewBusy", false);
                                         owner->model_->Put(L"CanControlPreview", true);
                                         if (owner->temporaryPreview_)
@@ -112,6 +114,7 @@ namespace hs2::ui
                                     }
                                     catch (hresult_error const &e)
                                     {
+                                        owner->model_->Put(L"PreviewBusy", false);
                                         owner->model_->Text(L"PreviewError", to_string(e.message()));
                                         owner->model_->Put(L"HasPreviewError", true);
                                     }
@@ -119,15 +122,20 @@ namespace hs2::ui
                     }))
                 delivery->Close();
         };
-        callbacks.Progress = [weak, queue, epoch](uint64_t generation, std::string message)
+        callbacks.Progress = [weak, queue, epoch](uint64_t generation, WorkProgress progress)
         {
             queue.TryEnqueue(
-                [weak, epoch, generation, message = std::move(message)]
+                [weak, epoch, generation, progress = std::move(progress)]
                 {
                     if (auto self = weak.lock())
                         if (self->epoch_ == epoch && self->generation_ == generation)
                             if (auto owner = self->owner_.lock())
-                                owner->model_->Text(L"PreviewStatus", message);
+                            {
+                                auto start = self->progressStart_;
+                                auto value = start + (100.0 - start) * ProgressFraction(progress);
+                                owner->model_->Put(L"PreviewProgress", value);
+                                owner->model_->Text(L"PreviewStatus", progress.Message);
+                            }
                 });
         };
         callbacks.Failure = [weak, queue, epoch](uint64_t generation, std::string message)
@@ -348,7 +356,7 @@ namespace hs2::ui
 
     void NativePreview::Load(CardRecord card, FrameworkElement view, bool editor,
                              std::optional<CharacterDocument> draft, CharacterPreviewVisibility visibility,
-                             bool preserveView, PreviewResources resources)
+                             bool preserveView, PreviewResources resources, double progressStart)
     {
         auto owner = owner_.lock();
         card_ = std::move(card);
@@ -367,6 +375,8 @@ namespace hs2::ui
         owner->model_->Put(L"ShowNativeViewport", true);
         if (editor || (!view_ && !preserveView))
             owner->model_->Put(L"ShowPreviewRail", false);
+        progressStart_ = progressStart;
+        owner->model_->Put(L"PreviewProgress", progressStart_);
         owner->model_->Put(L"PreviewBusy", true);
         owner->model_->Put(L"CanControlPreview", false);
         syncingMotions_ = true;

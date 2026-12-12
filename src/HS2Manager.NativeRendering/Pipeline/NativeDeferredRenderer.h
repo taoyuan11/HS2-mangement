@@ -19,10 +19,16 @@ namespace hs2
 
         std::array<std::unique_ptr<GpuTexture>, 3> Buffers;
         std::unique_ptr<GpuTexture> ReflectionBuffer;
+
+        const GpuDepthSurface &OpaqueDepth() const
+        {
+            return *stencilDepth_;
+        }
+
         void Draw(GpuTexture &target, const NativeRenderCamera &camera, const GpuDepthSurface &depth,
-                  const GpuDepthSurface &cameraDepth, const ShaderValues &globals,
-                  std::span<const NativeDirectionalLight> lights, NativeDirectionalShadows &shadows,
-                  const DeformedStreams &deformed, const std::function<void(const GpuDepthSurface &)> &prepareForward);
+                  const ShaderValues &globals, std::span<const NativeDirectionalLight> lights,
+                  NativeDirectionalShadows &shadows, const DeformedStreams &deformed,
+                  const std::function<void(const GpuDepthSurface &)> &prepareForward);
 
     private:
         GraphicsDevice &graphics_;

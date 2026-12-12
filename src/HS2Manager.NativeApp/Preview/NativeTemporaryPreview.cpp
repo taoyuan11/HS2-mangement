@@ -1,4 +1,5 @@
 #include "Application/NativeWindow.h"
+#include "Common/ProgressRange.h"
 #include "Preview/NativePreview.h"
 #include "Archive/PackageArchive.h"
 #include <Shobjidl.h>
@@ -13,6 +14,9 @@ namespace hs2::ui
 {
     namespace
     {
+        // 首张卡的前 20% 用于解包和索引，之后切卡无需重复准备临时会话。
+        constexpr double SessionProgress = 20.0;
+
         struct Password
         {
             std::optional<std::wstring> Value;
@@ -68,7 +72,7 @@ namespace hs2::ui
         auto first = !preview_;
         if (first)
             preview_ = NativePreview::Create(shared_from_this());
-        preview_->Load(found->Card, root_, false, {}, {}, false, found->Resources);
+        preview_->Load(found->Card, root_, false, {}, {}, false, found->Resources, first ? SessionProgress : 0.0);
         if (first)
             model_->Put(L"ShowPreviewRail", temporaryPreview_->Cards.size() > 1);
         model_->Text(L"PreviewFileName", Utf8(found->Relative));
@@ -109,6 +113,9 @@ namespace hs2::ui
             auto token = temporaryCancellation_.get_token();
             temporaryOpening_ = true;
             started = true;
+            model_->Put(L"ProgressIndeterminate", false);
+            model_->Put(L"ProgressValue", 0.0);
+            model_->Put(L"PreviewProgress", 0.0);
             SetBusy(true);
             model_->Put(L"IsTemporaryPreview", true);
             model_->Put(L"IsPreview", true);
@@ -123,7 +130,6 @@ namespace hs2::ui
             model_->Text(L"TemporaryPreviewSummary", "临时预览 · " + Utf8(source.filename()));
             model_->Put(L"PreviewStatus", L"准备临时预览…");
             model_->Put(L"WorkLabel", L"准备临时预览");
-            model_->Put(L"ProgressIndeterminate", true);
             std::optional<ModIndex> previous;
             try
             {
@@ -149,9 +155,9 @@ namespace hs2::ui
                             {
                                 self->model_->Text(L"PreviewStatus", value.Message);
                                 self->model_->Text(L"WorkLabel", value.Message);
-                                self->model_->Put(L"ProgressIndeterminate", value.Total <= 0);
-                                self->model_->Put(L"ProgressValue",
-                                                  value.Total > 0 ? 100.0 * value.Completed / value.Total : 0);
+                                auto fraction = ProgressFraction(value);
+                                self->model_->Put(L"PreviewProgress", SessionProgress * fraction);
+                                self->model_->Put(L"ProgressValue", 100.0 * fraction);
                             }
                     });
             };

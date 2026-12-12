@@ -7,9 +7,10 @@ using namespace hs2::ui;
 
 int wmain(int argc, wchar_t **argv)
 {
-    if (argc != 5)
+    bool loadOnly = argc == 6 && std::wstring_view(argv[5]) == L"--load-only";
+    if (argc != 5 && !loadOnly)
     {
-        std::cerr << "Usage: hs2_preview_visibility_checks game data classdata.tpk card.png\n";
+        std::cerr << "Usage: hs2_preview_visibility_checks game data classdata.tpk card.png [--load-only]\n";
         return 2;
     }
     try
@@ -21,6 +22,8 @@ int wmain(int argc, wchar_t **argv)
         int motionChanges = 0, selectedMotion = 0;
         std::string motionError;
         uint64_t viewGeneration = 0;
+        uint64_t progressGeneration = 0;
+        double lastProgress = 0;
         NativeRendererBounds viewBounds;
         UINT firstPresentCount = 0;
         std::string error;
@@ -43,9 +46,21 @@ int wmain(int argc, wchar_t **argv)
             ++ready;
             changed.notify_all();
         };
-        events.Progress = [&](auto, auto)
+        events.Progress = [&](uint64_t generation, const WorkProgress &value)
         {
             std::lock_guard lock(mutex);
+            if (generation != progressGeneration)
+            {
+                if (generation < progressGeneration || value.Completed != 0)
+                    error = "Preview progress did not reset for a new character.";
+                progressGeneration = generation;
+                lastProgress = 0;
+            }
+            if (value.Total <= 0 || value.Completed < 0 || value.Completed >= value.Total ||
+                double(value.Completed) / value.Total < lastProgress)
+                error = "Preview progress regressed or completed before the first frame.";
+            else
+                lastProgress = double(value.Completed) / value.Total;
             ++progress;
         };
         events.Failure = [&](auto, std::string message)
@@ -91,12 +106,15 @@ int wmain(int argc, wchar_t **argv)
         worker.Environment(options);
         worker.Resize({480, 640, 1});
         auto generation = worker.Load(card);
-        worker.Visibility({2, false});
+        CharacterPreviewVisibility initialVisibility{loadOnly ? 0 : 2, false};
+        worker.Visibility(initialVisibility);
         wait(
             [&]
             {
                 return views == 1;
             });
+        if (progressGeneration != generation || lastProgress <= 0 || progress < 2)
+            throw std::runtime_error("Preview did not report loading progress before framing.");
         // 普通镜头命令或已过期的界面回调都不能放行新人物的默认镜头。
         worker.View({}, false);
         if (worker.ConfirmView(generation - 1, {}))
@@ -130,8 +148,30 @@ int wmain(int argc, wchar_t **argv)
         if (firstPresentCount != 1)
             throw std::runtime_error(
                 "Ready must follow exactly one framed presentation, without a default-camera frame.");
-        if (result->Generation != generation || result->Definition->Visibility != CharacterPreviewVisibility{2, false})
+        if (result->Generation != generation || result->Definition->Visibility != initialVisibility)
             throw std::runtime_error("Navigation during loading lost the latest visibility state.");
+        auto cancelReload = [&]
+        {
+            worker.Quiesce();
+            worker.Unload();
+            // 资源就绪、等待界面取景时取消也必须立即返回；不能等待一个已离开的界面确认。
+            generation = worker.Load(card);
+            wait(
+                [&]
+                {
+                    return views == 2;
+                });
+            worker.Quiesce();
+            worker.Unload();
+            if (progressGeneration != generation || lastProgress <= 0 || worker.ConfirmView(generation, camera))
+                throw std::runtime_error("Reload progress or cancellation before the first frame failed.");
+        };
+        if (loadOnly)
+        {
+            cancelReload();
+            std::cout << "PASS: " << progress << " progress updates, first presentation and cancelled reload\n";
+            return 0;
+        }
         int frame = 0;
         auto screenshot = [&]
         {
@@ -316,19 +356,7 @@ int wmain(int argc, wchar_t **argv)
         screenshot();
         if (result->Chain.Get() != chain || result->Generation != generation || progress != initialProgress)
             throw std::runtime_error("Rapid parameter edits rebuilt the preview surface.");
-        worker.Quiesce();
-        worker.Unload();
-        // 资源就绪、等待界面取景时取消也必须立即返回；不能等待一个已离开的界面确认。
-        generation = worker.Load(card);
-        wait(
-            [&]
-            {
-                return views == 2;
-            });
-        worker.Quiesce();
-        worker.Unload();
-        if (worker.ConfirmView(generation, camera))
-            throw std::runtime_error("An unloaded character accepted a camera acknowledgement.");
+        cancelReload();
         std::cout << "PASS: framed first presentation, delayed/stale camera callbacks, cancel before first frame, "
                      "paused redraw, reversible clothing, live shape/color/part edits, undo/redo and rapid "
                      "edits; frames="

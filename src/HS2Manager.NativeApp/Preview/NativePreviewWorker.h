@@ -26,7 +26,8 @@ namespace hs2::ui
         std::function<void(uint64_t, NativeRendererBounds, NativeRendererBounds)> PrepareView;
         // 交换链至少已提交一帧，收到后才能绑定面板并结束加载提示。
         std::function<void(PreviewReady)> Ready;
-        std::function<void(uint64_t, std::string)> Progress, Failure;
+        std::function<void(uint64_t, WorkProgress)> Progress;
+        std::function<void(uint64_t, std::string)> Failure;
         std::function<void(std::filesystem::path, std::string)> Screenshot;
         std::function<void(uint64_t, int, int, NativeRendererBounds, NativeRendererBounds, std::string)> MotionChanged;
     };

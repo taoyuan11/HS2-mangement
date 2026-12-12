@@ -11,7 +11,7 @@ namespace hs2::ui
         ~NativePreview();
         void Load(CardRecord card, xaml::FrameworkElement view, bool editor,
                   std::optional<CharacterDocument> draft = {}, CharacterPreviewVisibility visibility = {},
-                  bool preserveView = false, PreviewResources resources = {});
+                  bool preserveView = false, PreviewResources resources = {}, double progressStart = 0);
         void Update(CharacterDocument draft, CharacterPreviewVisibility visibility);
         void Visibility(CharacterPreviewVisibility visibility);
         void SyncRail(bool reveal = false);
@@ -60,6 +60,7 @@ namespace hs2::ui
         bool syncingMotions_ = false;
         CardRecord card_;
         uint64_t generation_ = 0, epoch_ = 0;
+        double progressStart_ = 0;
         std::optional<CharacterDocument> draft_;
         CharacterPreviewVisibility visibility_;
         PreviewResources resources_;

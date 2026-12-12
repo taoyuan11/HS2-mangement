@@ -25,6 +25,8 @@ namespace hs2
         CharacterCatalog(const CharacterCatalog &) = delete;
         CharacterCatalog &operator=(const CharacterCatalog &) = delete;
         void Load(Progress progress = {}, std::stop_token cancellation = {});
+        void LoadStages(Progress stockProgress, Progress scanProgress, Progress modProgress,
+                        std::stop_token cancellation);
         const std::vector<NativeAssetEntry> &Entries() const;
         const std::vector<NativeAssetEntry> &StockEntries() const;
         const std::vector<ModFileInfo> &SelectedMods() const;

@@ -9,6 +9,7 @@
 #include "PostProcessing/NativeScreenEffects.h"
 #include "PostProcessing/NativeMotion.h"
 #include "Pipeline/NativeFramePipeline.h"
+#include "Pipeline/NativeHairPass.h"
 #include "Assets/AssetReader.h"
 #include <d3dcompiler.h>
 #include <cstring>
@@ -233,9 +234,102 @@ namespace
             "Invalid DXBC accepted");
     }
 
+    void HairCoverageChecks(GraphicsDevice &graphics)
+    {
+        // 每个 5×5 区块在中心测试发丝覆盖率。绿色采样通常被面部遮住，不能影响邻域判断。
+        constexpr char source[] = R"hlsl(
+float4 VS(uint id : SV_VertexID) : SV_Position
+{
+    return float4(float2((id << 1) & 2, id & 2) * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+float4 PS(float4 position : SV_Position, out float depth : SV_Depth) : SV_Target
+{
+    uint2 p = uint2(position.xy);
+    uint block = p.x / 10;
+    bool center = (p.x / 2) % 5 == 2 && p.y / 2 == 2;
+    uint sampleIndex = (p.x & 1) + 2 * (p.y & 1);
+    if (block == 8 && center)
+    {
+        depth = sampleIndex < 2 ? 0.75 : 0.625;
+        return sampleIndex < 2 ? float4(1, 0, 0, 1) : float4(0, 1, 0, 1);
+    }
+    if (block == 9)
+    {
+        depth = 0.75;
+        return center ? float4(0.5, 0.25, 0.125, 1) : float4(0, 0, 0, 1);
+    }
+    bool dense = block >= 5 && block <= 7;
+    bool visible = center ? sampleIndex < (dense ? block - 4 : block) : dense;
+    depth = visible ? 0.75 : 0.25;
+    return visible ? float4(1, 0, 0, 1) : float4(0, 1, 0, 1);
+}
+)hlsl";
+        auto vs = Compile(source, "VS", "vs_5_0"), ps = Compile(source, "PS", "ps_5_0");
+        ComPtr<ID3D11VertexShader> vertex;
+        ComPtr<ID3D11PixelShader> pixel;
+        CheckHResult(graphics.Device()->CreateVertexShader(vs.data(), vs.size(), nullptr, &vertex), "Test hair VS");
+        CheckHResult(graphics.Device()->CreatePixelShader(ps.data(), ps.size(), nullptr, &pixel), "Test hair PS");
+        NativeHairPass hair(graphics);
+        hair.Begin(1, 1);
+        constexpr int width = 50, height = 5;
+        hair.Begin(width, height);
+        auto *ctx = graphics.Context();
+        ctx->ClearState();
+        hair.Bind();
+        ComPtr<ID3D11DepthStencilView> samples;
+        ctx->OMGetRenderTargets(0, nullptr, &samples);
+        ctx->ClearDepthStencilView(samples.Get(), D3D11_CLEAR_DEPTH, 1, 0);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->VSSetShader(vertex.Get(), nullptr, 0);
+        ctx->PSSetShader(pixel.Get(), nullptr, 0);
+        ctx->Draw(3, 0);
+        GpuTexture color(graphics, width, height, true, DXGI_FORMAT_R16G16B16A16_FLOAT, false);
+        GpuDepthSurface opaque(graphics, width, height), depth(graphics, width, height);
+        const float blue[]{0, 0, 1, 1};
+        ctx->ClearRenderTargetView(color.Target.Get(), blue);
+        ctx->ClearDepthStencilView(opaque.Depth.Get(), D3D11_CLEAR_DEPTH, .5f, 0);
+        ctx->ClearDepthStencilView(depth.Depth.Get(), D3D11_CLEAR_DEPTH, .5f, 0);
+        hair.ResolveDepth(depth);
+        GpuTexture resolved(graphics, width, height, true, DXGI_FORMAT_R16G16B16A16_FLOAT, false);
+        GpuCopyPass copy(graphics);
+        copy.CopyView(depth.View.Get(), resolved, false, false, true);
+        auto depths = graphics.ReadbackFloat(resolved.Texture.Get());
+        ctx->ClearDepthStencilView(depth.Depth.Get(), D3D11_CLEAR_DEPTH, .5f, 0);
+        hair.Resolve(color, opaque, depth);
+        auto pixels = graphics.ReadbackFloat(color.Texture.Get());
+        copy.CopyView(depth.View.Get(), resolved, false, false, true);
+        auto surface = graphics.ReadbackFloat(resolved.Texture.Get());
+        // 单根细丝保留实际覆盖率，密集发束按三层覆盖率合成。
+        constexpr float expected[]{0, .25f, .5f, .75f, 1, .578125f, .875f, .984375f};
+        for (size_t block = 0; block < std::size(expected); ++block)
+        {
+            size_t i = 2 * width + block * 5 + 2;
+            float coverage = expected[block];
+            Require(depths[i * 4] == (coverage > 0 ? .75f : .5f) && surface[i * 4] == depths[i * 4],
+                    "Hair depth disagrees between shadows and colour");
+            Require(pixels[i * 4] == coverage && pixels[i * 4 + 1] == 0 && pixels[i * 4 + 2] == 1 - coverage &&
+                        pixels[i * 4 + 3] == 1,
+                    "Hair coverage, occlusion or background blending changed");
+        }
+        constexpr auto layer = (2 * width + 8 * 5 + 2) * 4;
+        Require(std::abs(pixels[layer] - .8f) < .001f && std::abs(pixels[layer + 1] - .2f) < .001f &&
+                    pixels[layer + 2] == 0 && pixels[layer + 3] == 1,
+                "Foreground hair lost its colour to a distant layer");
+        constexpr auto highlight = (2 * width + 9 * 5 + 2) * 4;
+        Require(std::abs(pixels[highlight] - .56f) < .001f && std::abs(pixels[highlight + 1] - .28f) < .001f &&
+                    std::abs(pixels[highlight + 2] - .14f) < .001f,
+                "Hair contrast exceeded its limit or shifted the highlight hue");
+        hair.Begin(width, height);
+        ctx->ClearDepthStencilView(opaque.Depth.Get(), D3D11_CLEAR_DEPTH, 0, 0);
+        ctx->ClearDepthStencilView(depth.Depth.Get(), D3D11_CLEAR_DEPTH, 0, 0);
+        hair.Resolve(color, opaque, depth);
+        Require(graphics.ReadbackFloat(color.Texture.Get()) == pixels, "Empty hair pass affected the background");
+    }
+
     void GpuChecks()
     {
         GraphicsDevice graphics(true);
+        HairCoverageChecks(graphics);
         auto pixels = graphics.ClearAndReadback(7, 3, {0.25f, 0.5f, 1.f, 1.f});
         Require(pixels.size() == 84, "BGRA readback length");
         for (size_t i = 0; i < pixels.size(); i += 4)

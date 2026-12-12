@@ -352,21 +352,22 @@ namespace hs2
         graphics.Context()->GenerateMips(mipView_ ? mipView_.Get() : View.Get());
     }
 
-    GpuDepthSurface::GpuDepthSurface(GraphicsDevice &g, int width, int height) : Width(width), Height(height)
+    GpuDepthSurface::GpuDepthSurface(GraphicsDevice &g, int width, int height, bool stencil)
+        : Width(width), Height(height)
     {
         g.VerifyThread();
-        auto d = ImageDescription(width, height, DXGI_FORMAT_R32G8X24_TYPELESS,
+        auto d = ImageDescription(width, height, stencil ? DXGI_FORMAT_R32G8X24_TYPELESS : DXGI_FORMAT_R32_TYPELESS,
                                   D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE);
         CheckHResult(g.Device()->CreateTexture2D(&d, nullptr, &Texture), "Create depth texture");
         D3D11_DEPTH_STENCIL_VIEW_DESC depth{};
-        depth.Format = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+        depth.Format = stencil ? DXGI_FORMAT_D32_FLOAT_S8X24_UINT : DXGI_FORMAT_D32_FLOAT;
         depth.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
         CheckHResult(g.Device()->CreateDepthStencilView(Texture.Get(), &depth, &Depth), "Create depth view");
-        depth.Flags = D3D11_DSV_READ_ONLY_DEPTH | D3D11_DSV_READ_ONLY_STENCIL;
+        depth.Flags = D3D11_DSV_READ_ONLY_DEPTH | (stencil ? D3D11_DSV_READ_ONLY_STENCIL : 0);
         CheckHResult(g.Device()->CreateDepthStencilView(Texture.Get(), &depth, &ReadOnlyDepth),
                      "Create readonly depth view");
         D3D11_SHADER_RESOURCE_VIEW_DESC view{};
-        view.Format = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
+        view.Format = stencil ? DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS : DXGI_FORMAT_R32_FLOAT;
         view.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
         view.Texture2D.MipLevels = 1;
         CheckHResult(g.Device()->CreateShaderResourceView(Texture.Get(), &view, &View), "Create depth resource view");

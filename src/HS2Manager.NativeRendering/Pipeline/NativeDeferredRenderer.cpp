@@ -75,8 +75,8 @@ namespace hs2
     }
 
     void NativeDeferredRenderer::Draw(GpuTexture &target, const NativeRenderCamera &camera,
-                                      const GpuDepthSurface &depth, const GpuDepthSurface &cameraDepth,
-                                      const ShaderValues &globals, std::span<const NativeDirectionalLight> frameLights,
+                                      const GpuDepthSurface &depth, const ShaderValues &globals,
+                                      std::span<const NativeDirectionalLight> frameLights,
                                       NativeDirectionalShadows &shadows, const DeformedStreams &deformed,
                                       const std::function<void(const GpuDepthSurface &)> &prepare)
     {
@@ -209,7 +209,8 @@ namespace hs2
                                  {"_CameraGBufferTexture1", Buffers[1].get()},
                                  {"_CameraGBufferTexture2", Buffers[2].get()},
                                  {"unity_SpecCube0", reflection_.get()}};
-        ShaderResources depthResources{{"_CameraDepthTexture", {cameraDepth.View.Get(), cameraDepth.Sampler.Get()}}};
+        // 延迟光照按 G-buffer 的不透明表面计算，摄像机深度可能已包含独立采样的头发。
+        ShaderResources depthResources{{"_CameraDepthTexture", {depth.View.Get(), depth.Sampler.Get()}}};
         const std::unordered_map<std::string, float> blend{{"_SrcBlend", 1.f}, {"_DstBlend", 1.f}};
         for (int group : active)
         {

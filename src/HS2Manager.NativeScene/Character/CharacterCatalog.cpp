@@ -801,6 +801,12 @@ namespace hs2
 
     void CharacterCatalog::Load(Progress progress, std::stop_token cancellation)
     {
+        LoadStages(progress, progress, progress, cancellation);
+    }
+
+    void CharacterCatalog::LoadStages(Progress stockProgress, Progress scanProgress, Progress modProgress,
+                                      std::stop_token cancellation)
+    {
         auto &p = *impl_;
         p.Cancellation = cancellation;
         if (p.Loaded)
@@ -832,8 +838,8 @@ namespace hs2
         for (size_t i = 0; i < stock.size(); ++i)
         {
             CheckCancelled(cancellation);
-            if (progress)
-                progress({static_cast<int>(i), static_cast<int>(stock.size()), "读取原版素材清单"});
+            if (stockProgress)
+                stockProgress({static_cast<int>(i), static_cast<int>(stock.size()), "读取原版素材清单"});
             try
             {
                 auto rows = p.Cached(stock[i],
@@ -876,13 +882,13 @@ namespace hs2
                 {
                 }
             if (!index)
-                index = ModDependencyService(repository).Scan(p.Game, progress, cancellation);
+                index = ModDependencyService(repository).Scan(p.Game, scanProgress, cancellation);
         }
         p.Mods = p.Resources ? index->Files : NativeModSelection::Select(index->Files);
         if (p.Resources)
             p.Warnings.insert(p.Warnings.end(), index->Warnings.begin(), index->Warnings.end());
         p.Migration = index->MigrationEnabled;
-        p.LoadMods(entries, progress);
+        p.LoadMods(entries, modProgress);
         std::unordered_map<std::string, NativeAssetEntry> unique;
         for (auto &e : entries)
             unique[Key(e.Category, e.Id, e.Guid)] = std::move(e);

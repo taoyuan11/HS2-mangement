@@ -268,7 +268,25 @@ namespace
         auto source = root / L"角色卡.png";
         WriteAtomic(source, Card(png, "独立角色"));
         auto sourceHash = HashFile(source), modHash = HashFile(game / "mods/local.zipmod");
-        auto single = TemporaryPreviewSession::Open(source, game, data, decoder, base);
+        auto open = [&](const fs::path &path)
+        {
+            double last = -1;
+            bool intermediate = false;
+            auto session = TemporaryPreviewSession::Open(
+                path, game, data, decoder, base, {},
+                [&](const WorkProgress &value)
+                {
+                    Check(value.Total > 0 && value.Completed >= 0 && value.Completed <= value.Total,
+                          "temporary preview progress is determinate and bounded");
+                    double fraction = double(value.Completed) / value.Total;
+                    Check(last < 0 ? fraction == 0 : fraction >= last, "temporary preview progress regressed");
+                    intermediate |= fraction > 0 && fraction < 1;
+                    last = fraction;
+                });
+            Check(intermediate && last == 1, "temporary preview progress must advance and finish");
+            return session;
+        };
+        auto single = open(source);
         Check(single->Cards.size() == 1 && single->Cards.front().Card.Name == "独立角色", "single PNG preview");
         Check(HashFile(Path(single->Cards[0].Card.Path)) == sourceHash, "full character snapshot preserves bytes");
         auto singleRoot = single->Storage->Root();
@@ -298,7 +316,7 @@ namespace
                          {"包装/普通图片.png", png},
                          {"包装/损坏.png", Data("bad")}}));
         auto packageHash = HashFile(package);
-        auto session = TemporaryPreviewSession::Open(package, game, data, decoder, base);
+        auto session = open(package);
         auto sessionRoot = session->Storage->Root();
         Check(session->Cards.size() == 3, "multiple valid cards and ignored images");
         Check(session->Cards[0].Card.Name == "角色A" && session->Cards[2].Card.Name == "角色C",

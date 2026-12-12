@@ -17,6 +17,7 @@ namespace hs2
         void Draw(GpuTexture &target, const NativeRenderCamera &camera, std::span<const float> ambientProbe,
                   float time = 0);
         bool UseGameBackground = true;
+        bool SupersampleHair = false;
         std::optional<Vector4> Background;
         float KeyLightMultiplier = 1;
         const GpuDepthSurface &CameraDepth() const;

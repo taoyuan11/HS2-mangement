@@ -19,6 +19,7 @@ add_library(
     Lighting/NativeDirectionalShadows.cpp
     Pipeline/FrameBindings.cpp
     Pipeline/NativeDeferredRenderer.cpp
+    Pipeline/NativeHairPass.cpp
     Pipeline/NativeForwardRenderer.cpp
     PostProcessing/NativePostSettings.cpp
     PostProcessing/NativePostProcessor.cpp
