@@ -1,7 +1,9 @@
 #include "Preview/NativePreviewWorker.h"
+#include "Character/CharacterFraming.h"
 #include "Preview/TemporaryPreviewSession.h"
 #include <cmath>
 #include <iostream>
+#include <map>
 
 using namespace hs2;
 using namespace hs2::ui;
@@ -9,12 +11,13 @@ using namespace hs2::ui;
 int wmain(int argc, wchar_t **argv)
 {
     bool loadOnly = argc == 6 && std::wstring_view(argv[5]) == L"--load-only";
-    bool standalone = argc == 6 && std::wstring_view(argv[5]) == L"--temporary-standalone";
+    bool imported = argc == 6 && std::wstring_view(argv[5]) == L"--import-standalone";
+    bool standalone = imported || (argc >= 6 && std::wstring_view(argv[5]) == L"--temporary-standalone");
     bool temporary = standalone || (argc == 6 && std::wstring_view(argv[5]) == L"--temporary-maker");
     if (argc != 5 && !loadOnly && !temporary)
     {
-        std::cerr << "Usage: hs2_preview_visibility_checks library data classdata.tpk card-or-zip "
-                     "[--load-only|--temporary-maker|--temporary-standalone]\n";
+        std::cerr << "Usage: hs2_preview_visibility_checks library data classdata.tpk card-folder-or-archive "
+                     "[--load-only|--temporary-maker|--temporary-standalone [sha256 ...]|--import-standalone]\n";
         return 2;
     }
     try
@@ -102,10 +105,75 @@ int wmain(int argc, wchar_t **argv)
         };
         std::shared_ptr<TemporaryPreviewSession> session;
         PreviewResources packageResources;
-        if (temporary)
+        if (imported)
+        {
+            // 只用于独立测试库。让预览工作线程用正式卡片记录查找配套素材，不传临时资源。
+            CardRepository repository(argv[2]);
+            CardFileService service(repository);
+            auto copies = service.Import({argv[4]}, argv[1], {}, {}, {}, true);
+            if (copies.size() != 1 || !copies.front().Success)
+                throw std::runtime_error(copies.empty() ? "No card was imported" : copies.front().Message);
+            auto entry = repository.FindByPath(Path(copies.front().Destination)).value();
+            auto resources = TemporaryPreviewSession::LibraryResources(entry, argv[1], argv[2]);
+            if (!resources || resources->Index.Files.empty() || !resources->PackageOnly)
+                throw std::runtime_error("Imported companion MODs were not found");
+            std::cout << "imported MODs=" << resources->Index.Files.size() << std::endl;
+            auto verifyEdit = [&](const CardEditSaveResult &result)
+            {
+                auto stored = TemporaryPreviewSession::LibraryResources(result.Card, argv[1], argv[2]);
+                auto opened = TemporaryPreviewSession::Open(Path(result.Card.Path), argv[1], argv[2],
+                                                            fs::path(argv[3]).parent_path() / "native/win-x64/7z.dll");
+                auto same = [&](const PreviewResources &current)
+                {
+                    return current && current->PackageOnly &&
+                           std::equal(current->Index.Files.begin(), current->Index.Files.end(),
+                                      resources->Index.Files.begin(), resources->Index.Files.end(),
+                                      [](auto &a, auto &b)
+                                      {
+                                          return a.Path == b.Path;
+                                      });
+                };
+                if (!result.PackageWarning.empty() || !same(stored) || !same(opened->Cards.at(0).Resources))
+                    throw std::runtime_error("Lost companion MODs after editing");
+            };
+            CardEditService editor(repository, argv[1]);
+            auto doc = CharacterDocument::Open(Path(entry.Path));
+            auto copy = editor.Save(doc.WithValue("face.shapeValueFace[0]", .811f), entry, false);
+            verifyEdit(copy);
+            auto replaced = editor.Save(copy.Document.WithValue("face.shapeValueFace[0]", .143f), copy.Card, true);
+            verifyEdit(replaced);
+            auto operations = service.Operations();
+            auto backup = std::find_if(operations.begin(), operations.end(),
+                                       [&](auto &op)
+                                       {
+                                           return op.Id == replaced.OperationId;
+                                       });
+            if (backup == operations.end() || copy.Card.Hash == replaced.Card.Hash)
+                throw std::runtime_error("Missing backup or unchanged edit");
+            auto restored = editor.RestoreBackup(*backup);
+            verifyEdit(restored);
+            if (restored.Card.Hash != copy.Card.Hash || HashFile(Path(entry.Path)) != entry.Hash)
+                throw std::runtime_error("Backup restoration changed the source or the copied card");
+            std::cout << "companion association survived save, overwrite, restore and direct PNG reopen" << std::endl;
+            session = std::make_shared<TemporaryPreviewSession>();
+            session->Cards.push_back({entry, {}, {}});
+        }
+        else if (temporary)
         {
             auto decoder = fs::path(argv[3]).parent_path() / "native/win-x64/7z.dll";
             session = TemporaryPreviewSession::Open(argv[4], argv[1], argv[2], decoder, {}, {}, {});
+            if (argc > 6)
+            {
+                // 从同一批次中按哈希指定要导航的卡。允许重复选中，检查切换后再返回的资源与缓存。
+                std::cout << "discovered=" << session->Cards.size() << std::endl;
+                std::map<std::string, size_t> ids;
+                for (size_t i = 0; i < session->Cards.size(); ++i)
+                    ids.try_emplace(HashFile(Path(session->Cards[i].Card.Path)), i);
+                std::vector<TemporaryPreviewCard> sequence;
+                for (int i = 6; i < argc; ++i)
+                    sequence.push_back(session->Cards.at(ids.at(Utf8(fs::path(argv[i])))));
+                session->Cards = std::move(sequence);
+            }
             packageResources = session->Cards.at(0).Resources;
             std::cout << "cards=" << session->Cards.size() << " mods=" << packageResources->Index.Files.size()
                       << std::endl;
@@ -152,7 +220,9 @@ int wmain(int argc, wchar_t **argv)
             float distance = std::max(bounds.Extents.x * 2 / aspect, bounds.Extents.y * 2) /
                                  (2 * std::tan(35.f * 3.14159265f / 360)) * 1.12f +
                              bounds.Extents.z * 2;
-            float pitch = temporary ? 5 * DirectX::XM_PI / 180 : 0;
+            if (standalone)
+                distance = CharacterDistance(bounds, aspect, false);
+            float pitch = temporary && !standalone ? 5 * DirectX::XM_PI / 180 : 0;
             camera.Position = {bounds.Center.x, bounds.Center.y + distance * std::sin(pitch),
                                bounds.Center.z + distance * std::cos(pitch)};
             camera.FieldOfView = 35;
@@ -176,6 +246,7 @@ int wmain(int argc, wchar_t **argv)
         {
             // 走与窗口相同的交换链和摄像机握手，逐张切换，防止复用前一张卡的素材上下文。
             int index = 0;
+            std::map<std::string, std::string> frames;
             for (auto &item : session->Cards)
             {
                 ++index;
@@ -210,6 +281,21 @@ int wmain(int argc, wchar_t **argv)
                     });
                 if (!fs::is_regular_file(path) || fs::file_size(path) < 4096)
                     throw std::runtime_error("Missing standalone frame.");
+                if (item.Resources && item.Resources->Storage)
+                {
+                    auto root = item.Resources->Storage->Root();
+                    auto leases = root / "TemporaryPreview";
+                    if (fs::is_directory(leases) &&
+                        std::distance(fs::directory_iterator(leases), fs::directory_iterator{}) > 1)
+                        throw std::runtime_error("Previous card's extracted assets survived a renderer switch.");
+                    auto blocks = item.Resources->Data / "NativeCpp/blocks-v1";
+                    if (fs::is_directory(blocks) && !fs::is_empty(blocks))
+                        throw std::runtime_error("Temporary card retained a disk cache of decoded blocks.");
+                }
+                auto digest = HashFile(path);
+                auto [frame, first] = frames.try_emplace(definition.CardHash, digest);
+                if (!first && frame->second != digest)
+                    throw std::runtime_error("Repeated paused standalone frame differs after navigation.");
                 std::cout << "PASS standalone " << index << " " << definition.CardHash << " " << Utf8(path)
                           << std::endl;
             }

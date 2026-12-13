@@ -1,4 +1,6 @@
 #include "Common/Core.h"
+#include "Library/CardPackages.h"
+#include "Preview/TemporaryPreviewSession.h"
 #include <windows.h>
 #include <algorithm>
 #include <array>
@@ -199,6 +201,8 @@ namespace hs2
                 (op.ExpectedModifiedUtcTicks && *op.ExpectedModifiedUtcTicks != modified))
                 throw std::runtime_error("源文件在生成导出计划后发生变化，请重新导出");
             auto hash = HashFile(source, token);
+            if (op.Kind == "Import" && op.Card && !op.Card->Hash.empty() && op.Card->Hash != hash)
+                throw std::runtime_error("导入配套 MOD 时人物卡已变化，请重新选择");
             CopyNew(source, staging, token);
             op.Hash = hash;
             op.Phase = "Copied";
@@ -263,7 +267,7 @@ namespace hs2
 
     std::vector<FileOperationResult> CardFileService::Import(const std::vector<fs::path> &sources, const fs::path &game,
                                                              std::optional<fs::path> destination, Progress progress,
-                                                             std::stop_token token)
+                                                             std::stop_token token, bool includeCompanions)
     {
         std::vector<FileOperationResult> result;
         std::vector<fs::path> seen;
@@ -287,7 +291,25 @@ namespace hs2
                 if (card.Status != CardStatus::Valid)
                     throw std::runtime_error("仅导入可识别的人物卡。" + card.Error);
                 if (card.Sex != 0 && card.Sex != 1)
-                    throw std::runtime_error("人物性别未知，请先在游戏中重新保存");
+                    throw std::runtime_error("人物性别未知，请检查卡片数据");
+                size_t companionCount = 0;
+                std::string warning;
+                if (includeCompanions && TemporaryPreviewSession::CompanionRoot(source))
+                {
+                    auto session =
+                        TemporaryPreviewSession::Open(source, game, repository_.DataPath(), {}, {}, {}, {}, token);
+                    auto &item = session->Cards.at(0);
+                    if (item.Resources->PackageOnly)
+                    {
+                        card.Hash = HashFile(Path(item.Card.Path), token);
+                        auto &mods = item.Resources->Index;
+                        companionCount = StoreCardPackage(game, card, mods, token);
+                    }
+                    if (!session->Warnings.empty())
+                        warning = session->Warnings.front();
+                    else if (!companionCount)
+                        warning = "未找到可独立使用的配套 MOD";
+                }
                 auto folder =
                     destination.value_or(game / L"UserData" / L"chara" / (card.Sex == 0 ? L"male" : L"female"));
                 fs::create_directories(folder);
@@ -305,7 +327,9 @@ namespace hs2
                 op.Card = card;
                 op.Phase = "Indexed";
                 Save(op);
-                result.push_back({Utf8(source), op.Destination, true, "已导入"});
+                auto message =
+                    companionCount ? "已导入，含 " + std::to_string(companionCount) + " 个配套 MOD" : "已导入";
+                result.push_back({Utf8(source), op.Destination, true, message, companionCount, warning});
             }
             catch (const Cancelled &)
             {

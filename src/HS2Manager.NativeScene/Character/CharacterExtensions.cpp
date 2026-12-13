@@ -4,6 +4,7 @@
 #include "Animation/Animation.h"
 #include "Animation/ShapeRig.h"
 #include "Mods/ModIndex.h"
+#include "Library/StandaloneLibrary.h"
 #include <windows.h>
 #include <shlwapi.h>
 #include <xmllite.h>
@@ -1005,11 +1006,13 @@ namespace hs2
         {
             try
             {
-                if (PushInstalled(dataCache, game, definition.Diagnostics, token, resources))
+                const bool independent = ResourceContext::Initialized(game);
+                if (!independent && PushInstalled(dataCache, game, definition.Diagnostics, token, resources))
                     reader.State.PushUp = PushSettings(pushSaved ? &*pushSaved : nullptr, game, resources);
                 else if (pushSaved &&
                          (Flag(Get(*pushSaved, "ENABLE_PUSHUP")) || Flag(Get(*pushSaved, "TOP_ENABLE_PUSHUP"))))
-                    reader.Warning("PushUp：卡片保存了参数，但本机没有安装该插件；与游戏一致，不应用这些参数。");
+                    reader.Warning(independent ? "独立预览不运行 PushUp，卡片的插件参数已保留。"
+                                               : "未安装 PushUp，卡片的插件参数已保留。");
             }
             catch (const Cancelled &)
             {

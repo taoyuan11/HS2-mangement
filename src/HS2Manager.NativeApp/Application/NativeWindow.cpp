@@ -166,7 +166,7 @@ namespace hs2::ui
         : dataDirectory_(std::move(directory)), settings_(AppSettings::Load(dataDirectory_)),
           repository_(std::move(repository)), model_(make_self<Observable>())
     {
-        ResourceContext::Resolve(settings_, dataDirectory_, ExecutableDirectory());
+        ResourceContext::PrepareApplication(settings_, *repository_, dataDirectory_, ExecutableDirectory());
         library_ = std::make_unique<CardLibraryService>(*repository_);
         files_ = std::make_unique<CardFileService>(*repository_);
     }
@@ -1233,24 +1233,7 @@ namespace hs2::ui
                             std::vector<fs::path> paths;
                             for (auto const &item : items)
                                 paths.emplace_back(item.Path().c_str());
-                            self->Work("导入人物卡",
-                                       [self, paths](auto stop, auto progress)
-                                       {
-                                           std::vector<fs::path> sources;
-                                           for (auto const &path : paths)
-                                           {
-                                               if (fs::is_directory(path))
-                                               {
-                                                   auto children = CardLibraryService::EnumerateCards(path, true, stop);
-                                                   sources.insert(sources.end(), children.begin(), children.end());
-                                               }
-                                               else if (_wcsicmp(path.extension().c_str(), L".png") == 0)
-                                                   sources.push_back(path);
-                                           }
-                                           auto results = self->files_->Import(sources, Path(self->settings_.GamePath),
-                                                                               {}, progress, stop);
-                                           return "已处理 " + std::to_string(results.size()) + " 个导入文件";
-                                       });
+                            self->ImportCards(std::move(paths));
                         }
                     }
                     catch (hresult_error const &e)

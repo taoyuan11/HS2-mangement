@@ -11,7 +11,7 @@ if (!(Test-Path -LiteralPath $root -PathType Container)) {
 }
 $failures = New-Object System.Collections.Generic.List[string]
 $required = @(
-    'HS2Manager.exe', 'HS2Updater.exe', 'HS2MakerImport.exe', 'HS2MakerRender.exe',
+    'HS2Manager.exe', 'HS2Updater.exe', 'HS2MakerRender.exe',
     'resources.pri', 'MainWindow.xaml', 'CharacterEditorView.xaml', 'CreationView.xaml', 'SettingsView.xaml', 'Styles.xaml',
     'Microsoft.UI.Xaml.dll', 'Microsoft.UI.Xaml.Controls.dll', 'Microsoft.UI.Xaml.Controls.pri', 'Microsoft.WindowsAppRuntime.dll',
     'zh-CN/Microsoft.ui.xaml.dll.mui', 'zh-CN/Microsoft.UI.Xaml.Phone.dll.mui',
@@ -26,7 +26,7 @@ $required = @(
     'Resources/ModelExport/BlenderImport.py', 'Resources/ModelExport/BlenderNative.py',
     'Resources/ModelExport/UnrealImport.py', 'Resources/ModelExport/UnrealNative.py',
     'licenses/AssetRipper-Tpk.txt', 'licenses/Autodesk-FBX-SDK-2020.3.7.rtf', 'licenses/CppWinRT-LICENSE.txt',
-    'licenses/LZMA-PUBLIC-DOMAIN.txt', 'licenses/LZ4-LICENSE.txt', 'licenses/cgltf-LICENSE.txt', 'licenses/miniz-LICENSE.txt', 'licenses/MakeHuman-CC0.md', 'licenses/nlohmann-json-LICENSE.txt',
+    'licenses/LZMA-PUBLIC-DOMAIN.txt', 'licenses/LZ4-LICENSE.txt', 'licenses/cgltf-LICENSE.txt', 'licenses/bcdec-LICENSE.txt', 'licenses/miniz-LICENSE.txt', 'licenses/MakeHuman-CC0.md', 'licenses/nlohmann-json-LICENSE.txt',
     'licenses/NVIDIA-PhysX-3.4.txt', 'licenses/sqlite-LICENSE.txt', 'licenses/Unity-PostProcessing.md',
     'licenses/WindowsAppSDK-LICENSE.txt', 'licenses/WindowsAppSDK-NOTICE.txt'
 )
@@ -227,7 +227,7 @@ foreach ($file in Get-PackageFiles $root) {
     }
     if (!$DevelopmentOutput -and (($dataFile -and $relative -ne 'Data\README.txt') -or
             $file.Extension -in '.db', '.sqlite', '.sqlite3', '.pdb', '.ilk', '.lib', '.exp', '.iobj', '.ipdb', '.log' -or
-            $file.Name -match '^(settings\.json|agent\.json|library\.db.*|hs2_.*_(checks|fixtures)\.exe|native-.*error.*)$')) {
+            $file.Name -match '^(HS2MakerImport\.exe|settings\.json|agent\.json|library\.db.*|hs2_.*_(checks|fixtures)\.exe|native-.*error.*)$')) {
         $failures.Add("Development/user data: $relative")
     }
     if ($file.Name -match '^(coreclr|clr|hostfxr|hostpolicy|mscoree|UnityPlayer|GameAssembly|Assembly-CSharp|mono.*|HS2Manager\.(App|Core|Rendering|Export|Bridge|Preview\.Contracts))\.dll$' -or

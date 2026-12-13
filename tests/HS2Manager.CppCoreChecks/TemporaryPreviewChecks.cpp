@@ -298,6 +298,191 @@ namespace
         lease.reset();
         Check(!fs::exists(singleRoot), "last lease cleans directory");
 
+        auto unpacked = root / L"已解压";
+        auto folderA = unpacked / "A", folderB = unpacked / "B";
+        auto a = folderA / "UserData/chara/female/same.png", b = folderB / "userdata/Chara/Male/same.png";
+        WriteAtomic(a, Card(png, "甲"));
+        WriteAtomic(b, Card(png, "乙", 0));
+        WriteAtomic(folderA / "mods/path/a.zipmod", Mod("same.guid", "1", "A"));
+        WriteAtomic(folderB / "Mods/b.zipmod", Mod("same.guid", "2", "B"));
+        WriteAtomic(folderB / "Mods/only.zipmod", Mod("only.b", "2", "Exclusive"));
+        WriteAtomic(unpacked / "mods/shared.zip", Mod("shared.guid", "2", "Shared"));
+        WriteAtomic(unpacked / "image.png", png);
+        WriteAtomic(folderA / "BepInEx/plugins/bad.dll", Data("not a plugin"));
+        WriteAtomic(unpacked / "installation/HoneySelect2.exe", Data("not a game"));
+        WriteAtomic(unpacked / "installation/UserData/chara/female/ignore.png", Card(png, "跳过"));
+        auto bytes = HashFile(a);
+        auto candidates = TemporaryPreviewSession::FolderCards(unpacked);
+        Check(candidates.size() == 3 && std::find(candidates.begin(), candidates.end(), a) != candidates.end(),
+              "drag import includes a game, ignores a character, or reads other file types");
+        Reject(
+            [&]
+            {
+                TemporaryPreviewSession::FolderCards(unpacked / "installation");
+            },
+            "import accepted game tree");
+        {
+            auto directory = open(unpacked);
+            Check(directory->Cards.size() == 2 && directory->Warnings.size() == 1,
+                  "folder finds cards and ignores plugin and game directories");
+            for (auto &item : directory->Cards)
+            {
+                auto &index = item.Resources->Index;
+                bool first = item.Card.Name == "甲";
+                Check(index.Files.size() == (first ? 3 : 4), "no sibling MOD leakage");
+                Check(index.Files.at(0).Name == (first ? "A" : "B") || (!first && index.Files.at(1).Name == "B"),
+                      "expanded packages override installed GUID per card");
+                Check(!Within(Path(index.Files.front().Path), directory->Storage->Root()),
+                      "large expanded MODs should not be copied");
+                Check(Within(Path(item.Card.Path), directory->Storage->Root()), "folder preview uses card snapshot");
+            }
+            auto direct = open(a);
+            auto &item = direct->Cards.at(0);
+            Check(item.Resources->Index.Files.size() == 2 && item.Resources->Index.Files.front().Name == "A",
+                  "direct PNG discovers only its exported companion directory");
+            Check(item.Resources->Index.PluginFiles.empty(), "no DLLs from unpacked package");
+            for (auto &subdir : {a.parent_path(), folderA / "UserData/chara", folderA / "UserData"})
+            {
+                auto selected = open(subdir);
+                auto &selection = selected->Cards.at(0);
+                Check(selected->Cards.size() == 1 && selection.Resources->Index.Files.size() == 2 &&
+                          selection.Resources->Index.Files.front().Name == "A",
+                      "choosing an exported card subdirectory lost companion files");
+            }
+            WriteAtomic(a, Card(png, "替换"));
+            Check(HashFile(Path(item.Card.Path)) == bytes && HashFile(a) != bytes,
+                  "preview retains immutable snapshot");
+            Reject(
+                [&]
+                {
+                    open(unpacked / "installation");
+                },
+                "game root rejected as card package");
+        }
+        Check(fs::is_empty(data / "TemporaryPreview") && fs::exists(folderA / "mods/path/a.zipmod") && fs::exists(b),
+              "folder cleanup leaves sources intact");
+        auto library = root / "Standalone";
+        WriteJson(library / ".hs2-library.json", {{"version", 1}});
+        WriteAtomic(library / "mods/local.zipmod", Mod("same.guid", "99", "Installed"));
+        WriteAtomic(library / "mods/extra.zipmod", Mod("fallback.guid", "1", "Fallback"));
+        WriteAtomic(library / "UserData/fallback.txt", Data("standalone file"));
+        WriteAtomic(library / "BepInEx/config/com.bepis.bepinex.sideloader.cfg",
+                    Data("Additional mods directory = ../Elsewhere\n"));
+        WriteAtomic(root / "Elsewhere/old.zipmod", Mod("old.guid", "1", "Legacy"));
+        Check(ModDependencyService::AdditionalRoots(library).empty(), "old game search root in standalone library");
+        {
+            auto nested = folderA / "UserData/chara/female/category/other.png";
+            WriteAtomic(nested, Card(png, "分类内"));
+            auto direct = TemporaryPreviewSession::Open(nested, library, data, decoder);
+            auto res = direct->Cards.at(0).Resources;
+            Check(res->PackageOnly && res->Index.Files.size() == 1 && res->Index.Files.front().Name == "A",
+                  "standalone package should not take other MODs from library");
+            Check(!fs::exists(res->File("UserData/fallback.txt")) && res->Enumerate("UserData").empty(),
+                  "standalone package should not take loose files from library");
+            auto archive = Path(res->Index.Files.front().Path);
+            fs::path previewPath, exportPath;
+            {
+                CharacterCatalog preview(library, res->Data, tpk, res);
+                previewPath = preview.Bundle("fixture/hair.unity3d", archive);
+                Check(ReadFile(previewPath) == Data("A") &&
+                          preview.Bundle("fixture/hair.unity3d", archive) == previewPath,
+                      "preview did not reuse its extracted bundle");
+                {
+                    CharacterCatalog exporter(library, res->Data, tpk, res);
+                    exportPath = exporter.Bundle("fixture/hair.unity3d", archive);
+                    Check(exportPath != previewPath && ReadFile(exportPath) == Data("A"),
+                          "two live catalogs share a disposable bundle");
+                }
+                Check(!fs::exists(exportPath) && ReadFile(previewPath) == Data("A"),
+                      "export kept its extraction or invalidated a preview");
+            }
+            Check(!fs::exists(previewPath) && fs::exists(archive) && fs::exists(Path(direct->Cards.at(0).Card.Path)),
+                  "switching preview retained extracted bundles or deleted session inputs");
+            auto external = CardParser().Parse(nested);
+            auto directResources = TemporaryPreviewSession::CardResources(external, library, data);
+            Check(directResources && directResources->PackageOnly && directResources->Index.Files.size() == 1 &&
+                      directResources->Index.Files.front().Name == "A",
+                  "model export differs from direct PNG preview");
+            auto broken = root / "Broken/UserData/chara/female/only.png";
+            WriteAtomic(broken, Card(png, "损坏的素材包"));
+            WriteAtomic(root / "Broken/mods/bad.zipmod", Data("not a zipmod"));
+            auto bad = TemporaryPreviewSession::Open(broken, library, data, decoder);
+            Check(bad->Cards.front().Resources->PackageOnly && bad->Cards.front().Resources->Index.Files.empty() &&
+                      !bad->Warnings.empty(),
+                  "broken MOD leaked an unrelated installed asset");
+            auto independentPng = TemporaryPreviewSession::Open(source, library, data, decoder);
+            auto &bare = independentPng->Cards.at(0).Resources;
+            Check(!bare->PackageOnly && bare->Index.Files.size() == 2 &&
+                      bare->File("UserData/fallback.txt") == library / "UserData/fallback.txt",
+                  "bare PNG retains independent library resources");
+            auto mixed = root / "Mixed";
+            WriteAtomic(mixed / "one/card.png", Card(png, "独立包"));
+            WriteAtomic(mixed / "one/mods/one.zipmod", Mod("same.guid", "1", "A"));
+            WriteAtomic(mixed / "two/card.png", Card(png, "单张卡"));
+            auto batch = TemporaryPreviewSession::Open(mixed, library, data, decoder);
+            Check(batch->Cards.size() == 2 && batch->Cards[0].Resources->PackageOnly &&
+                      batch->Cards[0].Resources->Index.Files.size() == 1 && !batch->Cards[1].Resources->PackageOnly &&
+                      batch->Cards[1].Resources->Index.Files.size() == 2,
+                  "scope of companion files belongs to the individual card");
+            auto individual = TemporaryPreviewSession::Open(mixed / "one/card.png", library, data, decoder);
+            auto single = individual->Cards.front().Resources;
+            Check(single->PackageOnly && single->Index.Files.size() == 1 && single->Index.Files.front().Name == "A",
+                  "opening a flat package by PNG lost its adjacent mods");
+            auto adjacent = TemporaryPreviewSession::Open(mixed / "one", library, data, decoder);
+            Check(adjacent->Cards.size() == 1 && adjacent->Cards.front().Resources->Index.Files.size() == 1,
+                  "flat package duplicated its mods");
+            Check(!TemporaryPreviewSession::CompanionRoot(mixed / "two/card.png") &&
+                      !TemporaryPreviewSession::CompanionRoot(library / "card.png"),
+                  "single PNG picked up sibling or installed library mods");
+            auto importedData = root / "ImportedData";
+            CardRepository imported(importedData);
+            CardFileService service(imported);
+            auto copied = service.Import({a, nested}, library, {}, {}, {}, true);
+            Check(copied.size() == 2 && copied[0].Success && copied[1].Success && copied[0].CompanionCount == 1 &&
+                      copied[1].CompanionCount == 1,
+                  "copy expanded cards with MODs");
+            auto blobs = library / "Assets/CardMods/files";
+            Check(std::distance(fs::directory_iterator(blobs), fs::directory_iterator{}) == 1,
+                  "identical MOD bytes were imported twice");
+            auto card = imported.FindByPath(Path(copied.front().Destination)).value();
+            service.Rename(card, "renamed.png");
+            card = imported.FindById(card.Id).value();
+            fs::rename(folderA / "mods", folderA / "removed");
+            auto local = TemporaryPreviewSession::CardResources(card, library, importedData);
+            Check(local && local->PackageOnly && local->Index.Files.size() == 1 &&
+                      local->Index.Files.front().Name == "A" && Within(Path(local->Index.Files.front().Path), blobs),
+                  "imported card depended on source after rename");
+            auto reopen = TemporaryPreviewSession::Open(Path(card.Path), library, importedData, decoder);
+            Check(reopen->Cards.at(0).Resources->PackageOnly && reopen->Cards.at(0).Resources->Index.Files.size() == 1,
+                  "opening stored PNG should use its local package");
+            auto directory = TemporaryPreviewSession::Open(library / "UserData/chara", library, importedData, decoder);
+            Check(directory->Cards.size() == 2 &&
+                      std::all_of(directory->Cards.begin(), directory->Cards.end(),
+                                  [](auto &item)
+                                  {
+                                      return item.Resources->PackageOnly && item.Resources->Index.Files.size() == 1 &&
+                                             item.Resources->Index.Files.front().Name == "A";
+                                  }),
+                  "opening a library subfolder lost imported packages");
+            auto set = library / "Assets/CardMods/sets" / Path(card.Id + ".json");
+            WriteAtomic(set, Data("{invalid"));
+            auto corrupt = TemporaryPreviewSession::LibraryResources(card, library, importedData);
+            Check(corrupt && corrupt->PackageOnly && !corrupt->Index.Complete && corrupt->Index.Files.empty() &&
+                      !corrupt->Index.Warnings.empty(),
+                  "corrupt companion index must not load a different package");
+            Check(!ModDependencyService(imported).Diagnose(card, library, true).empty(),
+                  "corrupt companion index should generate a diagnosis");
+            std::stop_source cancelled;
+            cancelled.request_stop();
+            Reject(
+                [&]
+                {
+                    TemporaryPreviewSession::LibraryResources(card, library, importedData, cancelled.get_token());
+                },
+                "cancelled package read continued");
+            fs::rename(folderA / "removed", folderA / "mods");
+        }
+
         auto package = root / L"多角色资源.zip";
         WriteAtomic(package,
                     Zip({{"包装/角色A/UserData/chara/female/a.png", Card(png, "角色A")},
@@ -316,6 +501,13 @@ namespace
                          {"包装/普通图片.png", png},
                          {"包装/损坏.png", Data("bad")}}));
         auto packageHash = HashFile(package);
+        {
+            auto isolated = TemporaryPreviewSession::Open(package, library, data, decoder);
+            auto &res = isolated->Cards.front().Resources;
+            Check(res->PackageOnly && res->Index.PluginFiles.empty() && !res->Loose("BepInEx/plugins/bad.dll") &&
+                      !res->Loose("abdata/fixture/loose.unity3d"),
+                  "standalone ZIP must skip game folders and DLLs");
+        }
         auto session = open(package);
         auto sessionRoot = session->Storage->Root();
         Check(session->Cards.size() == 3, "multiple valid cards and ignored images");

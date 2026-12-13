@@ -1,4 +1,5 @@
 #include "Preview/NativePreview.h"
+#include "Character/CharacterFraming.h"
 #include "Common/ProgressRange.h"
 #include "Editor/NativeEditor.h"
 #include <Shobjidl.h>
@@ -106,18 +107,11 @@ namespace hs2::ui
                                             result.Diagnostics.insert(result.Diagnostics.end(),
                                                                       owner->temporaryPreview_->Warnings.begin(),
                                                                       owner->temporaryPreview_->Warnings.end());
-                                        const bool builtin = result.Definition->Standalone;
-                                        owner->model_->Put(L"CanImportMaker",
-                                                           builtin && !self->resources_ && !self->editor_);
                                         owner->model_->Text(L"PreviewWarnings", JoinLines(result.Diagnostics));
                                         owner->model_->Put(L"HasPreviewWarnings", !result.Diagnostics.empty());
-                                        owner->model_->Put(
-                                            L"PreviewStatus",
-                                            builtin
-                                                ? (self->resources_ ? L"临时预览 · 内置模型 · 包内素材优先"
-                                                                    : L"独立预览 · 内置模型")
-                                                : (self->resources_ ? L"临时预览 · 包内资源优先 · 已加载捏人场景资源"
-                                                                    : L"独立预览 · 已加载捏人场景资源"));
+                                        owner->model_->Put(L"PreviewStatus", self->resources_
+                                                                                 ? L"独立预览 · 包内素材优先"
+                                                                                 : L"独立预览 · 内置模型");
                                     }
                                     catch (hresult_error const &e)
                                     {
@@ -385,7 +379,6 @@ namespace hs2::ui
         progressStart_ = progressStart;
         owner->model_->Put(L"PreviewProgress", progressStart_);
         owner->model_->Put(L"PreviewBusy", true);
-        owner->model_->Put(L"CanImportMaker", false);
         owner->model_->Put(L"CanControlPreview", false);
         syncingMotions_ = true;
         motions_.clear();
@@ -549,11 +542,9 @@ namespace hs2::ui
         if (b.Extents.x <= 0 || b.Extents.y <= 0)
             return;
         center_ = b.Center;
-        distance_ = std::max(b.Extents.x * 2 / aspect_, static_cast<double>(b.Extents.y * 2)) /
-                        (2 * std::tan(35 * Pi / 360)) * (face ? 1.25 : 1.12) +
-                    b.Extents.z * 2;
+        distance_ = CharacterDistance(b, float(aspect_), face);
         yaw_ = 0;
-        pitch_ = face ? 0 : 5;
+        pitch_ = 0;
         frame_ = !face;
         Camera();
     }

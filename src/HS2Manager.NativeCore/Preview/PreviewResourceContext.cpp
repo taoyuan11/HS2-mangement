@@ -50,7 +50,8 @@ namespace hs2
                 return *plugin;
         if (auto loose = Loose(relative))
             return *loose;
-        return Game / Path(relative);
+        // 未出现在角色包中的散装文件不能回退到其他角色或旧资源库。
+        return (PackageOnly ? Data / "unresolved" : Game) / Path(relative);
     }
 
     std::optional<fs::path> PreviewResourceContext::Plugin(std::wstring_view name) const
@@ -69,7 +70,7 @@ namespace hs2
             prefix += '/';
         std::map<std::string, fs::path> result;
         auto directory = Game / Path(relative);
-        if (fs::is_directory(directory))
+        if (!PackageOnly && fs::is_directory(directory))
             for (auto &entry : fs::recursive_directory_iterator(directory))
                 if (entry.is_regular_file())
                     result[Normalize(Utf8(entry.path().lexically_relative(Game)))] = entry.path();

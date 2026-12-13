@@ -420,14 +420,29 @@
                         BorderBrush="{ThemeResource BorderBrush}"
                         BorderThickness="1"
                         CornerRadius="7"
-                        Padding="12,10"
+                        Padding="12,5"
                         Margin="28,0,26,12"
                         AutomationProperties.Name="临时预览拖放区域">
-                        <TextBlock
-                            Text="拖到此处临时预览：PNG 角色卡或 ZIP / 7Z / RAR 压缩包"
-                            Foreground="{ThemeResource MutedBrush}"
-                            FontSize="12"
-                            TextWrapping="Wrap"/>
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock
+                                Text="拖入 PNG、角色文件夹或 ZIP / 7Z / RAR 可临时预览，自动识别配套 MOD"
+                                VerticalAlignment="Center"
+                                Foreground="{ThemeResource MutedBrush}"
+                                FontSize="12"
+                                TextWrapping="Wrap"/>
+                            <Button
+                                Grid.Column="1"
+                                x:Name="TemporaryFolderButton"
+                                Content="预览文件夹"
+                                FontSize="12"
+                                Padding="10,4"
+                                IsEnabled="{Binding IsIdle}"
+                                ToolTipService.ToolTip="读取文件夹中的人物卡和配套 MOD，不加入资源库"/>
+                        </Grid>
                     </Border>
                     <Grid Grid.Row="3">
                         <Grid.ColumnDefinitions>
@@ -859,13 +874,6 @@
                                 Style="{StaticResource PrimaryButton}"
                                 Margin="10,0,0,0"
                                 ToolTipService.ToolTip="保存截图（Ctrl+S）"/>
-                            <Button
-                                x:Name="ImportMakerButton"
-                                Content="可选场景资源…"
-                                IsEnabled="{Binding IsIdle}"
-                                Visibility="{Binding CanImportMaker, Converter={StaticResource BoolVisible}}"
-                                Margin="10,0,0,0"
-                                ToolTipService.ToolTip="可从已有安装导入场景资源。内置预览无需游戏文件。"/>
                         </StackPanel>
                         <Grid Margin="0,0,12,0" Grid.Column="0">
                             <Grid.ColumnDefinitions>

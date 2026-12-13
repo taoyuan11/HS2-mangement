@@ -150,6 +150,8 @@ namespace hs2
         Vector3 Position{}, Scale{1, 1, 1};
         Quaternion Rotation{0, 0, 0, 1};
         std::vector<std::int64_t> Children;
+        // Id 是 Transform，服装组件的状态开关引用同一节点上的 GameObject。
+        std::int64_t GameObjectId = 0;
     };
 
     struct GpuRendererData
@@ -288,7 +290,9 @@ namespace hs2
         std::vector<std::shared_ptr<GpuMaterialData>> Materials;
         std::shared_ptr<const GpuTextureData> Diffuse;
         // 独立管线直接采样来自包内材质的线性法线和表面属性贴图。
-        std::shared_ptr<const GpuTextureData> NormalMap, SurfaceMap;
+        std::shared_ptr<const GpuTextureData> NormalMap, SurfaceMap, FinishMap;
+        // 部分配套服装将裙前垂片或挂饰放入腿部槽位，绑定和材质仍按外装处理。
+        bool FrontDrape = false;
         std::vector<NativeSceneNode *> Bones;
         std::vector<float> BlendWeights;
         bool Enabled = true;

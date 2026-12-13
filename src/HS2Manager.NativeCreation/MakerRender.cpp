@@ -1,8 +1,10 @@
 #include "Model/ModelExportInternal.h"
+#include "Character/CharacterFraming.h"
 #include "Common/RenderMath.h"
 #include "Images/ImageFiles.h"
 #include "Library/StandaloneLibrary.h"
 #include "Pipeline/NativeFramePipeline.h"
+#include "Pipeline/IndependentFrame.h"
 #include "Runtime/CharacterRuntime.h"
 #include "Preview/TemporaryPreviewSession.h"
 #include <iostream>
@@ -18,27 +20,81 @@ namespace
 
     Json AutoViews(NativeCharacterScene &scene, int width, int height)
     {
-        auto [center, size] = MeasureReferenceBounds(scene);
-        float distance = std::max(size.y, std::max(size.x, size.z) * height / width) * 1.12f /
-                         (2 * std::tan(17.5f * (DirectX::XM_PI / 180)));
+        auto body = MeasureDrawnBounds(scene);
+        auto face = MeasureDrawnBounds(scene, true);
+        auto center = body.Center;
+        float aspect = float(width) / height;
+        float distance = CharacterDistance(body, aspect, false);
+        std::swap(body.Extents.x, body.Extents.z);
+        float side = CharacterDistance(body, aspect, false);
         auto view = [](const char *name, Vector3 target, Vector3 offset)
         {
             return Json{
                 {"Name", name}, {"Target", Point(target)}, {"Position", Point(Add(target, offset))}, {"Fov", 35}};
         };
-        for (auto node : scene.Root->Traverse())
-            if (node->Name == "cf_J_Head" || node->Name == "cm_J_Head")
-            {
-                auto head = Add(node->Position(), {0, scene.Definition->Standalone ? .12f : .65f, .05f});
-                return Json::array({view("front", center, {0, 0, distance}), view("side", center, {distance, 0, 0}),
-                                    view("back", center, {0, 0, -distance}), view("face", head, {0, 0, 5.94f})});
-            }
-        throw std::runtime_error("找不到角色头部骨骼");
+        return Json::array({view("front", center, {0, 0, distance}), view("side", center, {side, 0, 0}),
+                            view("back", center, {0, 0, -distance}),
+                            view("face", face.Center, {0, 0, CharacterDistance(face, aspect, true)})});
     }
 
     Vector3 Vector(const Json &v)
     {
         return {v.at("x"), v.at("y"), v.at("z")};
+    }
+
+    // 批量检查装配时也走真实的蒙皮和静止姿态。只统计实际绘制的索引，不让不可见的辅助点撑大包围盒。
+    Json GeometryReport(NativeCharacterScene &scene)
+    {
+        if (!scene.Definition->Standalone)
+            throw std::runtime_error("独立装配检查意外使用了外部基础场景");
+        Json meshes = Json::array(), joints = Json::object(), edits = Json::object();
+        for (auto &[name, bone] : scene.Bones)
+            joints[name] = Point(bone->Position());
+        for (auto &change : scene.Definition->BoneModifiers)
+            edits[change.Name] = {
+                {"scale", Point(change.Scale)}, {"length", change.Length}, {"offset", Point(change.Position)}};
+        for (auto &r : scene.Renderers)
+        {
+            if (!r->Visible() || !r->Mesh)
+                continue;
+            auto &mesh = *r->Mesh;
+            auto positions = r->BakeReferenceMesh().Positions;
+            Vector3 lo{FLT_MAX, FLT_MAX, FLT_MAX}, hi{-FLT_MAX, -FLT_MAX, -FLT_MAX};
+            std::vector<bool> used(positions.size());
+            size_t count = 0;
+            for (auto &sub : mesh.Submeshes)
+                for (int j = 0; j < sub.IndexCount; ++j)
+                {
+                    size_t i = mesh.Index(size_t(sub.FirstIndex) + j) + sub.BaseVertex;
+                    if (used.at(i))
+                        continue;
+                    used[i] = true;
+                    ++count;
+                    auto p = r->Node->TransformPoint(positions[i]);
+                    if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z))
+                        throw std::runtime_error("网格坐标无效 " + mesh.Name);
+                    lo = {std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
+                    hi = {std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
+                }
+            if (!count)
+                continue;
+            meshes.push_back({{"name", mesh.Name},
+                              {"node", r->Node->Name},
+                              {"role", r->Role},
+                              {"slot", r->Slot},
+                              {"builtin", r->Part->Prefab.Bundle == "builtin"},
+                              {"vertices", count},
+                              {"min", Point(lo)},
+                              {"max", Point(hi)},
+                              {"texture", r->Diffuse ? r->Diffuse->Name : ""},
+                              {"material", r->Materials.empty() ? "" : r->Materials.front()->Name}});
+        }
+        auto [center, size] = MeasureReferenceBounds(scene);
+        return {{"meshes", meshes},
+                {"joints", joints},
+                {"center", Point(center)},
+                {"size", Point(size)},
+                {"modifiers", edits}};
     }
 
     void RenderCard(const fs::path &library, const fs::path &runtime, const fs::path &output,
@@ -57,10 +113,12 @@ namespace
                 fixture.at("Views").size() != 4)
                 throw std::runtime_error("人物卡或相机配置不匹配");
         }
+        else if (option == L"inspect" || option == L"inspect-gpu")
+            height = 720;
         else if (option == L"720" || option == L"1080" || option == L"2160")
             height = std::stoi(option);
         else
-            throw std::invalid_argument("支持 720、1080、2160 或相机配置 JSON");
+            throw std::invalid_argument("支持 720、1080、2160、inspect、inspect-gpu 或相机配置 JSON");
         if (height != 720 && height != 1080 && height != 2160)
             throw std::invalid_argument("无效的输出分辨率");
         int width = height * 16 / 9;
@@ -79,6 +137,9 @@ namespace
         if (d.Standalone && supplied)
         {
             auto motion = fixture.value("Motion", d.MotionState);
+            // 游戏中的默认静止待机与独立骨架的待机共用相机，保留原始对照记录中的动作名称。
+            if (motion == "Idle_00")
+                motion = "idle";
             if (motion != "idle" && motion != "mannequin" && motion != "wave" && motion != "look")
                 throw std::invalid_argument("不支持的独立动作");
             player.Motion({"builtin", motion});
@@ -86,6 +147,36 @@ namespace
         }
         std::cout << "motion=" << d.MotionState << " renderers=" << scene.Renderers.size() << std::endl;
         player.Update(time);
+        if (option == L"inspect" || option == L"inspect-gpu")
+        {
+            auto report = GeometryReport(scene);
+            report["cardHash"] = hash;
+            report["builtin"] = d.Standalone;
+            report["diagnostics"] = scene.Diagnostics;
+            if (option == L"inspect-gpu")
+            {
+                GraphicsDevice graphics(false);
+                IndependentFrame frame(graphics, scene, {});
+                auto views = AutoViews(scene, width, height);
+                Json counts = Json::object();
+                for (const auto &view : views)
+                {
+                    NativeRenderCamera camera;
+                    camera.Position = Vector(view.at("Position"));
+                    camera.Target = Vector(view.at("Target"));
+                    camera.FieldOfView = view.at("Fov").get<float>();
+                    camera.Near = .08f;
+                    camera.Far = 1000;
+                    auto tally = frame.MeasureParts(camera, width, height);
+                    if (tally.at("background") + tally.at("mixed") >= size_t(width) * height)
+                        throw std::runtime_error("部件可见性检查出现空帧");
+                    counts[view.at("Name").get<std::string>()] = tally;
+                }
+                report["coverage"] = {{"width", width}, {"height", height}, {"views", std::move(counts)}};
+            }
+            WriteJson(output / "geometry.json", report);
+            return;
+        }
         NativeRenderCamera camera;
         camera.Near = supplied ? fixture.at("Near").get<float>() : d.Environment.Camera.Float("near clip plane", .08f);
         camera.Far = supplied ? fixture.at("Far").get<float>() : d.Environment.Camera.Float("far clip plane", 1000);
@@ -181,8 +272,8 @@ int wmain(int argc, wchar_t **argv)
     try
     {
         if (argc < 4 || argc > 5)
-            throw std::invalid_argument(
-                "Usage: HS2MakerRender <library> <card.png|archive> <new-output> [720|1080|2160|fixture.json]");
+            throw std::invalid_argument("Usage: HS2MakerRender <library> <card.png|folder|archive> <new-output> "
+                                        "[720|1080|2160|inspect|inspect-gpu|fixture.json]");
         CheckHResult(CoInitializeEx(nullptr, COINIT_MULTITHREADED), "COM");
 
         struct Apartment
@@ -205,13 +296,17 @@ int wmain(int argc, wchar_t **argv)
             throw std::invalid_argument("请指定尚不存在的新输出目录");
         const std::wstring option = argc == 5 ? argv[4] : L"2160";
         const bool supplied = fs::path(option).extension() == L".json";
-        if (_wcsicmp(input.extension().c_str(), L".png") == 0)
-            RenderCard(library, runtime, output, option, CardParser().Parse(input), {});
+        if (fs::is_regular_file(input) && _wcsicmp(input.extension().c_str(), L".png") == 0)
+        {
+            auto session = TemporaryPreviewSession::Open(input, library, data, runtime / "native/win-x64/7z.dll");
+            auto &item = session->Cards.at(0);
+            RenderCard(library, runtime, output, option, item.Card, item.Resources);
+        }
         else
         {
-            if (supplied)
-                throw std::invalid_argument("压缩包验证需指定输出分辨率");
             auto session = TemporaryPreviewSession::Open(input, library, data, runtime / "native/win-x64/7z.dll");
+            if (supplied && session->Cards.size() != 1)
+                throw std::invalid_argument("多角色验证需指定输出分辨率，单张卡可复用相机配置");
             if (!fs::create_directories(output))
                 throw std::runtime_error("无法创建新输出目录");
             Json cards = Json::array();

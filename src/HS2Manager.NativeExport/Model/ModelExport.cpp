@@ -1,5 +1,6 @@
 #include "Model/ModelExportInternal.h"
 #include "Export/CardExport.h"
+#include "Preview/TemporaryPreviewSession.h"
 #include <windows.h>
 #include <algorithm>
 #include <cmath>
@@ -234,6 +235,7 @@ namespace hs2
                 {
                     CheckCancelled(cancellation);
                     auto card = source.Draft ? source.Card : CardParser().Parse(Path(source.Card.Path), cancellation);
+                    card.Id = source.Card.Id;
                     if (!source.Draft && card.Status != CardStatus::Valid)
                         throw std::runtime_error("不是有效人物卡：" + card.Error);
                     auto stageProgress = [&](const WorkProgress &work)
@@ -242,9 +244,14 @@ namespace hs2
                             progress({static_cast<int>(index), report.Requested,
                                       source.Card.FileName() + " · " + work.Message});
                     };
-                    auto prepared =
-                        characters.Prepare(card, source.Draft ? &*source.Draft : nullptr,
-                                           {options.Clothing, options.Accessories}, stageProgress, cancellation);
+                    std::unique_ptr<NativeCharacterService> scoped;
+                    if (!resources)
+                        if (auto package =
+                                TemporaryPreviewSession::CardResources(card, game, data, stageProgress, cancellation))
+                            scoped = std::make_unique<NativeCharacterService>(game, data, classDatabase, package);
+                    auto prepared = (scoped ? *scoped : characters)
+                                        .Prepare(card, source.Draft ? &*source.Draft : nullptr,
+                                                 {options.Clothing, options.Accessories}, stageProgress, cancellation);
                     prepared.Scene->Definition->EditRevision = source.Revision;
                     ApplyCharacterReferenceHeels(*prepared.Scene);
                     fs::create_directory(staging);

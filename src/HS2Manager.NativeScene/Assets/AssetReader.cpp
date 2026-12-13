@@ -1385,6 +1385,7 @@ namespace hs2
             auto &tr = Metadata(*transform);
             GpuNodeData n;
             n.Id = *transform;
+            n.GameObjectId = id;
             n.ParentId = Pointer(tr.Get("m_Father")).PathId;
             n.Name = obj.String("m_Name");
             n.Active = obj.Int("m_IsActive") != 0;

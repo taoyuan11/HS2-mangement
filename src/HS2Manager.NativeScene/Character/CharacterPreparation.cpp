@@ -110,7 +110,10 @@ namespace hs2
         : game_(fs::absolute(game)), data_(resources ? resources->Data : fs::absolute(data)),
           builtin_(tpk.parent_path() / "Resources/Standalone"), resources_(std::move(resources)),
           catalog_(game_, data_, std::move(tpk), resources_),
-          blockCache_(std::make_shared<UnityBlockCache>(data_ / "NativeCpp" / "blocks-v1"))
+          // 临时卡包各有一份数据目录，不能给列表里的每个包都分配一份独立磁盘缓存。
+          blockCache_(std::make_shared<UnityBlockCache>(resources_ && resources_->Storage && catalog_.Builtin()
+                                                            ? fs::path{}
+                                                            : data_ / "NativeCpp" / "blocks-v1"))
     {
     }
 

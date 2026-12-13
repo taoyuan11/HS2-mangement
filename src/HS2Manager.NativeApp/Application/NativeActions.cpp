@@ -2,6 +2,7 @@
 #include "Creation/NativeCreation.h"
 #include "Creation/NativeProjects.h"
 #include "Preview/NativePreview.h"
+#include "Preview/TemporaryPreviewSession.h"
 #include "Application/NativeWindow.h"
 #include "Library/StandaloneLibrary.h"
 #include "Infrastructure/UiEvents.h"
@@ -74,6 +75,86 @@ namespace hs2::ui
         }
     } // 命名空间
 
+    fire_and_forget NativeWindow::ImportCards(std::vector<fs::path> paths)
+    {
+        auto lifetime = shared_from_this();
+        try
+        {
+            if (paths.empty() || busy_ || closing_ || gameSetupPending_)
+                co_return;
+            bool companions = false;
+            bool folder = std::any_of(paths.begin(), paths.end(),
+                                      [](const auto &path)
+                                      {
+                                          return fs::is_directory(path);
+                                      });
+            if (folder || std::any_of(paths.begin(), paths.end(),
+                                      [](const auto &path)
+                                      {
+                                          return TemporaryPreviewSession::CompanionRoot(path).has_value();
+                                      }))
+            {
+                ContentDialog dialog;
+                dialog.XamlRoot(root_.XamlRoot());
+                dialog.RequestedTheme(root_.RequestedTheme());
+                dialog.Title(box_value(L"导入人物卡和配套素材"));
+                dialog.Content(box_value(
+                    L"选择“连同 MOD 导入”会复制角色包中与 UserData 同级的 mods 文件夹里的兼容素材，"
+                    L"相同文件只保存一份。导入后可以移走原目录。\n\n"
+                    L"只导入 PNG 占用空间较少。缺少的模型会用内置素材代替。只想查看时可取消并使用“预览文件夹”。"));
+                dialog.PrimaryButtonText(L"连同 MOD 导入");
+                dialog.SecondaryButtonText(L"只导入 PNG");
+                dialog.CloseButtonText(L"取消");
+                dialog.DefaultButton(ContentDialogButton::Primary);
+                auto choice = co_await dialog.ShowAsync();
+                if (choice == ContentDialogResult::None || busy_ || closing_ || editor_)
+                    co_return;
+                companions = choice == ContentDialogResult::Primary;
+            }
+            Work("导入人物卡",
+                 [this, paths = std::move(paths), companions](auto stop, auto progress)
+                 {
+                     std::vector<fs::path> sources;
+                     for (auto &path : paths)
+                         if (fs::is_directory(path))
+                         {
+                             auto cards = TemporaryPreviewSession::FolderCards(path, stop);
+                             sources.insert(sources.end(), cards.begin(), cards.end());
+                         }
+                         else if (_wcsicmp(path.extension().c_str(), L".png") == 0)
+                             sources.push_back(path);
+                     if (sources.empty())
+                         return std::string("未找到可导入的 PNG 人物卡。压缩包请使用临时预览。");
+                     auto result = files_->Import(sources, Path(settings_.GamePath), {}, progress, stop, companions);
+                     auto summary = Results(result);
+                     if (companions)
+                     {
+                         auto paired = std::count_if(result.begin(), result.end(),
+                                                     [](const auto &entry)
+                                                     {
+                                                         return entry.Success && entry.CompanionCount > 0;
+                                                     });
+                         summary += " · " + std::to_string(paired) + " 张已保存配套 MOD";
+                         for (auto &item : result)
+                             if (item.Success && !item.Warning.empty())
+                             {
+                                 summary += " · " + item.Warning;
+                                 break;
+                             }
+                     }
+                     return summary;
+                 });
+        }
+        catch (const hresult_error &e)
+        {
+            Report(to_string(e.message()));
+        }
+        catch (const std::exception &e)
+        {
+            Report(e.what());
+        }
+    }
+
     fire_and_forget NativeWindow::Action(std::wstring name, Object sender)
     {
         auto lifetime = shared_from_this();
@@ -114,6 +195,15 @@ namespace hs2::ui
             if (name == L"TemporaryPreview_Click")
             {
                 OpenTemporaryPreview();
+                co_return;
+            }
+            if (name == L"TemporaryFolder_Click")
+            {
+                if (busy_ || dialogOpen_ || closing_ || editor_)
+                    co_return;
+                auto folder = co_await PickFolder(L"预览角色文件夹");
+                if (!folder.empty())
+                    OpenTemporaryPreview(fs::path(folder.c_str()));
                 co_return;
             }
             if (model_->Bool(L"IsTemporaryPreview"))
@@ -277,11 +367,6 @@ namespace hs2::ui
             }
             if (busy_ || closing_)
                 co_return;
-            if (name == L"ImportMaker_Click")
-            {
-                OfferMakerImport();
-                co_return;
-            }
             if (name == L"Duplicates_Click")
             {
                 HideProjects();
@@ -341,13 +426,7 @@ namespace hs2::ui
                 std::vector<fs::path> paths;
                 for (auto const &file : files)
                     paths.emplace_back(file.Path().c_str());
-                if (paths.empty())
-                    co_return;
-                Work("导入人物卡",
-                     [this, paths](auto stop, auto progress)
-                     {
-                         return Results(files_->Import(paths, Path(settings_.GamePath), {}, progress, stop));
-                     });
+                ImportCards(std::move(paths));
                 co_return;
             }
             if (name == L"NewCollection_Click")

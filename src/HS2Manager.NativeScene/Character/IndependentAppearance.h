@@ -10,15 +10,17 @@ namespace hs2::independent
     Vector4 Color(const Parameter &parameter, Vector4 fallback = {1, 1, 1, 1});
     float Slider(const Parameter &values, size_t i);
 
-    struct FaceMaps
+    struct AppearanceMaps
     {
         std::map<std::string, GpuTextureData> Maps;
         static bool Supports(int category);
         void Store(const std::string &property, GpuTextureData texture);
         const GpuTextureData *Get(const std::string &property) const;
         void Skin(GpuTextureData &texture, const Parameter &face) const;
+        std::shared_ptr<const GpuTextureData> Body(GpuTextureData &texture, const Parameter &body,
+                                                   std::span<const uint8_t> coverage, std::stop_token token) const;
         void Eyes(GpuTextureData &texture, const Parameter &face) const;
-        void BrowsAndLashes(GpuTextureData &texture, bool brow) const;
+        void BrowsAndLashes(GpuTextureData &texture, const Parameter &face, bool brow) const;
     };
 
     void PaintLining(GpuTextureData &texture, const NativeCharacterScene &scene, std::span<const uint8_t> coverage);

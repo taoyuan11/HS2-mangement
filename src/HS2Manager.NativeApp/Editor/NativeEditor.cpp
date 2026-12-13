@@ -843,10 +843,11 @@ namespace hs2::ui
         apartment_context ui;
         std::optional<CardEditSaveResult> result;
         std::string error;
+        auto library = Path(owner->settings_.GamePath);
         co_await resume_background();
         try
         {
-            CardEditService service(*owner->repository_);
+            CardEditService service(*owner->repository_, library);
             result = service.Save(document, card, overwrite, destination);
         }
         catch (std::exception const &e)
@@ -862,7 +863,7 @@ namespace hs2::ui
             if (owner->preview_)
                 owner->preview_->SavedCard(session_.Card);
             owner->Reload();
-            Get<TextBlock>(L"EditorMessage").Text(to_hstring("已保存：" + result->Card.Path));
+            Get<TextBlock>(L"EditorMessage").Text(to_hstring("已保存：" + result->Card.Path + result->PackageWarning));
         }
         else
             Get<TextBlock>(L"EditorMessage").Text(to_hstring("保存未完成：" + error));

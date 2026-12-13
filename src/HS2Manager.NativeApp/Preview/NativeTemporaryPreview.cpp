@@ -121,7 +121,6 @@ namespace hs2::ui
             model_->Put(L"IsPreview", true);
             model_->Put(L"ShowPreviewRail", false);
             model_->Put(L"PreviewBusy", true);
-            model_->Put(L"CanImportMaker", false);
             model_->Put(L"CanControlPreview", false);
             model_->Put(L"HasPreviewError", false);
             model_->Put(L"HasPreviewWarnings", false);
@@ -312,7 +311,7 @@ namespace hs2::ui
                     bool accept = !self->busy_ && !self->editor_ && !self->closing_ && !self->dialogOpen_ &&
                                   args.DataView().Contains(StandardDataFormats::StorageItems());
                     args.AcceptedOperation(accept ? DataPackageOperation::Copy : DataPackageOperation::None);
-                    args.DragUIOverride().Caption(L"临时预览角色卡或压缩包");
+                    args.DragUIOverride().Caption(L"临时预览人物卡、文件夹或压缩包");
                     args.DragUIOverride().IsCaptionVisible(true);
                 }
             });
@@ -331,9 +330,8 @@ namespace hs2::ui
                             args.DataView().Contains(StandardDataFormats::StorageItems()))
                         {
                             auto items = co_await args.DataView().GetStorageItemsAsync();
-                            if (items.Size() != 1 ||
-                                !items.GetAt(0).IsOfType(winrt::Windows::Storage::StorageItemTypes::File))
-                                self->Report("临时预览每次接受一个 PNG 角色卡或 ZIP／7Z／RAR 压缩包。");
+                            if (items.Size() != 1 || items.GetAt(0).Path().empty())
+                                self->Report("每次可预览一张 PNG 人物卡、一个角色文件夹或一个 ZIP／7Z／RAR 压缩包。");
                             else
                                 self->OpenTemporaryPreview(fs::path(items.GetAt(0).Path().c_str()));
                         }

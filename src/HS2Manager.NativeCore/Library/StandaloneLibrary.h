@@ -7,6 +7,8 @@ namespace hs2
     {
         fs::path Library, Builtin;
         static ResourceContext Resolve(AppSettings &settings, const fs::path &data, const fs::path &runtime);
+        static void PrepareApplication(AppSettings &settings, CardRepository &repository, const fs::path &data,
+                                       const fs::path &runtime);
         static bool Initialized(const fs::path &library);
         static std::string PendingSummary(const CardRepository &repository);
         void Initialize(const fs::path &data, const fs::path &source = {}) const;

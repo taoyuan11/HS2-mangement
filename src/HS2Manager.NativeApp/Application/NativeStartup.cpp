@@ -1,7 +1,6 @@
 #include "Application/NativeWindow.h"
 #include "Library/StandaloneLibrary.h"
 #include "Preview/NativePreview.h"
-#include "Tools/MakerImport.h"
 
 namespace hs2::ui
 {
@@ -27,7 +26,10 @@ namespace hs2::ui
                 {
                     try
                     {
-                        context.Migrate(*repository_, Path(settings.MigrationSource), progress, stop);
+                        auto source = Path(settings.MigrationSource);
+                        if (!source.empty() && !ResourceContext::Initialized(source))
+                            throw std::runtime_error("未连接原独立库");
+                        context.Migrate(*repository_, source, progress, stop);
                         *pending = false;
                         auto summary = ResourceContext::PendingSummary(*repository_);
                         if (!summary.empty())
@@ -42,8 +44,6 @@ namespace hs2::ui
                         // 旧目录离线、同名冲突等只暂停迁移，独立库中的卡片仍需正常扫描。
                         warning = std::string(" · 旧库迁移暂停，刷新可重试。") + error.what();
                     }
-                    if (!settings.MigrationSource.empty())
-                        settings.ExtraRoots.clear();
                 }
                 auto recovered = *pending ? std::vector<std::string>{} : files_->Recover(stop);
                 auto scan = library_->Scan(settings.ScanRoots(), progress, stop, settings.RecursiveCardSearch);
@@ -62,7 +62,6 @@ namespace hs2::ui
                 if (!*pending && !settings_.MigrationSource.empty())
                 {
                     settings_.MigrationSource.clear();
-                    settings_.ExtraRoots.clear();
                     try
                     {
                         settings_.Save(dataDirectory_);
@@ -73,57 +72,5 @@ namespace hs2::ui
                     }
                 }
             });
-    }
-
-    winrt::fire_and_forget NativeWindow::OfferMakerImport(fs::path source)
-    {
-        auto lifetime = shared_from_this();
-        if (dialogOpen_ || busy_ || closing_ || editor_ || temporaryPreview_)
-            co_return;
-        try
-        {
-            auto library = Path(settings_.GamePath);
-            if (source.empty())
-            {
-                if (!preview_ || !model_->Bool(L"CanImportMaker"))
-                    co_return;
-                dialogOpen_ = true;
-                auto folder = co_await PickFolder(L"选择 HS2 游戏根目录");
-                dialogOpen_ = false;
-                if (folder.empty() || closing_)
-                    co_return;
-                source = fs::path(folder.c_str());
-            }
-            auto message = "导入后，预览将使用本机的角色模型、服装、动作和灯光。通常需要约 5.5 GiB，原文件保持不变。"
-                           "\n\n来源\n" +
-                           Utf8(source) + "\n\n独立库\n" + Utf8(library) +
-                           "\n\n这是可选操作。使用内置模型无需安装或导入游戏。";
-            if (!(co_await Confirm(L"导入捏人资源", winrt::to_hstring(message))) || closing_ || busy_)
-                co_return;
-            auto imported = std::make_shared<bool>(false);
-            Work(
-                "检查捏人资源",
-                [source, library, imported](auto stop, auto progress)
-                {
-                    ImportMakerResources(source, library, progress, stop);
-                    *imported = true;
-                    return "捏人资源已导入当前独立库";
-                },
-                [this, imported]
-                {
-                    if (*imported && preview_ && !editor_ && !temporaryPreview_)
-                        preview_->Reload(false);
-                });
-        }
-        catch (const winrt::hresult_error &e)
-        {
-            dialogOpen_ = false;
-            Report(winrt::to_string(e.message()));
-        }
-        catch (const std::exception &e)
-        {
-            dialogOpen_ = false;
-            Report(e.what());
-        }
     }
 }

@@ -121,10 +121,11 @@ namespace hs2::ui
             apartment_context ui;
             std::optional<CardEditSaveResult> restored;
             std::string error;
+            auto library = Path(owner->settings_.GamePath);
             co_await resume_background();
             try
             {
-                restored = CardEditService(*owner->repository_).RestoreBackup(backup);
+                restored = CardEditService(*owner->repository_, library).RestoreBackup(backup);
             }
             catch (std::exception const &e)
             {
@@ -151,7 +152,8 @@ namespace hs2::ui
                 RefreshFields();
                 QueuePreview();
                 owner->Reload();
-                Get<TextBlock>(L"EditorMessage").Text(L"已恢复备份；恢复前的人物卡也已备份。");
+                Get<TextBlock>(L"EditorMessage")
+                    .Text(to_hstring("已恢复备份。恢复前的人物卡也已备份。" + restored->PackageWarning));
             }
             else
                 Get<TextBlock>(L"EditorMessage").Text(to_hstring("恢复失败：" + error));

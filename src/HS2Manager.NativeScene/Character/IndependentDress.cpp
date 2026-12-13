@@ -19,7 +19,7 @@ namespace hs2::independent
         }
 
         std::shared_ptr<GpuTextureData> Brocade(std::span<const uint8_t> pattern, const Parameter &clothes,
-                                                float length)
+                                                float length, bool bodice)
         {
             if (pattern.size() != Size * Size)
                 throw std::runtime_error("立领裙纹样尺寸无效");
@@ -31,6 +31,12 @@ namespace hs2::independent
             auto &colors = clothes.Get("colorInfo");
             auto fabric = Color(ItemAt(colors, 0).Get("baseColor"), {.46f, .07f, .12f, 1.f});
             auto thread = Color(ItemAt(colors, 2).Get("baseColor"), {1.f, .9f, .65f, 1.f});
+            if (bodice && std::max({fabric.x, fabric.y, fabric.z}) < .063f)
+            {
+                fabric = {.111f, .12f, .166f, 1};
+                if (std::max({thread.x, thread.y, thread.z}) < .063f)
+                    thread = {.33f, .33f, .39f, 1};
+            }
             // 沿真实裁片边缘绘制双线滚边，内部纹样按布料的空间长度展开。
             std::array<float, Size> edge{};
             for (int x = 0; x < Size; ++x)
@@ -96,7 +102,7 @@ namespace hs2::independent
     }
 
     void BuildDress(NativeSceneRenderer &renderer, const Rig &rig, const Parameter &clothes,
-                    std::span<const uint8_t> pattern)
+                    std::span<const uint8_t> pattern, bool bodice, std::shared_ptr<const GpuTextureData> jersey)
     {
         auto &s = rig.Rest;
         float hem = s[0].y - 1.38f;
@@ -119,6 +125,16 @@ namespace hs2::independent
                           {s[3].y - .28f, 1.05f, .63f, -.5f, .48f},
                           {s[3].y, .52f, .61f, -.34f, 1},
                           {collar, .465f, .60f, -.29f, 1}};
+        if (bodice)
+            hem = s[0].y + .9f;
+        if (jersey)
+        {
+            hem = std::clamp(bust - 1.03f, waist - .35f, waist + 1.02f);
+            collar = s[3].y + .02f;
+            rows[10].Opening = .74f;
+            rows[11].Opening = .54f;
+            rows[12].Opening = .60f;
+        }
         constexpr int rings = 100, sides = 64;
         std::vector<Vertex> vertices;
         std::vector<unsigned> triangles;
@@ -157,17 +173,29 @@ namespace hs2::independent
                     float u = .5f + angle / (2 * std::numbers::pi_v<float>);
                     float x = std::sin(angle), z = std::cos(angle);
                     auto &vert = vertices.emplace_back();
-                    float slit = HemLift(x) * std::pow(std::max(0.f, 1 - v * 2.42f), 1.25f);
+                    float slit = bodice || jersey ? 0 : HemLift(x) * std::pow(std::max(0.f, 1 - v * 2.42f), 1.25f);
                     float chest = std::exp(-3.4f * (y - bust) * (y - bust)) * std::max(z, 0.f) * x * x;
                     float fabric = std::sin(v * 64.f + z * 3.5f + x * 4.f) + .52f * std::sin(v * 90.f - x * 2.4f);
                     float gather = std::exp(-std::pow((v - .44f) * 6, 2.f));
                     float fold = (.020f + .013f * gather) * fabric * std::sin(v * std::numbers::pi_v<float>) *
                                  (.66f + x * x * .34f);
+                    if (jersey)
+                        fold *= .14f;
                     float rib = .005f * std::cos(angle * 8.f + v * 2);
                     float drop = std::max(0.f, .68f - v);
                     vert.Position = {(width + fold + rib - .084f * slit) * x, y + slit,
                                      std::lerp(back, front, .5f * (z + 1)) + .81f * chest + z * (fold + drop * rib)};
                     vert.UV = {u, 1 - v - slit / (collar - hem)};
+                    if (jersey)
+                    {
+                        // 嵌入式运动上衣图集的前后衣片分列。中部的印花跟随胸前平面，不拉伸到袖笼外侧。
+                        float across = 2.f * j / sides - 1;
+                        float span = std::lerp(.223f, .132f, std::clamp((v - .25f) * 2.16f, 0.f, 1.f));
+                        vert.UV = {panel ? .756f - .138f * across : .261f - span * across,
+                                   .373f - .324f * std::pow(v, 1.43f)};
+                        vert.Position.y -= .20f * std::max(0.f, z) * std::pow(v, 5.f);
+                        vert.Position.x *= .992f + .10f * v * v;
+                    }
 
                     auto blend = [&](int p, int q, float k)
                     {
@@ -205,16 +233,26 @@ namespace hs2::independent
         }
         auto m = std::make_shared<GpuMeshData>();
         renderer.Mesh = m;
-        m->Name = "mandarin";
+        m->Name = jersey ? "sports_jersey" : bodice ? "high_collar" : "mandarin";
         m->IndexSize = 4;
         m->IndexBytes.resize(triangles.size() * 4);
         std::memcpy(m->IndexBytes.data(), triangles.data(), m->IndexBytes.size());
         m->Submeshes = {{0, int(triangles.size())}};
         rig.SetMesh(renderer, vertices);
         m->Validate();
-        renderer.Diffuse = Brocade(pattern, clothes, collar - hem);
+        renderer.Diffuse = jersey ? jersey : Brocade(pattern, clothes, collar - hem, bodice);
         auto material = std::make_shared<GpuMaterialData>();
         material->Name = m->Name;
+        if (jersey)
+        {
+            material->Floats["IndependentGloss"] = .38f;
+            material->Floats["IndependentMetal"] = .04f;
+        }
+        else if (bodice)
+        {
+            material->Floats["IndependentGloss"] = .51f;
+            material->Floats["IndependentMetal"] = .24f;
+        }
         material->Colors["_Color"] = {1, 1, 1, 1};
         renderer.Materials.push_back(std::move(material));
     }

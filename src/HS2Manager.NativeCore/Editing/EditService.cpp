@@ -1,4 +1,5 @@
 #include "Common/Core.h"
+#include "Library/CardPackages.h"
 #include <windows.h>
 #include <algorithm>
 #include <system_error>
@@ -205,6 +206,19 @@ namespace hs2
             }
             op.Phase = "Committed";
             save();
+            std::string packageWarning;
+            if (!library_.empty())
+            {
+                metadata.Hash = op.Hash;
+                try
+                {
+                    InheritCardPackage(library_, source, metadata);
+                }
+                catch (const std::exception &e)
+                {
+                    packageWarning = " · 配套 MOD 索引未更新，人物卡已写入。" + std::string(e.what());
+                }
+            }
             auto parsed = CardParser().Parse(target);
             if (parsed.Status != CardStatus::Valid)
                 throw std::runtime_error("人物卡已写入，索引更新失败");
@@ -225,7 +239,7 @@ namespace hs2
             op.Phase = "Indexed";
             save();
             Cleanup(op);
-            return {parsed, CharacterDocument::Open(target), op.Id, op.BackupPath};
+            return {parsed, CharacterDocument::Open(target), op.Id, op.BackupPath, packageWarning};
         }
         catch (const std::exception &e)
         {

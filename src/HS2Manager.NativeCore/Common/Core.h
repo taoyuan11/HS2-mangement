@@ -271,6 +271,8 @@ namespace hs2
         std::string Source, Destination;
         bool Success = false;
         std::string Message;
+        size_t CompanionCount = 0;
+        std::string Warning;
     };
 
     struct CardDeleteRequest
@@ -289,7 +291,7 @@ namespace hs2
 
         std::vector<FileOperationResult> Import(const std::vector<fs::path> &sources, const fs::path &gamePath,
                                                 std::optional<fs::path> destination = {}, Progress progress = {},
-                                                std::stop_token cancellation = {});
+                                                std::stop_token cancellation = {}, bool includeCompanions = false);
         std::vector<FileOperationResult> Export(const std::vector<CardRecord> &cards, const fs::path &folder,
                                                 Progress progress = {}, std::stop_token cancellation = {});
         void Move(const CardRecord &card, const fs::path &folder, std::stop_token cancellation = {});
@@ -378,13 +380,14 @@ namespace hs2
     {
         CardRecord Card;
         CharacterDocument Document;
-        std::string OperationId, BackupPath;
+        std::string OperationId, BackupPath, PackageWarning;
     };
 
     class CardEditService
     {
     public:
-        explicit CardEditService(CardRepository &repository) : repository_(repository)
+        explicit CardEditService(CardRepository &repository, fs::path library = {})
+            : repository_(repository), library_(std::move(library))
         {
         }
 
@@ -396,6 +399,7 @@ namespace hs2
 
     private:
         CardRepository &repository_;
+        fs::path library_;
         std::mutex gate_;
         CardEditSaveResult SaveCore(const CharacterDocument &document, const CardRecord &source,
                                     const fs::path &destination, std::string kind, const std::string &expectedHash,

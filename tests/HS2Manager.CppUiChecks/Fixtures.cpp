@@ -112,17 +112,16 @@ int wmain(int argc, wchar_t **argv)
             throw std::runtime_error("Fixture destination must not exist");
         auto png = ReadFile(argv[2]);
         png.resize(CardParser::FindPngEnd(png));
-        auto game = root / L"Game", cards = game / L"UserData" / L"chara" / L"female";
+        auto standalone = root / L"Library", cards = standalone / L"UserData" / L"chara" / L"female";
         fs::create_directories(cards);
-        fs::create_directories(game / L"HoneySelect2_Data");
-        fs::create_directories(game / L"abdata");
-        WriteAtomic(game / L"HoneySelect2.exe", Bytes{0});
+        WriteJson(standalone / ".hs2-library.json", {{"format", "hs2manager-library"}, {"version", 1}});
         for (int i = 0; i < 80; ++i)
             WriteAtomic(cards / Path("sample-" + std::to_string(i) + ".png"), Card(png, i));
         WriteAtomic(cards / L"image-only.png", png);
         auto directory = root / L"Data";
         AppSettings settings;
-        settings.GamePath = Utf8(game);
+        settings.Standalone = true;
+        settings.GamePath = Utf8(standalone);
         settings.Theme = "Light";
         settings.AutoCheckUpdates = false;
         settings.Save(directory);
@@ -140,7 +139,7 @@ int wmain(int argc, wchar_t **argv)
                 card.Notes = "独立 UI 验证副本";
                 repository.Save(card);
             }
-        std::cout << "PASS fixture: 80 characters, 1 image-only, offline game root; " << Utf8(directory) << '\n';
+        std::cout << "PASS fixture: 80 characters, 1 image-only, standalone library " << Utf8(directory) << '\n';
         return 0;
     }
     catch (std::exception const &e)

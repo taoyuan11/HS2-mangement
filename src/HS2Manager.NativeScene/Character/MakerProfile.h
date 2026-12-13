@@ -13,7 +13,16 @@ namespace hs2
         explicit MakerProfile(const fs::path &library)
         {
             Root = library / "Assets/Maker";
-            if (!ResourceContext::Initialized(library) && fs::is_directory(library / "abdata/list/characustom"))
+            // 正式独立库固定使用程序附带的骨架和材质。旧版导入目录保持原样，不解析其清单或素材。
+            if (ResourceContext::Initialized(library))
+            {
+                UseBuiltin();
+                std::error_code ec;
+                if (fs::exists(Root, ec))
+                    Warning = "独立预览已跳过旧版场景资源，原目录保持不变";
+                return;
+            }
+            if (fs::is_directory(library / "abdata/list/characustom"))
             {
                 Bundles = library / "abdata";
                 Scene = library / "HoneySelect2_Data";

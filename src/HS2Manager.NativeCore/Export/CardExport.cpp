@@ -1,4 +1,5 @@
 #include "Export/CardExport.h"
+#include "Preview/TemporaryPreviewSession.h"
 #include <windows.h>
 #include <algorithm>
 #include <map>
@@ -477,7 +478,13 @@ namespace hs2
             {
                 if (dependencies)
                 {
-                    auto collected = dependencies->Collect(card, options.Level);
+                    std::unique_ptr<CardExportDependencies> scoped;
+                    if (!resourceIndex)
+                        if (auto stored =
+                                TemporaryPreviewSession::CardResources(card, game, repository_.DataPath(), {}, token))
+                            scoped =
+                                std::make_unique<CardExportDependencies>(game, stored->Index, token, classDatabase_);
+                    auto collected = (scoped ? scoped : dependencies)->Collect(card, options.Level);
                     for (auto &issue : collected.Issues)
                         package.Issues.push_back({card.Id, issue});
                     for (auto &warning : collected.Warnings)

@@ -1,4 +1,6 @@
 #include "Mods/ModIndex.h"
+#include "Library/CardPackages.h"
+#include "Library/StandaloneLibrary.h"
 #include "Archive/ZipArchive.h"
 #include <windows.h>
 #include <shlwapi.h>
@@ -427,6 +429,9 @@ namespace hs2
     std::vector<fs::path> ModDependencyService::AdditionalRoots(const fs::path &game, bool *migrationEnabled)
     {
         std::vector<fs::path> roots;
+        // 从旧版升级的库可能还保留外部 Sideloader 路径。独立库只扫描自己的 mods。
+        if (ResourceContext::Initialized(game))
+            return roots;
         std::ifstream config(game / L"BepInEx" / L"config" / L"com.bepis.bepinex.sideloader.cfg");
         std::string line;
         while (std::getline(config, line))
@@ -540,11 +545,13 @@ namespace hs2
     std::vector<DependencyResult> ModDependencyService::Diagnose(const CardRecord &card, const fs::path &game,
                                                                  bool available) const
     {
-        bool usable = available && index_ && SamePath(Path(index_->GamePath), game);
+        auto package = available ? ReadCardPackage(game, card) : std::optional<ModIndex>{};
+        auto &effective = package ? package : index_;
+        bool usable = available && effective && SamePath(Path(effective->GamePath), game);
         std::map<std::string, ModFileInfo> selected;
         std::map<std::string, std::vector<ModMigration>> migrations;
-        if (index_)
-            for (auto &mod : NativeModSelection::Select(index_->Files))
+        if (effective)
+            for (auto &mod : NativeModSelection::Select(effective->Files))
             {
                 selected.emplace(Lower(mod.Guid), mod);
                 for (auto &migration : mod.Migrations)
@@ -558,7 +565,7 @@ namespace hs2
                 return DependencyState::Found;
             if (!visited.insert(guid).second || visited.size() > 16)
                 return DependencyState::Unknown;
-            if (!index_ || !index_->MigrationEnabled || !migrations.contains(guid))
+            if (!effective || !effective->MigrationEnabled || !migrations.contains(guid))
                 return DependencyState::Missing;
             bool unknown = false;
             for (auto &rule : migrations.at(guid))
@@ -597,12 +604,15 @@ namespace hs2
         for (auto &ref : card.Dependencies)
             groups[Lower(ref.Guid)].push_back(ref);
         std::vector<DependencyResult> result;
+        if (package)
+            for (auto &warning : package->Warnings)
+                result.push_back({"配套 MOD", DependencyState::Unknown, warning});
         for (auto &[guid, references] : groups)
         {
             auto name = references.front().Guid;
             if (!usable)
             {
-                result.push_back({name, DependencyState::Unknown, "请先更新 MOD 索引，或检查游戏目录连接"});
+                result.push_back({name, DependencyState::Unknown, "请先更新 MOD 索引，或检查独立库是否可用"});
                 continue;
             }
             if (auto found = selected.find(guid); found != selected.end())
@@ -619,8 +629,8 @@ namespace hs2
             }
             if (found)
                 result.push_back({name, DependencyState::Found, "已通过 MOD 迁移映射满足依赖"});
-            else if (unknown || !index_->Complete)
-                result.push_back({name, DependencyState::Unknown, "清单扫描不完整，或迁移规则需要游戏确认"});
+            else if (unknown || !effective->Complete)
+                result.push_back({name, DependencyState::Unknown, "清单扫描不完整，或无法确认迁移规则"});
             else
                 result.push_back({name, DependencyState::Missing, "当前已扫描的 MOD 清单中未找到"});
         }
@@ -629,7 +639,7 @@ namespace hs2
             auto guid = Lower(PluginFileIndex::PluginGuid(id));
             std::string file;
             if (usable)
-                for (auto &[key, path] : index_->Plugins)
+                for (auto &[key, path] : effective->Plugins)
                     if (Lower(key) == guid)
                     {
                         file = path;

@@ -34,6 +34,13 @@ namespace hs2
     class TemporaryPreviewSession
     {
     public:
+        // 只认导出包内的 UserData/chara 目录，不从任意 PNG 向上遍历磁盘寻找 MOD。
+        static std::optional<fs::path> CompanionRoot(const fs::path &card);
+        static std::vector<fs::path> FolderCards(const fs::path &folder, std::stop_token cancellation = {});
+        static PreviewResources LibraryResources(const CardRecord &card, const fs::path &library, const fs::path &data,
+                                                 std::stop_token token = {});
+        static PreviewResources CardResources(const CardRecord &card, const fs::path &library, const fs::path &data,
+                                              Progress progress = {}, std::stop_token token = {});
         static std::shared_ptr<TemporaryPreviewSession> Open(const fs::path &source, const fs::path &game,
                                                              const fs::path &data, const fs::path &decoder,
                                                              const std::optional<ModIndex> &previous = {},

@@ -11,6 +11,7 @@ namespace hs2
     {
         std::string Id = NewId();
         fs::path Game, Data, Package;
+        bool PackageOnly = false;
         // 已安装游戏资源的清单缓存跨临时预览复用；包内资源仍使用会话目录。
         fs::path CatalogCache;
         std::vector<fs::path> Roots;

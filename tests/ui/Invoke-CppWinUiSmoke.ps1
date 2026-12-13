@@ -21,6 +21,16 @@ $exe = Join-Path $package ([IO.Path]::GetFileName($sourceExe))
     WindowHeight = 700
 } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $data 'settings.json') -Encoding utf8
 
+function Stop-VerifiedSmokeWindow([Diagnostics.Process]$Owned, [int]$ProcessNumber, [datetime]$Created, [string]$Image) {
+    $Owned.Refresh()
+    if ($Owned.HasExited) { return }
+    if ($Owned.Id -ne $ProcessNumber -or $Owned.StartTime.ToUniversalTime() -ne $Created -or
+        $Owned.Path -ne [IO.Path]::GetFullPath($Image)) {
+        throw '窗口身份发生变化，拒绝结束进程。'
+    }
+    $Owned.Kill()
+}
+
 function Test-WindowStartup([string]$DataDirectory, [string]$Label, [switch]$ForceExit, [int]$SettleMilliseconds = 2500) {
     $owned = $null
     $ownedId = 0
@@ -28,7 +38,8 @@ function Test-WindowStartup([string]$DataDirectory, [string]$Label, [switch]$For
         # 显示真实窗口，使首次布局及封面加载参与检查。
         $owned = Start-Process -WindowStyle Hidden -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe) -ArgumentList @('--data', ('"' + $DataDirectory + '"')) -PassThru
         $ownedId = $owned.Id
-        Write-Output "Owned C++ smoke PID: $($owned.Id)"
+        $created = $owned.StartTime.ToUniversalTime()
+        Write-Output "Smoke window $ownedId $($created.ToString('o')) $exe"
         $deadline = [DateTime]::UtcNow.AddSeconds(30)
         do {
             Start-Sleep -Milliseconds 150
@@ -56,7 +67,7 @@ function Test-WindowStartup([string]$DataDirectory, [string]$Label, [switch]$For
             throw "WinUI 异步启动失败（$Label）：$($owned.ExitCode)"
         }
         if ($ForceExit) {
-            $owned.Kill()
+            Stop-VerifiedSmokeWindow $owned $ownedId $created $exe
         }
         elseif (!$owned.CloseMainWindow()) {
             throw '无法请求主窗口关闭。'
@@ -77,8 +88,10 @@ function Test-WindowStartup([string]$DataDirectory, [string]$Label, [switch]$For
         if ($owned) {
             $owned.Refresh()
             if (!$owned.HasExited) {
-                $owned.Kill()
-                $owned.WaitForExit()
+                if (!$owned.CloseMainWindow() -or !$owned.WaitForExit(5000)) {
+                    Stop-VerifiedSmokeWindow $owned $ownedId $created $exe
+                    $owned.WaitForExit()
+                }
             }
             $owned.Dispose()
         }

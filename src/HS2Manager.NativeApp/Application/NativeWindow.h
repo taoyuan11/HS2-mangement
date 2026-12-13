@@ -54,7 +54,6 @@ namespace hs2::ui
         NativeWindow(fs::path dataDirectory, std::unique_ptr<CardRepository> repository);
         void Initialize();
         void StartLibraryScan();
-        winrt::fire_and_forget OfferMakerImport(fs::path source = {});
         void BindEvents(xaml::FrameworkElement const &root, std::wstring_view view);
         xaml::FrameworkElement LoadView(std::wstring_view view);
         void ApplyTheme();
@@ -72,6 +71,7 @@ namespace hs2::ui
         void BindTemporaryPreviewDrop(xaml::FrameworkElement const &target);
         void LoadTemporaryCard(const std::string &id);
         winrt::fire_and_forget OpenTemporaryPreview(fs::path source = {});
+        winrt::fire_and_forget ImportCards(std::vector<fs::path> paths);
         winrt::fire_and_forget Action(std::wstring name, Object sender);
         winrt::Windows::Foundation::IAsyncOperation<bool> Confirm(winrt::hstring title, winrt::hstring message,
                                                                   bool destructive = false);

@@ -1,5 +1,7 @@
 #include "Preview/NativePreviewWorker.h"
+#include "Character/CharacterFraming.h"
 #include "Common/ProgressRange.h"
+#include "Preview/TemporaryPreviewSession.h"
 #include "Runtime/CharacterRuntime.h"
 #include <algorithm>
 #include <chrono>
@@ -10,8 +12,11 @@ namespace hs2::ui
 {
     namespace
     {
-        NativeRendererBounds Bounds(NativeCharacterScene const &scene, bool face)
+        NativeRendererBounds Bounds(NativeCharacterScene const &scene, bool face, std::stop_token token = {},
+                                    bool frame = true)
         {
+            if (frame && scene.Definition->Standalone)
+                return MeasureDrawnBounds(scene, face, token);
             Vector3 low{FLT_MAX, FLT_MAX, FLT_MAX}, high{-FLT_MAX, -FLT_MAX, -FLT_MAX};
             bool found = false;
             for (auto const &renderer : scene.Renderers)
@@ -411,6 +416,7 @@ namespace hs2::ui
                     active.reset();
                     service.reset();
                     serviceResources.reset();
+                    graphics.reset();
                     loaded = 0;
                 }
                 if (request)
@@ -429,6 +435,9 @@ namespace hs2::ui
                     prepared = {};
                     if (!request->PreserveTime)
                     {
+                        // 整卡切换时一并释放旧设备持有的贴图与采样状态。部分驱动复用设备时，
+                        // 相同的发丝和网眼贴图会在重新上传后产生不同的裁剪阴影。编辑、旋转、播放仍复用设备。
+                        graphics.reset();
                         time = 0;
                         if (!request->Recovery)
                         {
@@ -444,14 +453,25 @@ namespace hs2::ui
                                 callbacks_.Progress(request->Generation, std::move(value));
                         };
                         auto token = request->Cancellation.get_token();
+                        int begin = 0;
+                        if (!request->Resources && !request->Card.Path.empty())
+                        {
+                            progress({0, 1000, "查找人物卡的配套素材"});
+                            request->Resources = TemporaryPreviewSession::CardResources(
+                                request->Card, game_, data_, ProgressRange(progress, 0, 150), token);
+                            active->Resources = request->Resources;
+                            if (request->Resources)
+                                begin = 150;
+                        }
                         if (!service || serviceResources != request->Resources)
                         {
                             service.reset();
                             serviceResources = request->Resources;
                             service = std::make_unique<NativeCharacterService>(game_, data_, tpk_, serviceResources);
                         }
-                        prepared = service->Prepare(request->Card, request->Draft ? &*request->Draft : nullptr,
-                                                    request->Visibility, ProgressRange(progress, 0, 750), token, true);
+                        prepared =
+                            service->Prepare(request->Card, request->Draft ? &*request->Draft : nullptr,
+                                             request->Visibility, ProgressRange(progress, begin, 750), token, true);
                         CheckCancelled(token);
                         progress({750, 1000, "准备人物动作与物理模拟"});
                         motions.clear();
@@ -509,6 +529,8 @@ namespace hs2::ui
                         }
                         // 加载期间的导航也必须生效，不能被旧请求的显示状态覆盖。
                         applyVisibility(visibility);
+                        auto fullBounds = Bounds(*prepared.Scene, false, token);
+                        auto faceBounds = Bounds(*prepared.Scene, true, token);
                         if (callbacks_.Ready)
                         {
                             auto diagnostics = prepared.Scene->Diagnostics;
@@ -520,8 +542,8 @@ namespace hs2::ui
                                     diagnostics.push_back(message);
                             pendingReady = {loaded,
                                             surface->Acquire(),
-                                            Bounds(*prepared.Scene, false),
-                                            Bounds(*prepared.Scene, true),
+                                            fullBounds,
+                                            faceBounds,
                                             std::move(diagnostics),
                                             std::make_shared<CharacterDefinition>(*prepared.Scene->Definition),
                                             prepared.Assets->ReaderStats().Loads,
@@ -531,8 +553,7 @@ namespace hs2::ui
                         CheckCancelled(token);
                         progress({970, 1000, "正在渲染人物首帧…"});
                         if (callbacks_.PrepareView)
-                            callbacks_.PrepareView(loaded, Bounds(*prepared.Scene, false),
-                                                   Bounds(*prepared.Scene, true));
+                            callbacks_.PrepareView(loaded, fullBounds, faceBounds);
                         else
                         {
                             std::lock_guard lock(mutex_);
@@ -632,8 +653,8 @@ namespace hs2::ui
                         if (callbacks_.Ready)
                             pendingReady = {loaded,
                                             surface->Acquire(),
-                                            Bounds(*prepared.Scene, false),
-                                            Bounds(*prepared.Scene, true),
+                                            Bounds(*prepared.Scene, false, token),
+                                            Bounds(*prepared.Scene, true, token),
                                             prepared.Scene->Diagnostics,
                                             std::make_shared<CharacterDefinition>(*prepared.Scene->Definition),
                                             prepared.Assets->ReaderStats().Loads,
@@ -738,15 +759,19 @@ namespace hs2::ui
                         // 每次编辑创建新运行状态后，不重放此前累计的全部时间。
                         runtime->AdvanceFrame(delta, time);
                     }
-                    auto bounds = Bounds(*prepared.Scene, false);
+                    // 精确范围只在加载、编辑和切换动作时计算。逐帧裁剪沿用缓存的骨骼范围。
+                    auto bounds = Bounds(*prepared.Scene, false, {}, false);
                     camera.IncludeBounds(bounds.Center, bounds.Extents);
                     auto const &frame = pipeline->Draw(camera, size.Width, size.Height, time);
                     surface->Present(frame);
                     if (pendingReady)
                     {
                         pendingReady->MotionIndex = motionIndex;
-                        pendingReady->Body = bounds;
-                        pendingReady->Face = Bounds(*prepared.Scene, true);
+                        if (!prepared.Scene->Definition->Standalone)
+                        {
+                            pendingReady->Body = bounds;
+                            pendingReady->Face = Bounds(*prepared.Scene, true);
+                        }
                         if (callbacks_.Ready)
                             callbacks_.Ready(std::move(*pendingReady));
                         pendingReady.reset();

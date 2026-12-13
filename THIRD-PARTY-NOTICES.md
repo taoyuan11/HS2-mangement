@@ -15,6 +15,7 @@ The packaged model in `Resources/Standalone/character.hsm` includes adapted Make
 - LZMA SDK decoder: Igor Pavlov, public domain. See `licenses/LZMA-PUBLIC-DOMAIN.txt`. Source: https://www.7-zip.org/sdk.html.
 - SQLite: public domain. The C++ application uses the Windows `winsqlite3.dll` system API. See `licenses/sqlite-LICENSE.txt` and https://www.sqlite.org/copyright.html.
 - cgltf 1.15: MIT. See `licenses/cgltf-LICENSE.txt`. Used for native GLB/GLTF asset import.
+- [bcdec 0.985](https://github.com/iOrange/bcdec) by Sergii Kudlai decodes BC7 texture blocks. Distributed under the MIT license in `licenses/bcdec-LICENSE.txt`.
 - LZ4 1.10.0: BSD 2-Clause. See `licenses/LZ4-LICENSE.txt`. Used for native UnityFS block compression.
 - AssetRipper TPK class database: MIT. See `licenses/AssetRipper-Tpk.txt`. The database describes serialized asset layouts; no Unity runtime is included.
 - Independent cloth adapter: NVIDIA PhysX SDK 3.4.2, BSD-style license. See `licenses/NVIDIA-PhysX-3.4.txt`. Source: https://github.com/NVIDIAGameWorks/PhysX-3.4.

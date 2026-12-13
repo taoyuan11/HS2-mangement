@@ -37,6 +37,9 @@ namespace hs2::independent
     struct Rig
     {
         static constexpr int Head = 4, LeftArm = 5, RightArm = 11, Joints = 17;
+        static constexpr int HairRoot = Joints;
+        int BackHair = -1;
+        std::array<int, 2> Sleeves{-1, -1};
         std::vector<NativeSceneNode *> Bones;
         std::vector<Vector3> Rest;
         std::vector<Skin> Weights;

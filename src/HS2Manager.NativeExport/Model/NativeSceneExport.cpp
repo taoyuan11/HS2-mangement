@@ -1,4 +1,5 @@
 #include "Model/ModelExportInternal.h"
+#include "Character/CharacterFraming.h"
 #include "Baking/ExportGpuPass.h"
 #include "Images/ImageFiles.h"
 #include "Pipeline/NativeFramePipeline.h"
@@ -181,34 +182,8 @@ float4 LutPS(Vertex i) : SV_Target
 
         std::pair<Vector3, Vector3> ReferenceBounds(NativeCharacterScene &scene, std::stop_token cancellation)
         {
-            Vector3 minimum{FLT_MAX, FLT_MAX, FLT_MAX}, maximum{-FLT_MAX, -FLT_MAX, -FLT_MAX};
-            bool any = false;
-            for (auto &renderer : scene.Renderers)
-                if (renderer->Visible() && renderer->HasGeometry())
-                {
-                    CheckCancelled(cancellation);
-                    auto positions = renderer->BakeReferenceMesh().Positions;
-                    auto &mesh = *renderer->Mesh;
-                    std::set<int> indices;
-                    for (auto &submesh : mesh.Submeshes)
-                        for (int i = 0; i < submesh.IndexCount; ++i)
-                            indices.insert(submesh.BaseVertex + static_cast<int>(mesh.Index(
-                                                                    static_cast<std::size_t>(submesh.FirstIndex) + i)));
-                    for (auto index : indices)
-                    {
-                        if (index < 0 || static_cast<std::size_t>(index) >= positions.size())
-                            throw std::runtime_error("Invalid reference geometry index.");
-                        auto p = renderer->Node->TransformPoint(positions[index]);
-                        if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z))
-                            continue;
-                        minimum = {std::min(minimum.x, p.x), std::min(minimum.y, p.y), std::min(minimum.z, p.z)};
-                        maximum = {std::max(maximum.x, p.x), std::max(maximum.y, p.y), std::max(maximum.z, p.z)};
-                        any = true;
-                    }
-                }
-            if (!any)
-                throw std::runtime_error("人物没有有效的预览参考形态。");
-            return {Scale(Add(minimum, maximum), .5f), Sub(maximum, minimum)};
+            auto bounds = MeasureDrawnBounds(scene, false, cancellation);
+            return {bounds.Center, Scale(bounds.Extents, 2.f)};
         }
 
         Json Lights(const EnvironmentDefinition &environment, const NativeRenderCamera &camera, float multiplier,

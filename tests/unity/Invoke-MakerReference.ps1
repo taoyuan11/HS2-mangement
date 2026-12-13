@@ -9,6 +9,7 @@ param(
     [Parameter(Mandatory)][string]$Compiler,
     [ValidateSet(720, 1080, 2160)][int]$Height = 2160,
     [string]$Cameras = '',
+    [string]$CardPackage = '',
     [string]$Python = 'python'
 )
 $ErrorActionPreference = 'Stop'
@@ -29,6 +30,19 @@ foreach ($left in @($Sandbox, $Output, $Game)) {
 }
 if ($Sandbox -eq $Output) { throw '不能在测试副本内保存结果。' }
 if ($Cameras) { $Cameras = (Resolve-Path -LiteralPath $Cameras).ProviderPath }
+if ($CardPackage) {
+    $CardPackage = (Resolve-Path -LiteralPath $CardPackage).ProviderPath
+    $mods = Join-Path $CardPackage 'mods'
+    if (!$Card.StartsWith($CardPackage.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) -or
+        !(Test-Path -LiteralPath $mods -PathType Container) -or
+        (Test-Path -LiteralPath "$CardPackage/HoneySelect2.exe") -or
+        (Test-Path -LiteralPath "$CardPackage/abdata") -or
+        ((Get-Item -LiteralPath $mods).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw '请指定该人物卡所在的独立角色包根目录，包内应有 mods 目录。'
+    }
+    $packages = @(Get-ChildItem -LiteralPath $mods -File -Recurse -Filter '*.zipmod' -Attributes !ReparsePoint)
+    if (!$packages.Count) { throw '角色包没有可用于实机对照的 zipmod。' }
+}
 [void](New-Item -ItemType Directory -Path $Output)
 '{"cases":[]}' | Set-Content -LiteralPath "$Output/empty.json" -Encoding utf8
 & $Python "$PSScriptRoot/../creation/Prepare-GameSandbox.py" --game $Game --sandbox $Sandbox --report "$Output/empty.json"
@@ -43,6 +57,33 @@ foreach ($item in @(
     $destination = Join-Path $Sandbox $item
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
     Copy-Item -LiteralPath (Join-Path $Game $item) -Destination $destination -Recurse
+}
+if ($CardPackage) {
+    # 仅在对照副本中加载游戏已经安装的插件。下载目录中的可执行文件不进入副本。
+    $plugins = foreach ($name in @(
+        'BonesFramework.dll', 'HS2_Heelz.dll', 'HS2_OverlayMods.dll', 'HS2ABMX.dll', 'MoreAccessories.dll',
+        'PushUpAI.dll', 'HS2_AdditionalAccessoryControls.dll', 'HS2_OutfitPainter.dll',
+        'HS2_Plugins/HS2_InvisibleBody.dll', 'HS2_Plugins/HS2_EyeControl.dll', 'HS2_Plugins/HS2_MaterialEditor.dll'
+    )) {
+        $source = Join-Path $Game "BepInEx/plugins/$name"
+        if (!(Test-Path -LiteralPath $source -PathType Leaf)) { continue }
+        $target = Join-Path $Sandbox "BepInEx/plugins/$name"
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
+        Copy-Item -LiteralPath $source -Destination $target
+        $name
+    }
+    $inventory = foreach ($file in $packages) {
+        $relative = [IO.Path]::GetRelativePath($CardPackage, $file.FullName)
+        $target = Join-Path $Sandbox $relative
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
+        Copy-Item -LiteralPath $file.FullName -Destination $target
+        $hash = (Get-FileHash -LiteralPath $target).Hash
+        if ($hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash) { throw "副本校验失败 $relative" }
+        [ordered]@{ path = $relative; sha256 = $hash }
+    }
+    ConvertTo-Json -InputObject @($inventory.path) | Set-Content -LiteralPath "$Output/mods.json" -Encoding utf8
+    [ordered]@{ mods = @($inventory); plugins = @($plugins) } | ConvertTo-Json -Depth 4 |
+        Set-Content -LiteralPath "$Output/package.json" -Encoding utf8
 }
 $managed = "$Sandbox/HoneySelect2_Data/Managed"
 $refs = @('mscorlib.dll','System.dll','System.Core.dll','System.Runtime.Serialization.dll','System.Xml.dll',
@@ -59,6 +100,7 @@ $start.Environment['HS2_REFERENCE_OUTPUT'] = $Output
 $start.Environment['HS2_REFERENCE_CARD'] = $Card
 $start.Environment['HS2_REFERENCE_HEIGHT'] = "$Height"
 $start.Environment['HS2_REFERENCE_CAMERAS'] = $Cameras
+if ($CardPackage) { $start.Environment['HS2_REFERENCE_IMAGES_ONLY'] = '1' }
 $start.Environment['MONO_THREADS_PER_CPU'] = '1'
 $player = Join-Path $Sandbox 'HoneySelect2.exe'
 foreach ($value in @($player, $Sandbox, "$Output/player.log", '240', '-screen-fullscreen', '0',

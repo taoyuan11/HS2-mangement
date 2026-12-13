@@ -302,7 +302,7 @@ namespace HS2Manager.Checks
                 }
                 for (int i = 0; i < fixture.Frames; ++i) { yield return frame; if (Application.isBatchMode) cam.Render(); }
                 Save(target, view.Name);
-                if (view.Name == "face")
+                if (view.Name == "face" && Environment.GetEnvironmentVariable("HS2_REFERENCE_IMAGES_ONLY") != "1")
                 {
                     var nodes = character.objTop.GetComponentsInChildren<Transform>(true);
                     File.WriteAllLines(Path.Combine(output, "transforms.tsv"), nodes.Select(t =>

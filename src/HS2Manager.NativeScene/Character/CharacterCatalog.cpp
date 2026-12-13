@@ -7,6 +7,7 @@
 #include "Character/IndependentFitting.h"
 #include "Archive/ZipArchive.h"
 #include "Mods/ModIndex.h"
+#include "Preview/TemporaryPreviewSession.h"
 #include <Windows.h>
 #include <algorithm>
 #include <atomic>
@@ -410,6 +411,7 @@ namespace hs2
         fs::path Game, Data, Cache;
         MakerProfile Profile;
         PreviewResources Resources;
+        std::shared_ptr<TemporaryPreviewStorage> Extracted;
         std::shared_ptr<UnityClassDatabase> Database;
         std::vector<NativeAssetEntry> Entries, StockEntries;
         std::vector<std::string> Warnings;
@@ -426,12 +428,16 @@ namespace hs2
               Profile(Game), Resources(std::move(resources)), Database(std::make_shared<UnityClassDatabase>(tpk))
         {
             fs::create_directories(Cache);
+            // 目录预览会保留所有卡的索引。大包只跟随当前独立渲染器，各窗口和导出任务单独持有。
+            if (Profile.Builtin && Resources && Resources->Storage)
+                Extracted = TemporaryPreviewStorage::Create(Resources->Storage->Root());
         }
 
         fs::path Physical(std::string relative) const
         {
             std::replace(relative.begin(), relative.end(), '\\', '/');
-            auto root = fs::weakly_canonical(Profile.Bundles);
+            auto root = fs::weakly_canonical(Resources && Resources->PackageOnly ? Resources->Data / "unresolved/abdata"
+                                                                                 : Profile.Bundles);
             auto target = fs::weakly_canonical(root / Path(relative));
             if (!Within(target, root))
                 throw std::runtime_error("Asset reference escapes abdata: " + relative + " -> " + Utf8(target) +
@@ -446,8 +452,9 @@ namespace hs2
             auto *entry = zip.Find("abdata/" + relative);
             if (!entry)
                 return {};
-            auto target = Cache / Path(Hash(Stamp(archive) + "|" + entry->Name) +
-                                       (Normal(relative).ends_with(".png") ? ".png" : ".unity3d"));
+            auto &directory = Extracted ? Extracted->Root() : Cache;
+            auto target = directory / Path(Hash(Stamp(archive) + "|" + entry->Name) +
+                                           (Normal(relative).ends_with(".png") ? ".png" : ".unity3d"));
             if (fs::exists(target) && fs::file_size(target) == entry->Size)
                 return target;
             auto data = zip.Read(*entry);
@@ -896,6 +903,7 @@ namespace hs2
             for (int cat : {142, 143, 144, 145, 146, 242, 243, 244, 245, 246})
                 add(cat, 1, "服装组件模板", "clothing_part");
             add(243, independent::StrapShorts, "斜带打底裤", "strap_shorts");
+            add(245, independent::MeshTights, "菱格连裤袜", "diamond_tights");
             add(245, independent::Tights, "薄连裤袜", "tights");
             add(351, 1, "礼帽", "fedora01");
             add(361, independent::Bangle, "金属手镯", "bangle");
@@ -953,11 +961,13 @@ namespace hs2
                 try
                 {
                     index = saved->get<ModIndex>();
+                    bool standalone = ResourceContext::Initialized(p.Game);
                     if (!SamePath(Path(index->GamePath), p.Game) ||
                         std::any_of(index->Files.begin(), index->Files.end(),
-                                    [](auto &mod)
+                                    [&](auto &mod)
                                     {
-                                        return mod.Error.empty() && !mod.ArchiveEntries;
+                                        return (mod.Error.empty() && !mod.ArchiveEntries) ||
+                                               (standalone && !Within(Path(mod.Path), p.Game / "mods"));
                                     }))
                         index.reset();
                 }
