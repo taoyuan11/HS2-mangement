@@ -3,7 +3,6 @@
 #include "Common/RenderMath.h"
 #include "Images/ImageFiles.h"
 #include "Library/StandaloneLibrary.h"
-#include "Pipeline/NativeFramePipeline.h"
 #include "Pipeline/IndependentFrame.h"
 #include "Runtime/CharacterRuntime.h"
 #include "Preview/TemporaryPreviewSession.h"
@@ -97,8 +96,25 @@ namespace
                 {"modifiers", edits}};
     }
 
-    void RenderCard(const fs::path &library, const fs::path &runtime, const fs::path &output,
-                    const std::wstring &option, const CardRecord &card, PreviewResources resources)
+    // 整批共用设备和驱动的着色器缓存。每张卡的目录、资源索引、GPU 网格和材质仍然单独持有。
+    struct Devices
+    {
+        std::unique_ptr<GraphicsDevice> Hardware, Software;
+
+        GraphicsDevice &Get(bool software = false)
+        {
+            auto &device = software ? Software : Hardware;
+            if (!device)
+                device = std::make_unique<GraphicsDevice>(software);
+            else
+                device->Context()->ClearState();
+            return *device;
+        }
+    };
+
+    void RenderCard(Devices &devices, const fs::path &library, const fs::path &runtime, const fs::path &output,
+                    const std::wstring &option, const CardRecord &card, PreviewResources resources,
+                    bool saveParts = false)
     {
         const bool supplied = fs::path(option).extension() == L".json";
         auto input = Path(card.Path), data = runtime / "Data";
@@ -132,9 +148,11 @@ namespace
         auto prepared = service.Prepare(card);
         auto &scene = *prepared.Scene;
         auto &d = *scene.Definition;
+        if (!d.Standalone)
+            throw std::runtime_error("离线预览只接受独立场景");
         NativeCharacterRuntime player(prepared.Scene, prepared.Assets, runtime / "native/win-x64");
         float time = 0;
-        if (d.Standalone && supplied)
+        if (supplied)
         {
             auto motion = fixture.value("Motion", d.MotionState);
             // 游戏中的默认静止待机与独立骨架的待机共用相机，保留原始对照记录中的动作名称。
@@ -155,8 +173,7 @@ namespace
             report["diagnostics"] = scene.Diagnostics;
             if (option == L"inspect-gpu")
             {
-                GraphicsDevice graphics(false);
-                IndependentFrame frame(graphics, scene, {});
+                IndependentFrame frame(devices.Get(), scene, {});
                 auto views = AutoViews(scene, width, height);
                 Json counts = Json::object();
                 for (const auto &view : views)
@@ -180,40 +197,17 @@ namespace
         NativeRenderCamera camera;
         camera.Near = supplied ? fixture.at("Near").get<float>() : d.Environment.Camera.Float("near clip plane", .08f);
         camera.Far = supplied ? fixture.at("Far").get<float>() : d.Environment.Camera.Float("far clip plane", 1000);
-        camera.FieldOfView = 35;
-        camera.Position = {0, 15.9255455f, 5.721683f};
-        camera.Target = {0, 15.9255455f, -.2183166f};
-        auto step = [&]()
-        {
-            player.AdvanceFrame(1.f / 30, time);
-            if (!d.Standalone)
-                PoseCharacterFace(scene, 1);
-        };
-        if (!d.Standalone)
-        {
-            for (int i = 0; i < 184; ++i)
-            {
-                if (i == 4)
-                    player.ResetFixturePhysics();
-                step();
-                NativeFramePipeline::CompleteVisibility(scene, camera, width, height);
-            }
-        }
         if (!supplied)
             fixture = {{"CardHash", hash},  {"Width", width},
                        {"Height", height},  {"Near", camera.Near},
                        {"Far", camera.Far}, {"Motion", d.MotionState},
                        {"Frames", 48},      {"Views", AutoViews(scene, width, height)}};
-        GraphicsDevice graphics(fixture.value("Software", false));
-        NativeFramePipeline pipeline(graphics, scene, *prepared.Assets);
-        auto render = [&](const std::string &name)
+        auto &graphics = devices.Get(fixture.value("Software", false));
+        IndependentFrame pipeline(graphics, scene, {});
+        auto render = [&](const std::string &name, bool labels = false)
         {
-            for (int i = 0; i < (d.Standalone ? 1 : 48); ++i)
-            {
-                step();
-                pipeline.Draw(camera, width, height, 0);
-            }
-            auto pixels = graphics.Readback(pipeline.LastFrame().Texture.Get());
+            const auto &frame = labels ? pipeline.DrawParts(camera, width, height) : pipeline.Draw(camera, width, height);
+            auto pixels = graphics.Readback(frame.Texture.Get());
             for (size_t i = 3; i < pixels.size(); i += 4)
                 pixels[i] = 255;
             SavePng(output / Path(name + ".png"), width, height, pixels);
@@ -228,8 +222,12 @@ namespace
             camera.Position = Vector(view.at("Position"));
             camera.Target = Vector(view.at("Target"));
             camera.FieldOfView = view.at("Fov");
-            pipeline.ResetHistory();
+            // 先以固定姿势初始化光晕缓冲与驱动状态。避免首个冷帧与同设备后续帧出现色阶舍入差异。
+            if (index == 1)
+                pipeline.Draw(camera, width, height);
             render(name);
+            if (saveParts)
+                render(name + "-parts", true);
             std::vector<NativeSceneRenderer *> visible;
             for (auto &r : scene.Renderers)
                 if (r->Enabled)
@@ -260,10 +258,38 @@ namespace
                                                          })}});
         WriteJson(output / "scope.json", {{"cameraSource", supplied ? "fixture" : "geometry"},
                                           {"builtin", d.Standalone},
+                                          {"partMasks", saveParts},
                                           {"parts", parts},
                                           {"motion", d.MotionState},
                                           {"diagnostics", scene.Diagnostics},
                                           {"renderers", scene.Renderers.size()}});
+    }
+
+    void RenderBatch(Devices &devices, const fs::path &library, const fs::path &runtime, const fs::path &output,
+                     const fs::path &plan)
+    {
+        auto config = Json::parse(ReadFile(plan, 8 << 20));
+        const auto &cases = config.at("cases");
+        if (!cases.is_array() || cases.empty() || !fs::create_directories(output))
+            throw std::runtime_error("批量清单为空或输出目录已存在");
+        Json cards = Json::array();
+        for (const auto &entry : cases)
+        {
+            // 批量输入只传卡片和相机文件。绝不把参考图、上一个角色的素材或调用方给出的路径用于输出。
+            auto input = fs::canonical(Path(entry.at("card").get<std::string>()));
+            auto fixture = fs::canonical(Path(entry.at("fixture").get<std::string>()));
+            if (_wcsicmp(input.extension().c_str(), L".png") || fixture.extension() != L".json")
+                throw std::invalid_argument("需要 PNG 人物卡和相机 JSON");
+            auto session = TemporaryPreviewSession::Open(input, library, runtime / "Data", runtime / "native/win-x64/7z.dll");
+            auto &item = session->Cards.at(0);
+            auto hash = HashFile(input);
+            std::cout << cards.size() + 1 << "/" << cases.size() << " " << hash << std::endl;
+            RenderCard(devices, library, runtime, output / hash, fixture.wstring(), item.Card, item.Resources,
+                       config.value("parts", false));
+            cards.push_back({{"directory", hash}, {"hash", hash}, {"mods", item.Resources->Index.Files.size()},
+                             {"warnings", session->Warnings}});
+        }
+        WriteJson(output / "archive.json", {{"cards", cards}});
     }
 }
 
@@ -273,7 +299,8 @@ int wmain(int argc, wchar_t **argv)
     {
         if (argc < 4 || argc > 5)
             throw std::invalid_argument("Usage: HS2MakerRender <library> <card.png|folder|archive> <new-output> "
-                                        "[720|1080|2160|inspect|inspect-gpu|fixture.json]");
+                                        "[720|1080|2160|inspect|inspect-gpu|fixture.json] or "
+                                        "HS2MakerRender <library> --batch <new-output> <plan.json>");
         CheckHResult(CoInitializeEx(nullptr, COINIT_MULTITHREADED), "COM");
 
         struct Apartment
@@ -284,23 +311,36 @@ int wmain(int argc, wchar_t **argv)
             }
         } apartment;
 
-        fs::path library = fs::canonical(argv[1]), input = fs::canonical(argv[2]), output = fs::absolute(argv[3]);
+        auto library = fs::absolute(argv[1]).lexically_normal();
+        fs::path output = fs::absolute(argv[3]);
         wchar_t executable[32768]{};
         auto length = GetModuleFileNameW(nullptr, executable, 32768);
         if (!length || length == 32768)
             throw std::runtime_error("无法定位渲染程序");
         fs::path runtime = fs::path(executable).parent_path(), data = runtime / "Data";
-        if (!ResourceContext::Initialized(library))
-            throw std::invalid_argument("请指定已初始化的独立库");
         if (fs::exists(output))
             throw std::invalid_argument("请指定尚不存在的新输出目录");
+        // 与桌面端执行相同的资源校验和目录检查。首次运行无需先启动界面，
+        // 已有标记也不能跳过对安装目录、链接和库版本的检查。
+        ResourceContext context{library, runtime / "Resources/Standalone"};
+        context.VerifyResources();
+        context.Initialize(data);
         const std::wstring option = argc == 5 ? argv[4] : L"2160";
         const bool supplied = fs::path(option).extension() == L".json";
+        Devices devices;
+        if (std::wstring_view(argv[2]) == L"--batch")
+        {
+            if (!supplied)
+                throw std::invalid_argument("批量渲染需要清单 JSON");
+            RenderBatch(devices, library, runtime, output, option);
+            return 0;
+        }
+        auto input = fs::canonical(argv[2]);
         if (fs::is_regular_file(input) && _wcsicmp(input.extension().c_str(), L".png") == 0)
         {
             auto session = TemporaryPreviewSession::Open(input, library, data, runtime / "native/win-x64/7z.dll");
             auto &item = session->Cards.at(0);
-            RenderCard(library, runtime, output, option, item.Card, item.Resources);
+            RenderCard(devices, library, runtime, output, option, item.Card, item.Resources);
         }
         else
         {
@@ -314,7 +354,7 @@ int wmain(int argc, wchar_t **argv)
             {
                 auto folder = "card-" + std::to_string(cards.size() + 1);
                 std::cout << folder << std::endl;
-                RenderCard(library, runtime, output / folder, option, item.Card, item.Resources);
+                RenderCard(devices, library, runtime, output / folder, option, item.Card, item.Resources);
                 cards.push_back({{"directory", folder},
                                  {"path", Utf8(item.Relative)},
                                  {"hash", HashFile(Path(item.Card.Path))},

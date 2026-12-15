@@ -597,10 +597,75 @@ namespace hs2
                 Cloth->Step(delta);
         }
 
+        // 各段关节的待机偏移以人物坐标表示。先算目标，再按父子顺序落到局部骨架，
+        // 腰部的侧倾不会重复传给每个子节点。头部、手掌与脚掌均有自己的目标朝向。
+        void ApplyStance(bool wave)
+        {
+            struct Joint
+            {
+                const char *Name;
+                Vector3 Offset, Tilt;
+            };
+            const Vector3 shoulder{-.104f, -.064f, -.055f};
+            const Joint stance[]{
+                {"cf_J_Hips", {-.053f, -.053f, .011f}, {-.81f, .34f, 1.02f}},
+                {"cf_J_Spine01", {-.148f, -.043f, .097f}, {.45f, .85f, .11f}},
+                {"cf_J_Spine02", {-.113f, -.077f, -.053f}, {-.24f, -.05f, -1.21f}},
+                {"cf_J_Neck", {-.052f, -.063f, .076f}, {-3.7f, .68f, -1.52f}},
+                {"cf_J_Head", {}, {}},
+                {"cf_J_ArmUp00_L", shoulder, wave ? Vector3{} : Vector3{1.19f, 2.32f, 1.19f}},
+                {"cf_J_ArmLow01_L", wave ? shoulder : Vector3{.036f, -.152f, -.003f},
+                 wave ? Vector3{} : Vector3{-.9f, -1.49f, -.38f}},
+                {"cf_J_Hand_L", wave ? shoulder : Vector3{-.035f, -.022f, .055f},
+                 wave ? Vector3{} : Vector3{1.83f, 3.78f, 1.13f}},
+                {"cf_J_ArmUp00_R", {-.046f, .037f, -.057f}, {.68f, -2.94f, -.52f}},
+                {"cf_J_ArmLow01_R", {-.131f, -.098f, -.139f}, {2.08f, -1.f, 1.22f}},
+                {"cf_J_Hand_R", {.039f, -.04f, .003f}, {-.34f, -1.47f, -.83f}},
+                {"cf_J_LegUp00_L", {.022f, .005f, -.088f}, {-.61f, -1.33f, .65f}},
+                {"cf_J_LegLow01_L", {.026f, .056f, -.034f}, {-.95f, -2.57f, -.12f}},
+                {"cf_J_Foot01_L", {.007f, -.004f, .062f}, {-.04f, -3.94f, 2.87f}},
+                {"cf_J_LegUp00_R", {.034f, -.15f, -.109f}, {-2.01f, 1.64f, .32f}},
+                {"cf_J_LegLow01_R", {.018f, -.118f, .114f}, {1.02f, 1.06f, 1.12f}},
+                {"cf_J_Foot01_R", {.041f, -.059f, -.149f}, {-.16f, 1.64f, -1.55f}},
+                {"N_Back", {-.132f, -.093f, -.028f}, {0, 1.01f, -2.46f}},
+                {"N_Waist_b", {-.121f, -.075f, .02f}, {-1.93f, .91f, 4.98f}},
+            };
+            struct Target
+            {
+                NativeSceneNode *Bone;
+                Vector3 Position;
+                Quaternion Rotation;
+            };
+            std::array<Target, std::size(stance)> targets;
+            size_t count = 0;
+            for (const auto &joint : stance)
+            {
+                auto it = Scene->Bones.find(joint.Name);
+                if (it == Scene->Bones.end())
+                    continue;
+                auto *bone = it->second;
+                targets[count++] = {bone, bone->Position() + joint.Offset,
+                                    Mul(EulerRotation(joint.Tilt), bone->Rotation())};
+            }
+            for (size_t i = 0; i < count; ++i)
+            {
+                auto &target = targets[i];
+                target.Bone->Position(target.Position);
+                target.Bone->Rotation(target.Rotation);
+            }
+        }
+
         void PoseIndependent(float time)
         {
             Require(std::isfinite(time) && time >= 0 && time < 360000, "Invalid character playback time.");
             auto &motion = Scene->Definition->MotionState;
+            // 每帧从卡片与局部骨骼修改后的绑定姿势出发，切换动作和反复定位时不累积偏移。
+            if (Scene->Sex != 0)
+                for (auto &[_, bone] : Scene->Bones)
+                {
+                    const auto &initial = Initial.at(bone);
+                    bone->RestoreLocalTransform(initial.Position, initial.Rotation, initial.Scale);
+                }
             auto rotate = [&](const std::string &name, Quaternion rotation)
             {
                 if (auto it = Scene->Bones.find(name); it != Scene->Bones.end())
@@ -610,13 +675,16 @@ namespace hs2
             const auto &definition = *Scene->Definition;
             // 配套鞋履的根高度来自该卡的 MOD 清单。切换显示时重新计算，不累计上一次的偏移。
             float rise = definition.Visibility.ClothesVisible(7) ? definition.Heels.Height : 0.f;
-            float balance = still ? 0.f : .234f;
+            float balance = still ? 0.f : .235f;
             Scene->Root->LocalPosition({balance, rise, -.32f});
             float blink = still || definition.Face.Int("disableBlinking")
                               ? 0.f
                               : std::max(0.f, 1.f - std::abs(std::fmod(time, 3.8f) - 2.4f) * 9.f);
             blink = 1 - std::clamp(definition.EyeOpenMax, 0.f, 1.f) * (1 - blink);
             for (auto &r : Scene->Renderers)
+            {
+                if (r->GlowLayer)
+                    r->MaterialTime = time;
                 if (!r->BlendWeights.empty() && !r->Mesh->BlendShapes.empty())
                 {
                     auto &shape = r->Mesh->BlendShapes.back().Name;
@@ -625,12 +693,13 @@ namespace hs2
                     else if (shape == "Barefoot")
                         r->BlendWeights.back() = definition.Visibility.ClothesVisible(7) ? 0.f : 100.f;
                 }
+            }
             float breath = still ? 0.f : std::sin(time * 2.2f);
-            // 骨盆偏向支撑腿，上背向相反方向补偿，头部保持水平。
+            // 骨盆偏向支撑腿，上背向相反方向补偿。颈部保留轻微侧屈，眼睛与发饰共用头部转轴。
             rotate("cf_J_Spine01", EulerRotation({0, 0, still ? 0.f : 5.4f}));
-            rotate("cf_J_Spine02", EulerRotation({breath * .72f, 0, still ? 0.f : -4.35f}));
+            rotate("cf_J_Spine02", EulerRotation({breath * .72f, 0, still ? 0.f : -4.86f}));
             rotate("cf_J_Head", EulerRotation({breath * .75f, motion == "look" ? std::sin(time * 1.45f) * 33 : 0,
-                                               still ? 0.f : -1.05f}));
+                                               still ? 0.f : -2.63f}));
             // 以静止骨架的实际肢段计算自然下垂姿势，手掌随腕部转向。
             bool wideHem = definition.Visibility.ClothesVisible(1) &&
                            std::any_of(Scene->Renderers.begin(), Scene->Renderers.end(),
@@ -651,34 +720,40 @@ namespace hs2
                 {
                     upper = FromTo(direction("cf_J_ArmLow01"),
                                    wave ? Vector3{2.f, .1f, .25f}
-                                        : Vector3{side * (wideHem ? .66f : .282f), -2.12f, wideHem ? .26f : -.18f});
+                                        : Vector3{side * (wideHem ? .66f : .242f), -2.12f, wideHem ? .26f : -.10f});
                     lower = FromTo(direction("cf_J_Hand"),
                                    wave ? Vector3{.16f, 1.6f, .47f}
-                                        : Vector3{side * (wideHem ? .72f : .558f), -1.75f, wideHem ? 1.12f : .62f});
+                                        : Vector3{wideHem ? side * .72f : side * .604f + .044f, -1.75f,
+                                                  wideHem ? 1.12f : .50f});
                     hand = FromTo({side * .55f, -.60f, 1.21f},
                                   wave ? Vector3{std::sin(time * 5) * .37f, 1.16f, .18f}
-                                       : Vector3{side * (wideHem ? .46f : .77f), -1.27f, wideHem ? 1.07f : .65f});
+                                       : Vector3{side * (wideHem ? .46f : .94f), -1.27f, wideHem ? 1.07f : .60f});
                 }
                 rotate("cf_J_ArmUp00" + suffix, upper);
                 rotate("cf_J_ArmLow01" + suffix, Mul(Inverse(upper), lower));
                 rotate("cf_J_Hand" + suffix, Mul(Inverse(lower), hand));
-                if (auto it = Scene->Bones.find("N_Sleeve" + suffix); it != Scene->Bones.end())
-                {
-                    // 垂坠物的重力方向保持在世界空间，挥手时绕袖口轻微摆动。
-                    float swing = wave ? 3.8f * std::sin(time * 5 - .65f) : .42f * breath;
-                    it->second->Rotation(EulerRotation({swing * .22f, 0, swing * side}));
-                }
+                // 按重力方向悬挂。即使两条链属于同一张袖片，也要随各自的手臂关节运动。
+                for (std::string anchor : {"N_Sleeve", "N_UpperDrape"})
+                    if (auto it = Scene->Bones.find(anchor + suffix); it != Scene->Bones.end())
+                    {
+                        float swing = wave ? 3.8f * std::sin(time * 5 - .65f) : .42f * breath;
+                        if (anchor == "N_UpperDrape")
+                            swing *= .62f;
+                        it->second->Rotation(EulerRotation({swing * .22f, 0, swing * side}));
+                    }
                 float upperLeg = still ? 0.f : -side * 5.85f - 2.01f;
-                float knee = still ? 0.f : side * 5.10f - .68f;
+                float knee = still ? 0.f : side * 4.73f - 1.73f;
                 // 待机时膝盖向前、踝关节略向后。分别设置大腿、小腿的目标方向，
                 // 脚掌抵消小腿的俯仰与侧倾，避免脚尖抬起或向前滑动。
-                auto thigh = EulerRotation({still ? 0.f : -2.13f, 0, upperLeg});
-                auto calf = EulerRotation({still ? 0.f : 7.91f, 0, upperLeg + knee});
-                auto foot = EulerRotation({0, still ? 0.f : side * 8.f, 0});
+                auto thigh = EulerRotation({still ? 0.f : -3.36f, 0, upperLeg});
+                auto calf = EulerRotation({still ? 0.f : 9.28f, 0, upperLeg + knee});
+                auto foot = EulerRotation({0, still ? 0.f : side * 5.f, 0});
                 rotate("cf_J_LegUp00" + suffix, thigh);
                 rotate("cf_J_LegLow01" + suffix, Mul(Inverse(thigh), calf));
                 rotate("cf_J_Foot01" + suffix, Mul(Inverse(calf), foot));
             }
+            if (!still && Scene->Sex != 0)
+                ApplyStance(motion == "wave");
             Time = time;
         }
 

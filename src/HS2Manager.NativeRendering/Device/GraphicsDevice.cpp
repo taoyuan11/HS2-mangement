@@ -103,7 +103,7 @@ namespace hs2
         };
 
         ComPtr<ID3D11Texture2D> Stage(const GraphicsDevice &graphics, ID3D11Texture2D *source,
-                                      D3D11_TEXTURE2D_DESC description)
+                                      D3D11_TEXTURE2D_DESC description, const D3D11_BOX *region = nullptr)
         {
             description.Usage = D3D11_USAGE_STAGING;
             description.BindFlags = 0;
@@ -112,7 +112,7 @@ namespace hs2
             description.MipLevels = 1;
             ComPtr<ID3D11Texture2D> staging;
             CheckHResult(graphics.Device()->CreateTexture2D(&description, nullptr, &staging), "Create staging texture");
-            graphics.Context()->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, source, 0, nullptr);
+            graphics.Context()->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, source, 0, region);
             return staging;
         }
     }
@@ -124,12 +124,27 @@ namespace hs2
             throw std::invalid_argument("Null readback texture.");
         D3D11_TEXTURE2D_DESC description{};
         source->GetDesc(&description);
+        return Readback(source, {0, 0, 0, description.Width, description.Height, 1});
+    }
+
+    std::vector<std::uint8_t> GraphicsDevice::Readback(ID3D11Texture2D *source, const D3D11_BOX &region) const
+    {
+        VerifyThread();
+        if (!source)
+            throw std::invalid_argument("Null readback texture.");
+        D3D11_TEXTURE2D_DESC description{};
+        source->GetDesc(&description);
         if (description.SampleDesc.Count != 1 || description.ArraySize != 1 ||
             (description.Format != DXGI_FORMAT_B8G8R8A8_UNORM &&
              description.Format != DXGI_FORMAT_B8G8R8A8_UNORM_SRGB &&
              description.Format != DXGI_FORMAT_B8G8R8A8_TYPELESS))
             throw std::invalid_argument("Readback requires a resolved BGRA8 texture with one image.");
-        auto staging = Stage(*this, source, description);
+        if (region.front != 0 || region.back != 1 || region.right > description.Width ||
+            region.bottom > description.Height || region.left >= region.right || region.top >= region.bottom)
+            throw std::invalid_argument("Invalid readback region.");
+        description.Width = region.right - region.left;
+        description.Height = region.bottom - region.top;
+        auto staging = Stage(*this, source, description, &region);
         ReadMapping mapped(context_.Get(), staging.Get());
         std::vector<std::uint8_t> pixels(static_cast<size_t>(description.Width) * description.Height * 4);
         for (UINT row = 0; row < description.Height; ++row)

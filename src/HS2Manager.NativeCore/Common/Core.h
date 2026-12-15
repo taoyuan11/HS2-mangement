@@ -473,7 +473,6 @@ namespace hs2
     struct CharacterSliderLimits
     {
         double Minimum = 0, Maximum = 1, InputMinimum = 0, InputMaximum = 1;
-        static CharacterSliderLimits Read(const fs::path &game);
     };
 
     class CharacterEditSchema

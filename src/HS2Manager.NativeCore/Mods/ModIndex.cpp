@@ -529,6 +529,8 @@ namespace hs2
                 progress({done, static_cast<int>(paths.size()),
                           "读取 MOD 清单 " + std::to_string(done) + " / " + std::to_string(paths.size())});
         }
+        if (ResourceContext::Initialized(game))
+            return index;
         index.PluginFiles = PluginFileIndex::Scan(game / L"BepInEx" / L"plugins", index.Warnings, token);
         auto plugins = index.PluginFiles;
         std::stable_sort(plugins.begin(), plugins.end(),

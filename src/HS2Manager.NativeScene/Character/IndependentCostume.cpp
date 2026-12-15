@@ -26,7 +26,7 @@ namespace hs2::independent
             std::vector<Vertex> Vertices;
             std::vector<unsigned> Triangles;
 
-            template <class Sample> void Tube(int sides, int rings, Sample sample)
+            template <class Sample> void Tube(int sides, int rings, Sample sample, bool closed = true)
             {
                 for (int i = 0; i <= rings; ++i)
                 {
@@ -50,6 +50,8 @@ namespace hs2::independent
                         Vertices[d].Normal += m;
                     }
                 }
+                if (!closed)
+                    return;
                 auto first = Vertices.size() - size_t(sides + 1) * (rings + 1);
                 for (int i = 0; i <= rings; ++i)
                 {
@@ -162,6 +164,77 @@ namespace hs2::independent
                 count += foreground(x, y) && foreground(W - 1 - x, y);
             return count;
         };
+        // 发型缺件时只提取取景范围和发束间隙。排除卡框及孤立的像素，不保留封面的颜色和图像。
+        int area = 0, gaps[2]{};
+        for (int y = 8; y < 48; ++y)
+        {
+            int row[W + 1]{};
+            for (int x = 0; x < W; ++x)
+                row[x + 1] = row[x] + foreground(x, y);
+            area += row[W - 6] - row[6];
+            if (y < 22)
+                continue;
+            for (int side = 0; side < 2; ++side)
+                for (int x = 12; x < 37; ++x)
+                {
+                    auto sum = [&](int a, int b)
+                    {
+                        return side ? row[W - x - a] - row[W - x - b] : row[x + b] - row[x + a];
+                    };
+                    if (sum(-7, 0) >= 6 && sum(0, 4) == 0 && sum(4, 16) >= 9)
+                    {
+                        ++gaps[side];
+                        break;
+                    }
+                }
+        }
+        float fill = float(area) / (40 * (W - 12));
+        if (fill > .045f && fill < .94f)
+        {
+            hints.PortraitFill = fill;
+            hints.SeparateLocks = std::max(gaps[0], gaps[1]) >= 5;
+        }
+        // 头饰与服装的主色常常不同。只有两侧在相近高度出现相同的鲜明点色，
+        // 且中间没有同色的大块头发，才为缺失的成套头饰生成成对的缎带。
+        struct Accent
+        {
+            Vector3 Color{};
+            int Count[2]{}, SumY[2]{}, Middle = 0;
+        };
+        std::array<Accent, 24> trim{};
+        for (int y = 5; y < 33; ++y)
+            for (int x = 12; x < 84; ++x)
+            {
+                if (!foreground(x, y))
+                    continue;
+                auto c = pixel(x, y);
+                float high = std::max({c.x, c.y, c.z});
+                if (high < 29 || high > 233 || std::min({c.x, c.y, c.z}) > .48f * high)
+                    continue;
+                float hue = std::atan2(1.73205f * (c.y - c.z), 2 * c.x - c.y - c.z);
+                auto &sample = trim[(24 + int(std::round(24 * hue / Tau))) % 24];
+                if (x >= 41 && x < 55)
+                {
+                    ++sample.Middle;
+                    continue;
+                }
+                int side = x < 41 ? 0 : 1;
+                ++sample.Count[side];
+                sample.SumY[side] += y;
+                sample.Color += c;
+            }
+        int pairs = 4;
+        for (auto &sample : trim)
+        {
+            auto [a, b] = sample.Count;
+            int n = std::min(a, b);
+            if (n <= pairs || std::max(a, b) > 3 * n || a + b > 174 || sample.Middle >= n * .72f ||
+                std::abs(float(sample.SumY[0]) / a - float(sample.SumY[1]) / b) > 6)
+                continue;
+            pairs = n;
+            auto c = sample.Color / float(a + b);
+            hints.Ribbon = c * (.85f / std::max({c.x, c.y, c.z}));
+        }
         int arm = 0, span = 0, noise = 0;
         for (int y = 5; y < 42; ++y)
         {
@@ -174,7 +247,7 @@ namespace hs2::independent
                 span = widthAtRow;
             }
         }
-        if (span >= 12 && noise < 15 && arm >= 14 && arm <= 29 && paired(arm, 32, 46) > 8 &&
+        if (span >= 12 && noise < 15 && arm >= 14 && arm <= 32 && paired(arm, 32, 46) > 8 &&
             paired(arm + 14, 12, 29) <= 2)
         {
             int hem = 0, shoulders = 0;
@@ -182,7 +255,7 @@ namespace hs2::independent
                 hem = std::max(hem, paired(y, 6, 26));
             Vector3 sum{};
             int count = 0;
-            for (int y = arm - 12; y < arm - 3; ++y)
+            for (int y = arm - 12; y < arm - (arm >= 29 ? 1 : 3); ++y)
             {
                 shoulders += paired(y, 21, 38);
                 for (int x = 21; x < 38; ++x)
@@ -193,9 +266,23 @@ namespace hs2::independent
                     }
             }
             hints.Hem = Smooth((hem - 6.f) / 10.f);
-            if (shoulders >= 16)
+            if (hints.Hem > 0)
             {
-                hints.Shoulders = Smooth((shoulders - 10.f) / 21.f);
+                float sides[2]{};
+                for (int y = arm + 24; y < arm + 58; ++y)
+                    for (int x = 5; x < W - 5; ++x)
+                    {
+                        if (!foreground(x, y))
+                            continue;
+                        auto shade = pixel(x, y);
+                        float sat = std::max({shade.x, shade.y, shade.z}) - std::min({shade.x, shade.y, shade.z});
+                        sides[x >= W / 2] += Smooth((sat - 54) / 90.f);
+                    }
+                hints.HemBias = std::clamp((sides[0] - sides[1]) * 2.4f / (sides[0] + sides[1] + 6.f), -1.f, 1.f);
+            }
+            if (shoulders >= 15)
+            {
+                hints.Shoulders = Smooth((shoulders - 7.f) / 17.f);
                 hints.SleeveColor = sum / (255.f * count);
                 // 去掉卡片本身的边框。只标记头顶已超出取景范围，且能同时看到左右轮廓的情况。
                 int edge = 0;
@@ -231,6 +318,155 @@ namespace hs2::independent
         return hints;
     }
 
+    // 套装上衣分成衣身、独立领圈和肩带。衣身使用腰、肩的实际高度，领圈只随颈部转动。
+    void BuildBodice(NativeSceneRenderer &renderer, const Rig &rig, const Parameter &upper, const CostumeHints &hints)
+    {
+        Garment panels;
+        auto &rest = rig.Rest;
+        float belt = rest[1].y + .26f, shoulder = rest[Rig::LeftArm].y;
+        float chest = shoulder - 1.05f, neck = rest[3].y;
+        auto bind = [&](Vertex &v)
+        {
+            auto y = v.Position.y;
+            int bone = y < chest + .33f ? 1 : 2;
+            float blend = bone == 1 ? Smooth((y - belt) / 1.13f) : Smooth((y - shoulder + .09f) / .73f);
+            v.Attach(bone);
+            v.Indices[1] = float(bone + 1);
+            v.Weights[0] = 1 - blend;
+            v.Weights[1] = blend;
+        };
+        auto neckline = [&](float x, float z)
+        {
+            float center = std::exp(-17 * x * x);
+            return chest + .68f - .24f * center * std::max(z, 0.f) - .24f * x * x - 1.13f * std::max(-z, 0.f);
+        };
+        auto bodice = [&](float a, float t)
+        {
+            float x = std::sin(a), z = std::cos(a);
+            float hem = belt - .46f - .17f * z;
+            float y = std::lerp(hem, neckline(x, z), t);
+            float waist = Smooth((y - belt + .38f) * 1.58f);
+            float bust = Smooth((y - chest + .76f) * 1.59f);
+            float dip = Smooth((y - chest + .02f) * 1.57f);
+            float radius = 1.295f - .222f * waist + .262f * bust - .062f * dip;
+            float back = -.563f + .211f * waist - .165f * bust - .05f * dip;
+            float front = 1.14f - .194f * waist + .88f * bust - .472f * dip;
+            float facing = std::max(.0f, z);
+            float fullness = (.97f * x * x - .265f * std::exp(-24 * x * x)) * facing * bust;
+            float trim = .024f * Smooth((t - .946f) / .036f);
+            float fold = .019f * std::cos(9 * a + 2.7f * t) * (1 - .64f * bust) +
+                         .013f * std::cos(y * 25 - 4 * x) * (1 - bust);
+            return Vector3{x * (radius + fold + trim), y,
+                           std::lerp(back, front, .5f + .5f * z) + fullness + z * (fold + trim)};
+        };
+        panels.Tube(144, 60,
+                    [&](Vertex &v, float a, float u, int i)
+                    {
+                        float t = i / 60.f;
+                        v.Position = bodice(a, t);
+                        v.UV = {u, .5f * t};
+                        bind(v);
+                    });
+        panels.Tube(96, 28,
+                    [&](Vertex &v, float a, float u, int i)
+                    {
+                        float t = i / 28.f;
+                        float x = std::sin(a), z = std::cos(a);
+                        float flare = Smooth((.49f - t) * 2.08f);
+                        float radius = .523f + .009f * std::cos(6 * a) + .31f * flare;
+                        v.Position = {x * radius, neck + .315f - (.546f + .164f * z + .154f * x * x) * (1 - t),
+                                      .081f + (.549f + .332f * flare + .012f * std::cos(12 * a)) * z};
+                        v.UV = {u, .52f + .191f * t};
+                        bind(v);
+                    });
+        for (float sign : {-1.f, 1.f})
+        {
+            // 从上衣的真实领缘起针，肩带越过锁骨搭在肩峰，后片连回背部。
+            for (int panel = 0; panel < 2; ++panel)
+                panels.Tube(12, 24,
+                            [&](Vertex &v, float a, float u, int i)
+                            {
+                                float t = i / 24.f;
+                                float arc = std::sin(t * Tau * .5f);
+                                float side = panel ? -1.f : 1.f;
+                                auto foot = bodice(sign * (panel ? 2.48f : .653f), .951f);
+                                auto top = Vector3{sign * .79f, shoulder + .39f, -.134f};
+                                v.Position = Lerp(foot, top, t) +
+                                             Vector3{sign * (.11f * arc + .057f * std::sin(a)), .164f * arc,
+                                                     side * ((panel ? .173f : .059f) * arc + .027f * std::cos(a))};
+                                v.UV = {u, .732f + .069f * t};
+                                bind(v);
+                            });
+            if (sign < 0)
+                panels.Tube(12, 28,
+                        [&](Vertex &v, float a, float u, int i)
+                        {
+                            float t = i / 28.f;
+                            float arc = std::sin(t * Tau * .5f);
+                            auto start = Vector3{sign * .464f, neck - .253f, .669f};
+                            auto end = bodice(-sign * .667f, .973f);
+                            v.Position = Lerp(start, end, t) + Vector3{.023f * std::sin(a), .043f * std::cos(a),
+                                                                      .214f * arc + .032f * std::sin(a)};
+                            v.UV = {u, .732f + .069f * t};
+                            bind(v);
+                        });
+            // 斜向腰带错开半层以避免相交处重叠闪烁。
+            panels.Tube(16, 44,
+                        [&](Vertex &v, float a, float u, int i)
+                        {
+                            float t = i / 44.f, theta = sign * (t - .47f) * 2.77f;
+                            float h = .114f + .52f * t + .133f * std::sin(a);
+                            auto p = bodice(theta, h);
+                            float d = .127f + .057f * sign + .041f * std::cos(a);
+                            v.Position = p + Vector3{d * std::sin(theta), 0, d * std::cos(theta)};
+                            v.UV = {u, .82f + .085f * t};
+                            bind(v);
+                        });
+        }
+        panels.Tube(12, 16,
+                    [&](Vertex &v, float a, float u, int i)
+                    {
+                        float t = i / 16.f;
+                        float r = .016f + .153f * std::sin(t * Tau * .5f);
+                        v.Position = {r * std::sin(a), neck - .82f + .53f * t, 1.029f + .78f * r * std::cos(a) - .23f * t};
+                        v.UV = {u, .922f + .068f * t};
+                        bind(v);
+                    });
+        auto fabric = Dye(upper, 0);
+        if (LengthSquared(fabric) < .019f)
+            fabric = {.271f, .271f, .316f};
+        auto silver = Lerp(hints.SleeveColor * 2.9f, {.69f, .73f, .806f}, .63f);
+        panels.Publish(renderer, rig, "high_collar", 1024, 512,
+                       [&](float u, float v)
+                       {
+                           float weave = 1 + .029f * std::cos(2717 * u + 3315 * v);
+                           if (v < .51f)
+                           {
+                               float x = std::abs(u - .5f), t = 2 * v;
+                               float seam = Smooth((.004f - std::abs(x - .123f - .043f * (1 - t))) * 610);
+                               float band = Smooth((t - .875f) * 47);
+                               float edge = Smooth((t - .964f) * 69);
+                               auto dye = fabric * (weave * (1 - .53f * seam) * (.64f + .73f * Smooth(t * 1.62f)));
+                               return Lerp(Lerp(dye, silver * .79f, band), fabric * .31f, edge);
+                           }
+                           if (v < .72f)
+                           {
+                               float x = std::abs(u - .5f);
+                               float dark = Smooth((.047f - x) * 215) * Smooth((v - .54f) * 71);
+                               float edge = Smooth((v - .689f) * 61);
+                               float pattern = .842f + .052f * std::cos(28 * Tau * u) + .038f * std::sin(37 * v);
+                               return Lerp(silver * (pattern * weave), fabric * .49f, std::max(dark, edge));
+                           }
+                           if (v < .81f)
+                               return fabric * (.51f + .17f * std::cos(Tau * u));
+                           if (v < .91f)
+                               return Lerp(fabric * .49f, silver, .24f + .17f * std::sin(6 * Tau * u + v * 6));
+                           return silver * (.89f + .37f * std::cos(6 * Tau * u));
+                       });
+        renderer.Materials.front()->Floats["IndependentGloss"] = .47f;
+        renderer.Materials.front()->Floats["IndependentMetal"] = .31f;
+    }
+
     void BuildSkirt(NativeSceneRenderer &renderer, const Rig &rig, const Parameter &upper, const Parameter &lower,
                     const CostumeHints &hints)
     {
@@ -239,6 +475,10 @@ namespace hs2::independent
         auto trim = Dye(lower, 1);
         auto lining = LengthSquared(hints.Accent) > .01f ? hints.Accent : Lerp(trim, fabric, .42f);
         float hip = rig.Rest[0].y, belt = rig.Rest[1].y + .26f;
+        float volume = Smooth(hints.Hem * 1.55f);
+        // 明色褶边露出较多的一侧略微上提。只取卡面左右两侧的色块比例。
+        float bias = hints.HemBias * volume;
+        fabric = Lerp(fabric, Product(fabric, {.61f, .67f, .82f}), volume);
         auto bind = [&](Vertex &v)
         {
             v.Attach(0);
@@ -258,6 +498,10 @@ namespace hs2::independent
                            float rear = Smooth((.56f - c) / 1.56f);
                            float sweep = .33f * std::sin(a * 3) + .13f * std::cos(a * 4);
                            float length = 2.69f + .38f * layer + 1.43f * rear + sweep;
+                           float apron = Smooth((c - .26f) * 1.61f);
+                           float dip = Smooth((-s - .08f) * 2.8f);
+                           length += volume * (.61f - .41f * rear - .083f * layer) +
+                                     apron * (volume * .44f + bias * (.69f * dip - .24f));
                            float pleat =
                                std::sin(13 * a + .32f * layer + t * .55f) + .43f * std::cos(21 * a - 1.75f * t);
                            float edge = Smooth((t - .62f) / .38f);
@@ -269,15 +513,24 @@ namespace hs2::independent
                            float depth =
                                1.014f - .066f * layer + (1.49f - .095f * layer) * t + .13f * pleat * t + ruffle;
                            float flare = hints.Hem * Smooth((t - .17f) / .83f);
+                           // 翻折的衬层向外卷，内层褶数递增。布料分层错开，侧面也有厚度。
+                           float roll = volume * Smooth((t - .43f) * 1.82f);
+                           float turn = (t - .9f) * 8.8f + .47f * std::sin((12 + 3 * layer) * a + 1.65f * layer);
+                           float lip = layer ? std::sin(turn) : .31f * std::sin(4 * a + turn);
+                           radius += roll * (.245f + .027f * layer + .225f * lip - .38f * apron - .17f * c);
+                           depth += roll * (1.01f + .19f * rear + .31f * lip);
+                           y += roll * (.17f * std::cos(turn) + .15f * std::sin(18 * a + 3 * t + layer));
+                           y += bias * s * roll * (.49f + .24f * c);
                            float lift = Smooth((.73f - t) / .47f);
+                           y += roll * (-.23f * s * s + .063f * c - .11f * sweep);
                            radius += flare * (.57f + .25f * pleat - .25f * lift);
                            depth += flare * (.20f + .24f * rear);
-                           y += flare * (.54f * std::sin(5 * a + 1.03f * layer) - .15f * std::cos(3 * a) - .24f * rear);
+                           y += flare * (.29f * std::sin(5 * a + 1.03f * layer) - .15f * std::cos(3 * a) - .24f * rear);
                            // 自然下垂的手臂落在裙身前侧。收起手腕旁边的两道褶皱，裙边仍然展开。
                            float fold = Smooth(1 - std::abs(c - .60f) * 2.45f) * Smooth((t - .29f) / .45f);
                            radius -= fold * (.26f + .36f * hints.Hem);
                            depth -= fold * (.19f + .34f * hints.Hem);
-                           v.Position = {s * radius, y, (.45f - .43f * t) + c * depth - rear * .64f * t};
+                           v.Position = {s * radius + .114f * bias * roll, y, (.45f - .43f * t) + c * depth - rear * .64f * t};
                            v.UV = {u, .28f * layer + .269f * t};
                            bind(v);
                        });
@@ -291,6 +544,7 @@ namespace hs2::independent
                     float t = 1 - i / 48.f;
                     float across = std::sin(a);
                     float width = (.39f + (1.2f + .25f * hints.Hem) * Smooth(t * 2)) * std::pow(1 - t, .57f);
+                    width *= 1.f - .52f * volume * Smooth((t - .51f) * 4.f);
                     float d = Smooth(t * 1.95f);
                     float wave = .087f * std::sin(6.9f * across + t * 5.3f) + .034f * std::cos(17.6f * across);
                     float bow = .25f * std::sin(t * 8.3f) - hints.Hem * .39f * std::sin(t * 11 + .42f * sign);
@@ -301,6 +555,13 @@ namespace hs2::independent
                         belt - t * (8.12f + .69f * across + .30f * std::cos(3 * across)) + point * (.31f + .69f * fork),
                         -.59f - 2.45f * d - (1.97f + .64f * hints.Hem) * t + width * .5f * across + wave +
                             .12f * std::cos(a)};
+                    // 侧片先从腰后落下，再向外展开。尾端随布宽逐渐收束，避免形成两个圆筒。
+                    float train = .5f - .5f * std::cos(t * Tau * .5f);
+                    float ripple = std::cos(across * 5.6f + .7f * sign);
+                    float spread = .28f * std::sin(5.62f * t) + train * (1.19f + .91f * across);
+                    v.Position.x += sign * volume * (spread - d * 1.27f - bow * .23f + .57f * across * t);
+                    v.Position.y -= volume * (train * (.84f + .71f * ripple) - t * (.55f + .13f * across));
+                    v.Position.z -= volume * (.96f * Smooth(2.f * t) - .18f * train + .42f * ripple * width);
                     v.UV = {u, .854f + .054f * t};
                     bind(v);
                 });
@@ -321,8 +582,10 @@ namespace hs2::independent
                 if (v >= .848f && v < .913f)
                 {
                     float t = std::clamp((v - .854f) / .054f, 0.f, 1.f);
-                    auto tone = Lerp(fabric * .84f, hints.SleeveColor * 1.87f, hints.Hem * Smooth(t * 2.3f));
-                    auto end = Lerp(fabric, lining, .16f);
+                    auto tone = Lerp(fabric * .84f, hints.SleeveColor * 1.69f, hints.Hem * Smooth(t * 2.3f));
+                    float crease = std::abs(std::cos(Tau * u));
+                    tone = tone * (1 - volume * (.31f * Smooth((crease - .75f) * 4) + .08f * t));
+                    auto end = Lerp(fabric, lining, .16f - .046f * volume);
                     float ridge = .81f + .17f * std::cos(6 * Tau * u + 3 * t);
                     return Lerp(tone, end, Smooth((t - .46f) * 1.9f)) * ridge;
                 }
@@ -342,10 +605,17 @@ namespace hs2::independent
                 {
                     float edge = Smooth((t - .89f + wave) / .07f);
                     side = Lerp(side, Lerp(fabric * .78f, lining * .86f, edge), hints.Hem * (v < .28f ? .83f : .70f));
+                    float roll = .43f + .46f * std::sin(t * 22 + wave * 3 + u * Tau * 4);
+                    auto folds = Lerp(lining * .13f, lining * 1.27f, Smooth(roll));
+                    float scallop = Smooth((t - .86f + .08f * std::cos(u * Tau * 13)) * 7.6f);
+                    float facing = Smooth((std::cos(Tau * (u - .5f)) - .12f) * 2);
+                    float fold = Smooth((t - .69f) * 5);
+                    side = Lerp(side, v < .28f ? Lerp(fabric, folds, scallop * (.38f + .51f * facing)) : folds,
+                                volume * fold);
                 }
                 auto color = side * (bright * (v < .28f ? .94f : shadow)) + Vector3{.02f, .022f, .036f};
                 float stitch = Smooth(1 - std::abs(t - .956f) * 112);
-                return Lerp(color, trim, stitch * .43f);
+                return Lerp(color, trim, stitch * (.43f - .31f * volume));
             });
         renderer.Materials.front()->Floats["IndependentMetal"] = .12f;
         renderer.Materials.front()->Floats["IndependentGloss"] = .39f;
@@ -371,11 +641,16 @@ namespace hs2::independent
                                  float edge = Smooth((t - .19f) / .81f);
                                  float ridge = std::pow(std::abs(std::cos(4 * angle)), 6.f);
                                  float bend = std::sin(Tau * .5f * t);
-                                 float run = 1.58f + .24f * layer - 1.13f * t + edge * (.77f - .51f * layer) * wing -
-                                             .39f * wing * bend;
+                                 float run = 1.57f + .35f * layer - .69f * t + edge * (.63f - .64f * layer) * wing -
+                                             .18f * wing * bend;
+                                 run += hints.Shoulders * (.18f * bend + .094f * ridge - .099f * t) +
+                                        edge * wing * (.12f * c + .23f * s * s);
+                                 run += .22f * wing - .13f * t + .14f * bend - .08f * layer;
                                  float radius =
-                                     .45f + .23f * edge + (1.03f - layer * .32f) * wing * edge + .053f * ridge;
-                                 radius += bend * (.16f + .26f * wing * layer);
+                                     .515f + .14f * edge + (1.13f - layer * .27f) * wing * edge + .043f * ridge;
+                                 radius += bend * (.18f + .37f * wing * layer) - .22f * edge * wing * layer;
+                                 radius += wing * (.35f + .29f * edge) + .14f * bend;
+                                 radius *= c < 0 ? 1 + .23f * c : 1;
                                  v.Position = origin + along * run + up * (radius * c) + forward * (radius * s);
                                  v.UV = {u, (layer + t * .975f) * .5f};
                                  v.Attach(arm);
@@ -385,10 +660,10 @@ namespace hs2::independent
                         [&](float u, float v)
                         {
                             float t = std::fmod(v, .5f) / .4875f;
-                            float seam = Smooth((t - .83f) / .12f) + Smooth((.2f - t) / .1f);
+                            float seam = Smooth((t - .903f) / .088f) + Smooth((.33f - t) / .12f);
                             float fold = std::cos(u * Tau * 4 + t);
-                            auto shade = hints.SleeveColor * ((v < .5f ? 2.89f : 1.37f) + .24f * fold);
-                            return Lerp(shade, hints.SleeveColor * .32f, seam);
+                            auto shade = hints.SleeveColor * ((v < .5f ? 2.19f : 1.03f) + .17f * fold);
+                            return Lerp(shade, hints.SleeveColor * .34f, seam);
                         });
         renderer.Materials.front()->Floats["IndependentGloss"] = .47f;
         renderer.Materials.front()->Floats["IndependentMetal"] = .32f;
@@ -409,10 +684,10 @@ namespace hs2::independent
                       [&](Vertex &v, float a, float u, int i)
                       {
                           float t = i / 32.f;
-                          float edge = .177f * std::pow(1 - t, .80f) + .005f;
-                          float x = .56f + .26f * std::sin(2.95f * t) + .08f * t;
-                          auto center = point(x, .94f + 1.13f * t, -.04f + .24f * t);
-                          auto axis = Unit(Vector3{side * (.767f * std::cos(2.95f * t) + .08f), 1.13f, .24f});
+                          float edge = .128f * std::pow(1 - t, .86f) + .006f;
+                          float x = .598f + .385f * std::sin(3.26f * t) - .009f * t;
+                          auto center = point(x, .85f + 1.49f * t, .04f + .14f * t);
+                          auto axis = Unit(Vector3{side * (1.255f * std::cos(3.26f * t) - .009f), 1.49f, .14f});
                           auto tangent = Unit(Cross(axis, {0, 0, 1}));
                           v.Position =
                               center + (tangent * std::sin(a) + Cross(tangent, axis) * std::cos(a)) * (edge * scale);
@@ -424,11 +699,11 @@ namespace hs2::independent
                           [&](Vertex &v, float a, float u, int i)
                           {
                               float t = i / 10.f;
-                              float radius = .20f - .19f * t;
-                              float y = .98f + .28f * band + .28f * t;
+                              float radius = .132f - .122f * t;
+                              float y = 1.f + .223f * band + .228f * t;
                               v.Position =
-                                  point(.67f + .34f * t + radius * std::sin(a), y - .40f * radius * std::sin(a),
-                                        .011f + .025f * band + radius * std::cos(a));
+                                  point(.731f + .398f * t + radius * std::sin(a), y - .40f * radius * std::sin(a),
+                                        .144f + .111f * band + radius * std::cos(a));
                               v.UV = {u, .73f + .25f * t};
                               v.Attach(Rig::Head);
                           });
@@ -445,11 +720,309 @@ namespace hs2::independent
         renderer.Materials.front()->Floats["IndependentMetal"] = .37f;
     }
 
-    void BuildPleatedSkirt(NativeSceneRenderer &renderer, const Rig &rig, std::shared_ptr<const GpuTextureData> pattern)
+    // 估算成对缎带的主色，在独立头模耳后的弧面上布置花形发簪。
+    // 整套预制件的挂点可能远低于头部。将中心限制在发帽内，仍保留卡内的局部旋转和缩放。
+    void BuildHairPins(NativeSceneRenderer &renderer, const Rig &rig, const Parameter &accessory,
+                       const CostumeHints &hints, float scale)
+    {
+        Garment pins;
+        auto root = rig.Rest.at(Rig::Head);
+        auto offset = AccessoryPosition({}, accessory);
+        auto mount = root + Vector3{std::clamp(offset.x, -.14f, .14f), std::clamp(offset.y, -.05f, .05f),
+                                    std::clamp(offset.z, -.16f, .16f)} * scale;
+        for (float side : {-1.f, 1.f})
+        {
+            auto emit = [&](Vertex &v, Vector3 p, float u, float t)
+            {
+                p.x *= side;
+                v.Position = mount + (AccessoryPosition(p, accessory) - offset) * scale;
+                v.Attach(Rig::Head);
+                v.UV = {u, t};
+            };
+            // 环形发扣包住后部发束。环面与两侧花结使用相同的头部骨骼和挂点变换。
+            pins.Tube(18, 32,
+                      [&](Vertex &v, float a, float u, int i)
+                      {
+                          float t = i / 32.f;
+                          float b = .5f * Tau * t, band = .155f + .009f * std::cos(4 * a);
+                          float x = (.404f + band * std::cos(a)) * std::sin(b);
+                          float y = 1.766f + (.345f + band * std::cos(a)) * std::cos(b);
+                          float z = -.79f + band * std::sin(a) + .13f * std::cos(b);
+                          emit(v, {x, y, z}, u, .906f + .064f * t);
+                      });
+            // 缎带截面随曲线一起转动。带尾的两端保持宽度，沿斜切边收口。
+            for (int fold = 0; fold < 3; ++fold)
+                pins.Tube(24, 36,
+                          [&](Vertex &v, float a, float u, int i)
+                          {
+                              float t = i / 36.f, bow = std::sin(.5f * Tau * t);
+                              float edge = std::sin(a), depth = std::cos(a);
+                              float width = fold == 0 ? .123f : (fold == 1 ? .073f : .010f);
+                              float roll = edge * width * (.4f + .6f * Smooth(t * 1.87f));
+                              float pleat = (fold ? .015f : .037f) * std::sin(3 * a) * bow;
+                              float x = .541f + (.433f + .081f * fold) * t + .093f * bow;
+                              float y = 1.524f - (.43f + .32f * fold) * t - .122f * t * t;
+                              float z = -.427f - (.643f + .18f * fold) * t + .036f * bow;
+                              x += (.016f + (fold ? .01f : .097f) * bow) * depth + .695f * roll;
+                              y += .81f * roll + pleat;
+                              z -= (.62f + .21f * fold) * roll - .032f * depth;
+                              float stripe = fold == 1 ? .301f : 0.f;
+                              emit(v, {x, y, z}, u, stripe + .27f * t);
+                          });
+            // 花托和流苏。花瓣从深色的内褶过渡到浅色边缘，金色细圈扣住穗头。
+            for (float size : {1.f, .65f})
+            {
+                auto center = size == 1 ? Vector3{.789f, 1.241f, -.403f} : Vector3{.804f, .947f, -.405f};
+                for (int petal = 0; petal < 6; ++petal)
+                    pins.Tube(18, 17,
+                              [&](Vertex &v, float a, float u, int i)
+                              {
+                                  float b = Tau * (petal + .24f) / 6.f;
+                                  float t = i / 17.f, r = .256f * t;
+                                  float arch = std::sqrt(std::max(0.f, 4.f * t * (1 - t)));
+                                  float width = arch * (.035f + .092f * t) * std::sin(a);
+                                  float curl = arch * .033f * std::cos(a) + .025f * std::sin(Tau * t);
+                                  Vector3 p{curl, r * std::cos(b) - width * std::sin(b),
+                                            r * std::sin(b) + width * std::cos(b)};
+                                  emit(v, center + p * size, u, .6f + .21f * t);
+                              });
+                pins.Tube(16, 12,
+                          [&](Vertex &v, float a, float u, int i)
+                          {
+                              float t = i / 12.f;
+                              float r = .046f * std::sin(t * .5f * Tau);
+                              Vector3 p{.049f + .036f * std::cos(t * .5f * Tau), r * std::cos(a), r * std::sin(a)};
+                              emit(v, center + p * size, u, .847f + t * .038f);
+                          });
+                auto cord = size == 1 ? Vector3{.473f, .865f, -.832f} : Vector3{.731f, .8f, -.398f};
+                auto knot = size == 1 ? Vector3{.57f, 1.357f, -.466f} : center;
+                pins.Tube(12, 12,
+                          [&](Vertex &v, float a, float u, int i)
+                          {
+                              float t = i / 12.f;
+                              Vector3 p{.028f * std::cos(a), 0, .028f * std::sin(a) - .066f * std::sin(.5f * Tau * t)};
+                              emit(v, Lerp(knot, cord, t) + p * size, u, .922f + .04f * t);
+                          });
+                pins.Tube(20, 16,
+                          [&](Vertex &v, float a, float u, int i)
+                          {
+                              float t = i / 16.f;
+                              float r = .034f * size * (.78f + 1.79f * t + .16f * std::sin(9 * a));
+                              Vector3 p{r * std::cos(a), -.257f * size * t, r * std::sin(a) - .025f * t};
+                              emit(v, cord + p, u, t < .15f ? .87f : .91f + t * .059f);
+                          });
+            }
+        }
+        pins.Publish(renderer, rig, "ribbon_pins", 256, 512,
+                     [&](float u, float v)
+                     {
+                         float pleat = .84f + .27f * std::cos(3 * Tau * u) + .078f * std::cos(43 * Tau * u);
+                         auto silk = Vector3{.83f, .82f, .904f};
+                         if (v > .897f)
+                             return silk * (pleat * (.29f + .33f * std::abs(std::cos(5 * Tau * u))));
+                         if (v > .83f)
+                             return Vector3{.81f, .707f, .283f} * pleat;
+                         if (v > .584f)
+                             return silk * (pleat * (.183f + .94f * Smooth(23 * (v - .661f))));
+                         float piping = .88f + .117f * std::cos(2 * Tau * u);
+                         if (v > .287f)
+                             return silk * (piping * (.45f + .428f * Smooth(4 * (v - .32f))));
+                         return hints.Ribbon * (pleat * (.37f + .578f * Smooth(v * 4.2f)));
+                     });
+        renderer.Materials.front()->Floats["IndependentGloss"] = .21f;
+        renderer.Materials.front()->Floats["IndependentMetal"] = .29f;
+    }
+
+    void BuildHeadpiece(NativeSceneRenderer &renderer, const Rig &rig, const Parameter &accessory, float scale)
+    {
+        Garment item;
+        auto id = accessory.Int("id");
+        auto key = accessory.String("parentKey");
+        auto center = rig.Rest.at(Rig::Head);
+        auto origin = key == "N_Hitai"       ? Vector3{0, .584f, id == 17 ? .806f : 1.03f}
+                      : key == "N_Nose"      ? Vector3{0, .06f, 1.04f}
+                      : key == "N_Head_top"  ? Vector3{0, id == 17 ? 1.54f : 1.46f, .13f}
+                      : key == "N_Hair_pony" ? Vector3{0, 1.248f, -.121f}
+                                             : Vector3{0, .10f, .14f};
+        auto emit = [&](Vertex &v, Vector3 p, float u, float t)
+        {
+            auto local = AccessoryPosition(p, accessory);
+            if (key == "N_Head_top" && id == 17)
+                local.x *= .88f;
+            v.Position = center + (origin + local) * scale;
+            v.UV = {u, t};
+            v.Attach(Rig::Head);
+        };
+        const char *name = "pearl";
+        if (id == 4)
+        {
+            name = "headband";
+            // 椭圆发箍的内侧藏在耳后，顶端压住头发。两条卷边与中间布带共用一个截面。
+            item.Tube(24, 72,
+                      [&](Vertex &v, float a, float, int i)
+                      {
+                          float angle = (i / 72.f - .5f) * 3.28f;
+                          float r = .021f * std::cos(a);
+                          float w = .099f * std::sin(a);
+                          emit(v, {(.854f + r) * std::sin(angle), (1.47f + r) * std::cos(angle) + .145f, .079f + w},
+                               i / 72.f, .5f + .49f * std::sin(a));
+                      });
+        }
+        else if (id == 39)
+        {
+            name = "pointed_ears";
+            for (float side : {-1.f, 1.f})
+                item.Tube(56, 40,
+                          [&](Vertex &v, float a, float u, int i)
+                          {
+                              // 耳根向内收进发帽，耳尖向外倾斜。耳廓前缘微卷，耳窝内凹。
+                              float t = i / 40.f;
+                              float s = side * std::sin(a), c = std::cos(a);
+                              float tip = 1 - t;
+                              float width = .475f * std::pow(tip, .69f);
+                              float outer = .965f - .285f * tip * tip - .047f * (1.f - std::sqrt(std::min(1.f, 13.f * tip)));
+                              float x = outer + width * (s - 1);
+                              float cup = Smooth((c - .38f) * 2.6f) * Smooth((s + .51f) * 3.6f);
+                              float z = -.096f + .29f * tip + width * (.65f * c - .82f * s - .31f * cup);
+                              float y = -.582f + 1.069f * t + .092f * width * c - .063f * t * t;
+                              emit(v, {side * x, y, z}, side > 0 ? u : 1.f - u, t);
+                          });
+        }
+        else if (id == 7)
+        {
+            name = "hair_ribbon";
+            // 发绳固定在一侧的环底。先在带结的局部平面折叠布带，再使用卡内两层移动和缩放。
+            auto fold = [&](Vertex &v, float x, float y, float z, float u, float t)
+            {
+                emit(v, {x - .29f, .5f * y + .8660254f * z, -.8660254f * y + .5f * z}, u, t);
+            };
+            for (float side : {-1.f, 1.f})
+            {
+                item.Tube(28, 32,
+                          [&](Vertex &v, float a, float u, int i)
+                          {
+                              float t = i / 32.f;
+                              float end = std::sqrt(Smooth((1 - t) * 8.f));
+                              float pleat = std::sin(Tau * .5f * t) * std::cos(2 * a);
+                              float x = .045f + .666f * t + .067f * t * std::sin(a) * end;
+                              float y = .056f * t + (.063f + .195f * t) * std::sin(a) * end;
+                              float z = (.062f + .066f * t) * std::cos(a) * end + .066f * pleat + .061f * t * t;
+                              fold(v, side * x, y, z, u, t);
+                          });
+                item.Tube(16, 24,
+                          [&](Vertex &v, float a, float u, int i)
+                          {
+                              float t = i / 24.f;
+                              float edge = std::sin(a);
+                              float x = .07f + .74f * t + .036f * t * edge;
+                              float y = -.254f * t * t + (.042f + .015f * t) * edge;
+                              float z = -.063f - .128f * t + .021f * std::cos(a);
+                              fold(v, side * x, y, z, u, t);
+                          });
+            }
+            item.Tube(24, 16,
+                      [&](Vertex &v, float a, float u, int i)
+                      {
+                          float t = i / 16.f;
+                          float r = .081f * std::sqrt(Smooth(std::min(t, 1 - t) * 7));
+                          fold(v, .29f * (t - .5f), r * std::sin(a), .059f + r * std::cos(a), u, t);
+                      });
+        }
+        else if (id == 106)
+        {
+            name = "snowflake";
+            // 六片冰晶均由主枝和两对侧枝构成，两个配饰槽可用各自的角度叠加。
+            for (int branch = 0; branch < 6; ++branch)
+            {
+                float a = Tau * branch / 6;
+                Vector3 axis{std::sin(a), std::cos(a), 0}, cross{std::cos(a), -std::sin(a), 0};
+                for (int j = -2; j <= 2; ++j)
+                    item.Tube(8, 8,
+                              [&](Vertex &v, float b, float u, int i)
+                              {
+                                  float t = i / 8.f;
+                                  float along = j == 0 ? t : .14f + .19f * std::abs(j) + .24f * t;
+                                  float side = j == 0 ? 0.f : std::copysign(.20f * t, float(j));
+                                  float r = (j == 0 ? .061f : .04f) * (1.03f - t * t);
+                                  emit(v,
+                                       axis * along + cross * (side + r * std::sin(b)) + Vector3{0, 0, r * std::cos(b)},
+                                       u, t);
+                              });
+            }
+        }
+        else
+        {
+            bool cone = id == 20;
+            if (cone)
+                name = "cone";
+            item.Tube(32, 20,
+                      [&](Vertex &v, float a, float u, int i)
+                      {
+                          float t = i / 20.f;
+                          float b = Tau * .5f * (t - .5f);
+                          float size = key == "N_Head_top" ? .39f : key == "N_Hitai" ? .43f : .5f;
+                          float r = cone ? .5f * (1 - t) : size * std::cos(b);
+                          emit(v, {r * std::sin(a), cone ? t - .5f : size * std::sin(b), r * std::cos(a)}, u, t);
+                      });
+        }
+        auto primary = Color(ItemAt(accessory.Get("colorInfo"), 0).Get("color"));
+        auto secondary = Color(ItemAt(accessory.Get("colorInfo"), 1).Get("color"), primary);
+        int pixels = id == 39 ? 384 : 96;
+        item.Publish(renderer, rig, name, pixels, pixels,
+                     [&](float u, float v)
+                     {
+                         if (id == 7)
+                         {
+                             float satin = .973f + .071f * std::cos(Tau * 3 * u) + .066f * std::sin(Tau * v);
+                             return Vector3{primary.x, primary.y * 1.05f, primary.z} * satin;
+                         }
+                         if (id == 39)
+                         {
+                             float x = (u - .5f) * 5.8f;
+                             float edging = .685f - .198f * Smooth(v);
+                             float cavity = Smooth((x + .31f + .027f * std::sin(231.f * v)) * 16) * Smooth((edging + .49f - x) * 17) *
+                                            Smooth((.952f - v) * 22);
+                             float strand = v + .37f * x + .06f * std::sin(5.f * v + 2.f * x);
+                             float noise = .66f * std::sin(277 * strand + 5 * std::sin(42 * x + 94 * v)) +
+                                           .34f * std::sin(631 * strand + 9 * x);
+                             float depth = Smooth((.63f - x + .25f * noise) * 1.09f);
+                             auto velvet = Vector3{primary.x, primary.y, primary.z} * (1.01f + .022f * noise);
+                             auto lining = Vector3{secondary.x, secondary.y, secondary.z};
+                             lining = Product(lining, Lerp({1.f, .97f, 1.f}, {.55f, .53f, .64f}, depth));
+                             return Lerp(velvet, lining * (.96f + .094f * noise), cavity);
+                         }
+                         float seam = .71f * Smooth((std::abs(v - .5f) - .41f) * 24);
+                         return Lerp(Vector3{primary.x, primary.y, primary.z},
+                                     Vector3{secondary.x, secondary.y, secondary.z}, seam) *
+                                (.91f + .048f * std::cos(Tau * 23 * u) + .021f * std::sin(Tau * 32 * v));
+                     });
+        auto &mat = renderer.Materials.front()->Floats;
+        auto &finish = ItemAt(accessory.Get("colorInfo"), 0);
+        mat["IndependentGloss"] = std::clamp(finish.Float("glossPower", .5f), 0.f, 1.f);
+        mat["IndependentMetal"] = std::clamp(finish.Float("metallicPower", .05f), 0.f, 1.f);
+    }
+
+    bool PleatedSkirtHidden(std::span<const MaterialEdit> edits)
+    {
+        // 部分卡关闭两种裙片状态，用内层服装做外观。只关闭其中一个不能推断整条裙子都不可见。
+        bool a = true, b = true;
+        for (const auto &edit : edits)
+            if (edit.Kind == "renderer" && edit.ObjectType == 1 && edit.Slot == 1 && edit.Property.empty())
+            {
+                if (edit.Name == "o_bot_skirt_sailormini_a")
+                    a = edit.Number != 0;
+                if (edit.Name == "o_bot_skirt_sailormini_b")
+                    b = edit.Number != 0;
+            }
+        return !a && !b;
+    }
+
+    void BuildPleatedSkirt(NativeSceneRenderer &renderer, const Rig &rig,
+                           std::shared_ptr<const GpuTextureData> pattern, const Parameter &garment)
     {
         Garment skirt;
-        const float waist = rig.Rest[0].y + .71f;
-        const float length = 1.76f + .17f * (rig.Rest[0].y - 9.f);
+        const float waist = rig.Rest[0].y + .73f;
+        const float length = 1.70f + .17f * (rig.Rest[0].y - 9.f);
         // 腰头连接十六道连续的折裥。每一道左边都有一条接缝，对应人物卡内裙片图集的分栏。
         skirt.Tube(16 * 16, 36,
                    [&](Vertex &v, float a, float u, int i)
@@ -458,7 +1031,7 @@ namespace hs2::independent
                        float fold = .5f + .5f * std::cos(Tau * 16 * u);
                        float depth = Smooth((t - .15f) * 1.65f) * (.078f - .19f * std::pow(fold, 3.f));
                        float x = std::sin(a), z = std::cos(a);
-                       float width = 1.34f + .31f * Smooth(t * 1.31f) + .095f * t;
+                       float width = 1.26f + .39f * Smooth(t * 1.31f) + .095f * t;
                        float radius = 1.038f + .25f * Smooth(t * 1.56f) + depth;
                        v.Position = {x * (width + depth), waist - length * t + .066f * x * x + .019f * fold * t,
                                      -.112f + .21f * (1 - t) + z * radius};
@@ -468,14 +1041,203 @@ namespace hs2::independent
                        v.Weights[0] -= v.Weights[1];
                        v.Indices[1] = 1;
                    });
-        skirt.Publish(renderer, rig, "pleated_skirt", 1, 1,
-                      [](float, float)
+        auto fabric = Dye(garment, 0), trim = Dye(garment, 1);
+        skirt.Publish(renderer, rig, "pleated_skirt", 1, pattern ? 1 : 512,
+                      [&](float, float y)
                       {
-                          return Vector3{1, 1, 1};
+                          float band = Smooth((.017f - std::abs(y - .35f)) * 350);
+                          return fabric + (trim - fabric) * band;
                       });
-        renderer.Diffuse = std::move(pattern);
-        renderer.Materials.front()->Floats["IndependentMetal"] = .03f;
-        renderer.Materials.front()->Floats["IndependentGloss"] = .29f;
+        if (pattern)
+        {
+            renderer.Diffuse = std::move(pattern);
+            renderer.Materials.front()->Floats["IndependentMetal"] = .03f;
+            renderer.Materials.front()->Floats["IndependentGloss"] = .29f;
+        }
+    }
+
+    // 贴花图集有大片全透明的留白。只截取当前图案及两像素的过滤边界，
+    // 不能把整张高分辨率替换图长期留在渲染器里。
+    std::shared_ptr<const GpuTextureData> CutPatch(const GpuTextureData &atlas)
+    {
+        int w = atlas.Width, h = atlas.Height;
+        if (atlas.Format != 4 || w < 1 || h < 1 || w > 8192 || h > 8192 || atlas.Bytes.size() < size_t(w) * h * 4)
+            return {};
+        int x0 = w, y0 = h, x1 = 0, y1 = 0;
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x)
+                if (atlas.Bytes[(y * w + x) * 4 + 3] > 8)
+                {
+                    x0 = std::min(x0, x);
+                    y0 = std::min(y0, y);
+                    x1 = std::max(x1, x + 1);
+                    y1 = std::max(y1, y + 1);
+                }
+        if (x1 <= x0 || y1 <= y0 || x1 - x0 > w * .65f || y1 - y0 > h * .65f ||
+            x1 - x0 > 8 * (y1 - y0) || y1 - y0 > 3 * (x1 - x0))
+            return {};
+        x0 = std::max(0, x0 - 2);
+        y0 = std::max(0, y0 - 2);
+        auto patch = std::make_shared<GpuTextureData>();
+        patch->Width = std::min(w, x1 + 2) - x0;
+        patch->Height = std::min(h, y1 + 2) - y0;
+        patch->Format = 4;
+        patch->Name = "patch";
+        patch->Srgb = true;
+        patch->WrapU = patch->WrapV = 1;
+        size_t stride = patch->Width * 4;
+        patch->Bytes.resize(stride * patch->Height);
+        for (int y = 0; y < patch->Height; ++y)
+            std::memcpy(patch->Bytes.data() + stride * y, atlas.Bytes.data() + 4 * ((y0 + y) * w + x0), stride);
+        return patch;
+    }
+
+    bool BuildPatch(NativeSceneRenderer &renderer, const Rig &rig, const Parameter &accessory, float headScale,
+                    std::shared_ptr<const GpuTextureData> patch)
+    {
+        if (!patch || patch->Width < 1 || patch->Height < 1)
+            return false;
+        auto key = accessory.String("parentKey");
+        bool knee = key == "N_Knee_L" || key == "N_Knee_R";
+        bool head = key == "N_Head_top";
+        int bone = knee ? (key.ends_with("_L") ? Rig::RightArm : Rig::LeftArm) + 4 : head ? Rig::Head : 0;
+        auto move = AccessoryPosition({}, accessory);
+        auto axis = [&](Vector3 v) { return AccessoryPosition(v, accessory) - move; };
+        auto x = axis({1, 0, 0}), y = axis({0, 1, 0});
+        float scale = head ? headScale : 1.f;
+        // 贴片的局部 Z 轴是固定面法线。使用人物卡的两个变换层，翻转图案时仍贴着表面。
+        auto n = Unit(axis({0, 0, 1}), {0, 0, 1});
+        Vector3 center;
+        float width;
+        if (head)
+        {
+            center = Vector3{0, 1.40f, .26f} + move + n * .444f;
+            width = .541f;
+        }
+        else if (knee)
+        {
+            center = {move.x, move.y + .087f, .047f - move.z};
+            width = .59f;
+        }
+        else
+        {
+            center = Vector3{0, 1.32f, .48f} + move + n * .384f;
+            width = .34f;
+        }
+        float height = width * float(patch->Height) / patch->Width;
+        if (!std::isfinite(height) || height > 2 || height < .04f)
+            return false;
+        Garment badge;
+        badge.Tube(24, 12,
+                   [&](Vertex &v, float, float u, int i)
+                   {
+                       float t = i / 12.f;
+                       float dx = (.5f - u) * width;
+                       float bend = dx * dx * (knee ? 1.07f : .32f);
+                       auto local = center + x * dx + y * ((.5f - t) * height) - n * bend;
+                       v.Position = rig.Rest.at(bone) + local * scale;
+                       v.UV = {u, t};
+                       v.Attach(bone);
+                   }, false);
+        badge.Publish(renderer, rig, "card_patch", 1, 1, [](float, float) { return Vector3{1, 1, 1}; });
+        renderer.Diffuse = std::move(patch);
+        auto &material = *renderer.Materials.front();
+        material.Colors["_Color"] = Color(ItemAt(accessory.Get("colorInfo"), 0).Get("color"));
+        material.Floats["IndependentMetal"] = 0;
+        material.Floats["IndependentGloss"] = knee ? .12f : .32f;
+        material.Floats["IndependentCutoff"] = .43f;
+        return true;
+    }
+
+    void BuildArmband(NativeSceneRenderer &renderer, const Rig &rig, const Parameter &accessory)
+    {
+        int arm = accessory.String("parentKey").ends_with("_R") ? Rig::LeftArm : Rig::RightArm;
+        auto upper = rig.Rest.at(arm + 1) - rig.Rest.at(arm);
+        auto center = rig.Rest[arm] + upper * .48f;
+        auto down = Unit(upper, {0, -1, 0});
+        auto outside = Unit(Cross({0, 0, 1}, down), {1, 0, 0});
+        auto front = Cross(down, outside);
+        Garment band;
+        band.Tube(64, 16,
+                  [&](Vertex &v, float a, float u, int i)
+                  {
+                      float t = i / 16.f;
+                      float edge = std::abs(t - .5f);
+                      float r = .014f * Smooth((edge - .32f) * 9) - .041f * Smooth((edge - .43f) * 15);
+                      auto local = AccessoryPosition({(.475f + r) * std::sin(a), .71f * (.5f - t),
+                                                      (.568f + r) * std::cos(a)}, accessory);
+                      v.Position = center + outside * local.x - down * local.y + front * local.z;
+                      v.UV = {u, t};
+                      v.Attach(arm);
+                  });
+        auto tint = Color(ItemAt(accessory.Get("colorInfo"), 0).Get("color"));
+        band.Publish(renderer, rig, "armband", 256, 96,
+                     [&](float u, float v)
+                     {
+                         float thread = .068f * std::cos(Tau * (53 * u + 47 * v));
+                         float edge = Smooth((std::abs(v - .5f) - .36f) * 27);
+                         return Vector3{tint.x, tint.y * .72f, tint.z * .74f} * (.96f + thread - .31f * edge);
+                     });
+        renderer.Materials.front()->Floats["IndependentMetal"] = .17f;
+        renderer.Materials.front()->Floats["IndependentGloss"] = .54f;
+    }
+
+    void BuildShoulderBag(NativeSceneRenderer &renderer, const Rig &rig, const Parameter &accessory)
+    {
+        // 软包以肩线和腰线共同定高，背带固定在肩头，包身随躯干弯曲。
+        float side = accessory.String("parentKey").ends_with("_L") ? -1.f : 1.f;
+        auto shoulder = rig.Rest.at(side < 0 ? Rig::RightArm : Rig::LeftArm);
+        float height = std::clamp(shoulder.y - rig.Rest[0].y, 3.5f, 5.6f);
+        Garment bag;
+        bag.Tube(56, 72,
+                 [&](Vertex &v, float a, float u, int i)
+                 {
+                     float t = i / 72.f;
+                     float edge = std::max(0.f, std::abs(t - .5f) - .424f) / .076f;
+                     float radius = std::sqrt(std::max(.0001f, 1 - edge * edge));
+                     if (i == 0 || i == 72)
+                         radius = .001f;
+                     float sx = std::sin(a), sz = std::cos(a);
+                     auto corner = [](float x) { return std::copysign(std::pow(std::abs(x), .45f), x); };
+                     float x = .85f * corner(sx) * radius, y = (.5f - t) * height * .807f;
+                     float z = .74f * corner(sz) * radius;
+                     auto local = AccessoryPosition({x, y * .85f + z * .53f, z * .85f - y * .53f}, accessory);
+                     v.Position = {side * (.43f + .36f * t) + local.x, shoulder.y - height * .446f + local.y,
+                                   shoulder.z - 1.52f + local.z};
+                     v.UV = {u, t};
+                     v.Attach(2);
+                     v.Weights[1] = Smooth((t - .33f) * 1.48f);
+                     v.Indices[1] = 1;
+                     v.Weights[0] -= v.Weights[1];
+                 });
+        bag.Tube(16, 48,
+                 [&](Vertex &v, float a, float u, int i)
+                 {
+                     float t = i / 48.f;
+                     auto local = AccessoryPosition({.26f * std::cos(a), .054f * std::sin(a), 0}, accessory);
+                     v.Position = shoulder + local + Vector3{side * (-.13f - .45f * t),
+                                                           .59f - 4.6f * (t - .41f) * (t - .41f),
+                                                           .85f - 2.97f * t};
+                     v.UV = {u, .97f};
+                     v.Attach(2);
+                 });
+        auto color = [&](int i)
+        {
+            auto c = Color(ItemAt(accessory.Get("colorInfo"), i).Get("color"));
+            return Product({c.x, c.y, c.z}, {.64f, .63f, .72f});
+        };
+        auto canvas = color(0), tape = color(1);
+        bag.Publish(renderer, rig, "shoulder_bag", 512, 512,
+                    [&](float u, float t)
+                    {
+                        float grain = .036f * std::cos((u * 192 + t * 183) * Tau);
+                        float rib = std::min(std::abs(t - .265f), std::abs(t - .67f));
+                        float trim = std::abs(std::sin(Tau * (2 * u + .125f)));
+                        return Lerp(canvas * (.82f + grain - .17f * Smooth((.12f - trim) * 11)), tape,
+                                    Smooth((.039f - rib) * 135.f));
+                    });
+        renderer.Materials.front()->Floats["IndependentMetal"] = .074f;
+        renderer.Materials.front()->Floats["IndependentGloss"] = .16f;
     }
 
     void BuildVisor(NativeSceneRenderer &renderer, const Rig &rig, const Parameter &accessory, float scale)
@@ -499,7 +1261,7 @@ namespace hs2::independent
                          r -= i == 30 ? .008f : .069f;
                      float x = .865f * std::sin(a) * r;
                      float z = 1.054f * std::cos(a) * r;
-                     float y = .32f + (.29f + .20f * std::cos(a)) * (1 - t) + .155f * z - .044f * x * x;
+                     float y = .34f + (.29f + .20f * std::cos(a)) * (1 - t) + .214f * z - .080f * x * x;
                      attach(v, {x, y, z}, {u, .69f * i / 31.f});
                  });
         cap.Tube(48, 64,
@@ -508,7 +1270,7 @@ namespace hs2::independent
                      float s = (i - 32) / 32.f;
                      float edge = std::sqrt(std::max(.0001f, 1 - s * s));
                      float z = 1.139f - .574f * s * s - .472f * edge * std::sin(a);
-                     float y = .462f - .224f * s * s - .044f * (z - 1) + .035f * edge * std::cos(a);
+                     float y = .613f - .38f * s * s - .012f * (z - 1) + .035f * edge * std::cos(a);
                      attach(v, {.858f * s, y, z}, {u, .73f + .25f * i / 64.f});
                  });
         auto fabric = Color(ItemAt(accessory.Get("colorInfo"), 0).Get("color"), {.30f, .22f, .21f, 1});
@@ -539,11 +1301,18 @@ namespace hs2::independent
         renderer.Materials.front()->Floats["IndependentGloss"] = .16f;
     }
 
+    // 高跟靴的筒口落在小腿上，穿鞋时身体抬高，筒长相应减小。遮挡使用相同的偏移量。
+    float BootHeightOffset(float rise)
+    {
+        return std::clamp((rise - .42f) * .92f, 0.f, .55f);
+    }
+
     // 清单中的鞋跟参数与鞋模分开保存。缺少鞋模时，让自制鞋底与卡片给出的抬升量一致。
     void BuildBoots(NativeSceneRenderer &renderer, const Rig &rig, const Parameter &shoe, float rise,
                     std::span<const Vector3> points, std::span<const Corner> body, bool sneakers)
     {
         Garment boots;
+        float height = sneakers ? 0.f : BootHeightOffset(rise);
 
         struct Ring
         {
@@ -573,6 +1342,7 @@ namespace hs2::independent
             for (int i = 0; i < int(std::size(contour)); ++i)
             {
                 auto &r = fitted[i] = contour[i];
+                r.Y -= height * Smooth((r.Y - .87f) / 2.16f);
                 float y = r.Y + Smooth((r.Y - .83f) / 2.41f) * (knee.y - 4.76f) * .65f;
                 axis[i] =
                     std::lerp(ankle.x, knee.x, std::clamp((y - ankle.y) / std::max(.5f, knee.y - ankle.y), 0.f, 1.f));
@@ -615,9 +1385,9 @@ namespace hs2::independent
                            float calf = Smooth((r.Y - .83f) / 2.41f);
                            float z = std::lerp(r.Back, r.Front, .5f + .5f * cz);
                            float toe = Smooth((z - .3f) / .84f) * Smooth((1.23f - r.Y) / .77f);
-                           float trim = Smooth((r.Y - 3.18f) / .23f);
+                           float trim = Smooth((r.Y + height - 3.18f) / .23f);
                            float y =
-                               r.Y + calf * (knee.y - 4.76f) * .65f + trim * .23f * std::pow(std::max(cz, .0f), 6.f);
+                               r.Y + calf * (knee.y - 4.76f) * .65f + trim * .18f * std::pow(std::max(cz, .0f), 6.f);
                            if (sneakers)
                            {
                                y += .086f * Smooth((r.Y - .85f) * 3.f) * cz;
@@ -655,15 +1425,16 @@ namespace hs2::independent
                               auto canvas = Product(trim, trim) * (.88f + grain);
                               if (v < .104f || v > .345f)
                                   return canvas * (.88f - .29f * Smooth((.059f - v) * 155));
-                              auto upper = x < .19f ? canvas : dye * (.94f + grain);
+                              auto upper = x < .398f ? dye * (.81f + grain) : canvas;
                               float line = std::min(std::abs(v - .133f), std::abs(v - .165f - x * .35f));
                               if (line < .011f || x > .446f)
                                   upper = canvas;
                               if (x < .113f && v > .149f && v < .326f)
                               {
-                                  float crossing = std::abs(std::sin(Tau * (v * 15.5f + x * 1.88f)));
-                                  float laces = Smooth((.62f - crossing) * 9.f);
-                                  upper = Lerp(upper * .72f, dye, laces);
+                                  float crossing = std::min(std::abs(std::sin(Tau * (v * 15.5f + x * 2.1f))),
+                                                            std::abs(std::sin(Tau * (v * 15.5f - x * 2.1f))));
+                                  float laces = Smooth((.29f - crossing) * 13.f);
+                                  upper = Lerp(upper * .89f, canvas * .84f, laces);
                               }
                               return upper;
                           });
@@ -677,11 +1448,12 @@ namespace hs2::independent
                           float grain = .016f * std::cos(872 * u + 14 * std::sin(567 * v));
                           float seams = std::max(0.f, 1 - 195 * std::abs(std::abs(u - .5f) - .203f));
                           float stitch = std::max(0.f, std::cos(415 * v)) * seams;
-                          auto leather = dye * (.77f + grain - .34f * seams) + Vector3{.025f, .031f, .05f};
+                          auto leather = Product(dye, {.61f, .74f, .98f}) * (.61f + grain - .29f * seams) +
+                                      Vector3{.008f, .019f, .033f};
                           if (v < .1f || v > .928f)
                               leather = leather * .48f;
                           float band = std::min({std::abs(v - .1f), std::abs(v - .36f), std::abs(v - .911f)});
-                          return Lerp(leather, trim, .23f * stitch + .62f * Smooth(1 - 204.f * band));
+                          return Lerp(leather, trim, .15f * stitch + .33f * Smooth(1 - 204.f * band));
                       });
     }
 }

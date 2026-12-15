@@ -3,6 +3,8 @@
 #include "Shaders/ShaderMetadata.h"
 #include "Materials/NativeMaterialPass.h"
 #include "Geometry/NativeGpuMeshDeformer.h"
+#include "Geometry/StrandOcclusion.h"
+#include <limits>
 #include "PostProcessing/NativeAntialiasing.h"
 #include "PostProcessing/NativePostSettings.h"
 #include "PostProcessing/NativePostProcessor.h"
@@ -25,6 +27,43 @@ namespace
     {
         if (!value)
             throw std::runtime_error(message);
+    }
+
+    void StrandChecks()
+    {
+        // 三层相同的发片。比较中心点，排除轮廓处的半覆盖。
+        GpuMeshData mesh;
+        std::vector<Vector3> points;
+        for (int i = 0; i < 3; ++i)
+        {
+            float depth = (i - 1) * .18f;
+            points.insert(points.end(), {{0, 0, depth}, {-1, -1, depth}, {1, -1, depth},
+                                         {1, 1, depth}, {-1, 1, depth}});
+            mesh.Submeshes.push_back({int(mesh.IndexBytes.size() / 2), 12, i * 5});
+            for (int j = 1; j <= 4; ++j)
+                mesh.IndexBytes.insert(mesh.IndexBytes.end(), {0, 0, uint8_t(j), 0, uint8_t(j % 4 + 1), 0});
+        }
+        mesh.VertexCount = int(points.size());
+        auto blocked = independent::StrandOcclusion(mesh, points);
+        Require(blocked.size() == points.size() && blocked[5] > blocked[0] + .2f && blocked[5] > blocked[10] + .2f,
+                "the inner layer of hair did not receive more occlusion");
+        auto shifted = points;
+        for (auto &p : shifted)
+        {
+            p.x -= .33f;
+            p.y += 13.f;
+        }
+        auto moved = independent::StrandOcclusion(mesh, shifted);
+        Require(moved.size() == blocked.size() && std::abs(moved[5] - blocked[5]) < .01f,
+                "hair occlusion changed with character position");
+        mesh.Submeshes.resize(1);
+        auto single = independent::StrandOcclusion(mesh, points);
+        Require(single.size() == points.size() && single[0] < .01f, "a single flat lock shadowed itself");
+        mesh.IndexBytes[0] = 100;
+        Require(independent::StrandOcclusion(mesh, points).empty(), "bad strand triangle index was accepted");
+        mesh.IndexBytes[0] = 0;
+        points.front().x = std::numeric_limits<float>::quiet_NaN();
+        Require(independent::StrandOcclusion(mesh, points).empty(), "non-finite strand vertex reached projection");
     }
 
     template <class F> void Reject(F f, const char *message)
@@ -380,6 +419,27 @@ float4 PS(float4 position : SV_Position, out float depth : SV_Depth) : SV_Target
         const float clear[]{.1f, .2f, .3f, 1};
         graphics.Context()->ClearRenderTargetView(target.Target.Get(), clear);
         Require(graphics.Readback(target.Texture.Get()).size() == 64, "Render-target resource construction");
+        std::array<uint8_t, 64> pattern{};
+        for (size_t i = 0; i < pattern.size(); ++i)
+            pattern[i] = uint8_t(i);
+        graphics.Context()->UpdateSubresource(target.Texture.Get(), 0, nullptr, pattern.data(), 16, 0);
+        auto subrect = graphics.Readback(target.Texture.Get(), {1, 1, 0, 3, 4, 1});
+        Require(subrect.size() == 24, "Incorrect rectangular readback size");
+        for (size_t i = 0; i < subrect.size(); ++i)
+            Require(subrect[i] == pattern.at(20 + (i / 8) * 16 + i % 8), "Incorrect GPU row stride or offset");
+        for (auto rect : {D3D11_BOX{0, 0, 0, 5, 2, 1}, D3D11_BOX{1, 2, 0, 1, 4, 1}, D3D11_BOX{0, 0, 0, 3, 2, 2}})
+        {
+            bool invalid = false;
+            try
+            {
+                graphics.Readback(target.Texture.Get(), rect);
+            }
+            catch (const std::invalid_argument &)
+            {
+                invalid = true;
+            }
+            Require(invalid, "Invalid GPU readback region was accepted");
+        }
         GpuDepthSurface depth(graphics, 4, 4);
         GpuVolume volume(graphics, 2, 2, 2);
         Require(depth.Depth && depth.ReadOnlyDepth && volume.Output, "Depth/volume resource construction");
@@ -614,6 +674,7 @@ int wmain(int argc, wchar_t **argv)
 {
     try
     {
+        StrandChecks();
         TextureChecks();
         CameraChecks();
         ConstantsChecks();

@@ -8,8 +8,18 @@ from PIL import Image
 from skimage.metrics import structural_similarity
 
 
-def measures(a, b, ba, bb, region=None):
-    mask = (np.abs(a.astype(float) - ba).max(axis=2) > 4) | (np.abs(b.astype(float) - bb).max(axis=2) > 4)
+def foreground_distance(a, background):
+    # Images are RGB8. Widen before subtraction, without two full floating-point RGB buffers.
+    distance = np.abs(np.subtract(a[:, :, 0], background[:, :, 0], dtype=np.int16))
+    for channel in (1, 2):
+        delta = np.abs(np.subtract(a[:, :, channel], background[:, :, channel], dtype=np.int16))
+        np.maximum(distance, delta, out=distance)
+    return distance
+
+
+def measures(a, b, ba, bb, region=None, *, distances=None, observer=None):
+    da, db = distances if distances is not None else (foreground_distance(a, ba), foreground_distance(b, bb))
+    mask = (da > 4) | (db > 4)
     # SSIM 使用 7×7 窗口；
     # 裁切时保留前景及周围三个像素，确保所有评分像素的输入窗口完全一致。
     ys, xs = np.nonzero(mask)
@@ -29,7 +39,7 @@ def measures(a, b, ba, bb, region=None):
     else:
         crop = (slice(None), slice(None))
         score = np.zeros(mask.shape)
-    error = np.abs(a.astype(float) - b)
+    error = np.abs(np.subtract(a, b, dtype=np.int16))
     masks = {"character": mask}
     if region is not None:
         face = np.zeros(mask.shape, dtype=bool)
@@ -49,6 +59,8 @@ def measures(a, b, ba, bb, region=None):
             "meanChannelError255": e,
             "numericPass": count > 100 and s >= 0.99 and e <= 2,
         }
+    if observer is not None:
+        observer(a, b, da, db, mask, error, crop, score)
     return result, mask, error
 
 

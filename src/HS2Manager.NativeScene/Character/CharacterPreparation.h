@@ -24,6 +24,9 @@ namespace hs2
                                   std::stop_token cancellation = {}, bool cacheClothingStates = false,
                                   const PreparedCharacter *reuse = nullptr);
 
+        // 开发工具可保留装配生成的悬挂形变，原始独立预览直接写入绑定网格。
+        bool KeepDrapeShapes = false;
+
         CharacterCatalog &Catalog()
         {
             return catalog_;

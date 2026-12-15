@@ -3,6 +3,7 @@
 
 namespace hs2::independent
 {
+    float BootHeightOffset(float rise);
     void BuildBoots(NativeSceneRenderer &renderer, const Rig &rig, const Parameter &shoe, float rise,
                     std::span<const Vector3> points, std::span<const Corner> body, bool sneakers = false);
 
@@ -11,14 +12,28 @@ namespace hs2::independent
         Vector3 Accent{}, SleeveColor{};
         float Hem = 0, Shoulders = 0;
         bool CroppedCrown = false;
+        float PortraitFill = -1;
+        bool SeparateLocks = false;
+        Vector3 Ribbon{};
+        float HemBias = 0;
     };
 
     CostumeHints ReadCostumeHints(std::span<const uint8_t> portrait);
+    void BuildBodice(NativeSceneRenderer &renderer, const Rig &rig, const Parameter &upper, const CostumeHints &hints);
     void BuildSkirt(NativeSceneRenderer &renderer, const Rig &rig, const Parameter &upper, const Parameter &lower,
                     const CostumeHints &hints);
     void BuildSleeves(NativeSceneRenderer &renderer, const Rig &rig, const CostumeHints &hints);
     void BuildCrest(NativeSceneRenderer &renderer, const Rig &rig, const CostumeHints &hints, float scale);
     void BuildVisor(NativeSceneRenderer &renderer, const Rig &rig, const Parameter &accessory, float scale);
+    void BuildHairPins(NativeSceneRenderer &renderer, const Rig &rig, const Parameter &accessory,
+                       const CostumeHints &hints, float scale);
+    void BuildHeadpiece(NativeSceneRenderer &renderer, const Rig &rig, const Parameter &accessory, float scale);
+    std::shared_ptr<const GpuTextureData> CutPatch(const GpuTextureData &atlas);
+    bool BuildPatch(NativeSceneRenderer &renderer, const Rig &rig, const Parameter &accessory, float headScale,
+                    std::shared_ptr<const GpuTextureData> patch);
+    void BuildArmband(NativeSceneRenderer &renderer, const Rig &rig, const Parameter &accessory);
+    void BuildShoulderBag(NativeSceneRenderer &renderer, const Rig &rig, const Parameter &accessory);
+    bool PleatedSkirtHidden(std::span<const MaterialEdit> edits);
     void BuildPleatedSkirt(NativeSceneRenderer &renderer, const Rig &rig,
-                           std::shared_ptr<const GpuTextureData> pattern);
+                           std::shared_ptr<const GpuTextureData> pattern, const Parameter &garment = {});
 }

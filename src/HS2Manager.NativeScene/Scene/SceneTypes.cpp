@@ -519,6 +519,19 @@ namespace hs2
         InvalidateLocal();
     }
 
+    void NativeSceneNode::RestoreLocalTransform(Vector3 position, Quaternion rotation, Vector3 scale)
+    {
+        Finite(position);
+        Finite(scale);
+        float lengthSquared = rotation.x * rotation.x + rotation.y * rotation.y +
+                              rotation.z * rotation.z + rotation.w * rotation.w;
+        Require(std::abs(lengthSquared - 1.f) <= 1e-5f, "Expected a normalized local rotation.");
+        position_ = position;
+        rotation_ = rotation;
+        scale_ = scale;
+        InvalidateLocal();
+    }
+
     Matrix4x4 NativeSceneNode::LocalMatrix() const
     {
         if (localDirty_)

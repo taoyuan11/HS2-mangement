@@ -129,8 +129,14 @@ namespace hs2::independent
             hem = s[0].y + .9f;
         if (jersey)
         {
-            hem = std::clamp(bust - 1.03f, waist - .35f, waist + 1.02f);
+            hem = std::clamp(bust - .97f, waist - .35f, waist + 1.02f);
             collar = s[3].y + .02f;
+            rows[6].Front = 1.12f;
+            rows[7].Front = 1.51f;
+            rows[8].Front = 1.79f;
+            rows[8].Width = 1.41f;
+            rows[9].Front = 1.61f;
+            rows[9].Width = 1.43f;
             rows[10].Opening = .74f;
             rows[11].Opening = .54f;
             rows[12].Opening = .60f;
@@ -192,8 +198,9 @@ namespace hs2::independent
                         float across = 2.f * j / sides - 1;
                         float span = std::lerp(.223f, .132f, std::clamp((v - .25f) * 2.16f, 0.f, 1.f));
                         vert.UV = {panel ? .756f - .138f * across : .261f - span * across,
-                                   .373f - .324f * std::pow(v, 1.43f)};
-                        vert.Position.y -= .20f * std::max(0.f, z) * std::pow(v, 5.f);
+                                   .361f - .331f * std::pow(v, 1.40f)};
+                        vert.Position.y += (.054f + .038f * v) * std::max(.0f, z) -
+                                           .36f * std::pow(std::max(0.f, z), 8.f) * std::pow(v, 5.f);
                         vert.Position.x *= .992f + .10f * v * v;
                     }
 

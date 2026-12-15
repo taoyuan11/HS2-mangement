@@ -15,6 +15,8 @@ metrics = runpy.run_path(str(Path(__file__).with_name("Compare-UnityVisual.py"))
 
 
 def check_cameras(game, preview):
+    if game.get("PortraitOnly", False) != preview.get("PortraitOnly", False):
+        raise ValueError("Different portrait and full-outfit camera sets")
     for key in ("CardHash", "Width", "Height", "Frames", "Motion"):
         if game[key] != preview[key]:
             raise ValueError(f"Different {key}")
@@ -34,12 +36,13 @@ def check_cameras(game, preview):
     return max(errors)
 
 
+def digest(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest().upper()
+
+
 def check_package(reference, package, card_hash):
     """Match the current package against the files actually copied into the reference sandbox."""
-    def digest(path):
-        with path.open("rb") as f:
-            return hashlib.file_digest(f, "sha256").hexdigest().upper()
-
     mods = package / "mods"
     if not mods.is_dir() or (package / "abdata").exists() or (package / "HoneySelect2.exe").exists():
         raise ValueError("Expected an independent card package with a mods directory")
@@ -58,6 +61,26 @@ def check_package(reference, package, card_hash):
     return {"verifiedMods": len(current), "manifestSha256": digest(reference / "package.json")}
 
 
+def measure_view(fixture, view, first, second, *, observer=None):
+    """Use identical foreground, resolution and non-empty checks for every pair of renders."""
+    a, b, ba, bb = [
+        metrics["pixels"](root, prefix + view + suffix + ".png")
+        for suffix in ("", "-background")
+        for root, prefix in (first, second)
+    ]
+    distances = []
+    for rgb, background in ((a, ba), (b, bb)):
+        if (fixture["Width"], fixture["Height"]) not in ((1280, 720), (1920, 1080), (3840, 2160)) or (
+            rgb.shape != (fixture["Height"], fixture["Width"], 3) or background.shape != rgb.shape
+        ):
+            raise ValueError(f"Invalid resolution in {view}")
+        distance = metrics["foreground_distance"](rgb, background)
+        if (distance > 4).sum() < 5000:
+            raise ValueError(f"Missing or empty character in {view}")
+        distances.append(distance)
+    return metrics["measures"](a, b, ba, bb, distances=distances, observer=observer)
+
+
 def compare(reference, actual, card_package=None):
     fixture, candidate = [json.loads((root / "fixture.json").read_text("utf-8-sig")) for root in (reference, actual)]
     if reference.resolve() == actual.resolve():
@@ -72,24 +95,14 @@ def compare(reference, actual, card_package=None):
     result = {"card": fixture["CardHash"], "width": fixture["Width"], "height": fixture["Height"],
               "maxCameraError": check_cameras(fixture, candidate), "cameraSource": scope.get("cameraSource", "fixture"),
               "views": {}, "sha256": {}}
+    if fixture.get("PortraitOnly"):
+        result["portraitOnly"] = True
     if card_package is not None:
         if not scope["builtin"]:
             raise ValueError("The package comparison requires an independent preview")
         result["package"] = check_package(reference, card_package, fixture["CardHash"])
     for view in ("front", "side", "back", "face"):
-        a, b, ba, bb = [
-            metrics["pixels"](root, view + suffix + ".png")
-            for suffix in ("", "-background")
-            for root in (reference, actual)
-        ]
-        for rgb, background in ((a, ba), (b, bb)):
-            if (fixture["Width"], fixture["Height"]) not in ((1280, 720), (1920, 1080), (3840, 2160)) or (
-                rgb.shape != (fixture["Height"], fixture["Width"], 3) or background.shape != rgb.shape
-            ):
-                raise ValueError(f"Invalid resolution in {view}")
-            if (np.abs(rgb.astype(float) - background).max(axis=2) > 4).sum() < 5000:
-                raise ValueError(f"Missing or empty character in {view}")
-        measures, mask, error = metrics["measures"](a, b, ba, bb)
+        measures, mask, error = measure_view(fixture, view, (reference, ""), (actual, ""))
         for side, root in (("game", reference), ("preview", actual)):
             for suffix in ("", "-background"):
                 name = view + suffix + ".png"

@@ -59,12 +59,18 @@ def validate(source, output, expected=None):
         # List these separately from empty frames and unresolved package references.
         absent = [part for angle, part in (("face", "head"), ("face", "eyes"), ("front", "clothes"))
                   if views[angle][part] == 0]
-        missing = [line for line in data["diagnostics"]
-                   if "Missing asset bundle:" in line or "Missing MOD asset:" in line]
-        if absent or missing:
-            review.append({"card": entry["path"], "invisible": absent, "unresolved": missing})
+        # An absent mod never reaches the asset reader. Keep the catalog diagnostics
+        # alongside missing bundles, and distinguish the independent model fallback.
+        diagnostics = data["diagnostics"]
+        missing = [line for line in diagnostics if "Missing asset bundle:" in line or
+                   "Missing MOD asset:" in line or "缺少 MOD ·" in line]
+        unmatched = [line for line in diagnostics if "没有对应的内置模型" in line or "没有匹配模型" in line]
+        if absent or missing or unmatched:
+            review.append({"card": entry["path"], "invisible": absent, "unresolved": missing,
+                           "unmatchedModels": unmatched})
     return {"verifiedCards": len(checked), "nonemptyViews": len(checked) * 4, "minimumForeground": minima,
             "unresolvedCards": sum(bool(item["unresolved"]) for item in review),
+            "unmatchedModelCards": sum(bool(item["unmatchedModels"]) for item in review),
             "occludedCards": sum(bool(item["invisible"]) for item in review),
             "warnings": archive["warnings"], "review": review}
 

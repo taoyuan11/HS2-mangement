@@ -58,8 +58,7 @@ namespace hs2::ui
     }
 
     NativeEditor::NativeEditor(std::shared_ptr<NativeWindow> const &owner, CardRecord card, CharacterDocument document)
-        : owner_(owner), session_(std::move(card), std::move(document)),
-          limits_(CharacterSliderLimits::Read(Path(owner->settings_.GamePath)))
+        : owner_(owner), session_(std::move(card), std::move(document))
     {
     }
 

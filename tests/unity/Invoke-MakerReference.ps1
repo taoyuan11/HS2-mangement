@@ -10,6 +10,10 @@ param(
     [ValidateSet(720, 1080, 2160)][int]$Height = 2160,
     [string]$Cameras = '',
     [string]$CardPackage = '',
+    [switch]$SkinnedAccessories,
+    [switch]$PortraitOnly,
+    [switch]$RepeatViews,
+    [switch]$ContinuousViews = $true,
     [string]$Python = 'python'
 )
 $ErrorActionPreference = 'Stop'
@@ -29,6 +33,11 @@ foreach ($left in @($Sandbox, $Output, $Game)) {
     }
 }
 if ($Sandbox -eq $Output) { throw '不能在测试副本内保存结果。' }
+if (($SkinnedAccessories -or $PortraitOnly) -and !$CardPackage) { throw '请指定随卡 MOD 所在的独立角色包目录。' }
+if ($PortraitOnly -and $Cameras) { throw '头像对照使用四个固定的头部机位，不能指定其他相机。' }
+if ($SkinnedAccessories -and !(Test-Path -LiteralPath "$Game/BepInEx/plugins/HS2_Hooah.dll" -PathType Leaf)) {
+    throw '实机缺少蒙皮饰品所需的 HS2_Hooah.dll。'
+}
 if ($Cameras) { $Cameras = (Resolve-Path -LiteralPath $Cameras).ProviderPath }
 if ($CardPackage) {
     $CardPackage = (Resolve-Path -LiteralPath $CardPackage).ProviderPath
@@ -60,11 +69,16 @@ foreach ($item in @(
 }
 if ($CardPackage) {
     # 仅在对照副本中加载游戏已经安装的插件。下载目录中的可执行文件不进入副本。
-    $plugins = foreach ($name in @(
+    $components = @(
         'BonesFramework.dll', 'HS2_Heelz.dll', 'HS2_OverlayMods.dll', 'HS2ABMX.dll', 'MoreAccessories.dll',
         'PushUpAI.dll', 'HS2_AdditionalAccessoryControls.dll', 'HS2_OutfitPainter.dll',
         'HS2_Plugins/HS2_InvisibleBody.dll', 'HS2_Plugins/HS2_EyeControl.dll', 'HS2_Plugins/HS2_MaterialEditor.dll'
-    )) {
+    )
+    if ($SkinnedAccessories) {
+        # 有独立骨架的饰品缺少此组件时会带偏整个人物，无法作为正常站姿的参照。
+        $components = @('HS2_Hooah.dll') + $components
+    }
+    $plugins = foreach ($name in $components) {
         $source = Join-Path $Game "BepInEx/plugins/$name"
         if (!(Test-Path -LiteralPath $source -PathType Leaf)) { continue }
         $target = Join-Path $Sandbox "BepInEx/plugins/$name"
@@ -100,7 +114,10 @@ $start.Environment['HS2_REFERENCE_OUTPUT'] = $Output
 $start.Environment['HS2_REFERENCE_CARD'] = $Card
 $start.Environment['HS2_REFERENCE_HEIGHT'] = "$Height"
 $start.Environment['HS2_REFERENCE_CAMERAS'] = $Cameras
+$start.Environment['HS2_REFERENCE_PORTRAIT_ONLY'] = if ($PortraitOnly) { '1' } else { '0' }
 if ($CardPackage) { $start.Environment['HS2_REFERENCE_IMAGES_ONLY'] = '1' }
+$start.Environment['HS2_REFERENCE_CONTINUOUS'] = if ($ContinuousViews) { '1' } else { '0' }
+$start.Environment['HS2_REFERENCE_REPEAT'] = if ($RepeatViews) { '1' } else { '0' }
 $start.Environment['MONO_THREADS_PER_CPU'] = '1'
 $player = Join-Path $Sandbox 'HoneySelect2.exe'
 foreach ($value in @($player, $Sandbox, "$Output/player.log", '240', '-screen-fullscreen', '0',

@@ -30,6 +30,41 @@ namespace hs2::independent
         {
             Weights[0] = 1;
             Indices[0] = static_cast<float>(bone);
+            // 重绑到单一关节时清掉旧的混合权重，避免姿势矩阵的平移量被累加两次。
+            for (int j = 1; j < 4; ++j)
+                Weights[j] = Indices[j] = 0;
+        }
+    };
+
+    // 以手腕为原点、食指和小指的掌指关节为基准，构造左右手一致的局部轴。
+    // 三个分量分别沿掌骨、指向手背和拇指。只在装配阶段使用，不增加运行时骨骼。
+    struct PalmFrame
+    {
+        Vector3 Along{}, Back{}, Across{};
+        float Length = 0, Width = 0;
+
+        static PalmFrame FromKnuckles(Vector3 index, Vector3 little, float side)
+        {
+            using namespace sim;
+            auto axis = (index + little) * .5f;
+            auto along = Unit(axis);
+            auto back = Unit(Cross(index - little, along)) * side;
+            auto across = Cross(along, back) * side;
+            float length = sim::Length(axis), width = Dot(index - little, across);
+            if (!(length > .35f && length < 1.65f && width > .18f && width < 1.1f))
+                return {};
+            return {along, back, across, length, width};
+        }
+
+        Vector3 Local(Vector3 p) const
+        {
+            return {sim::Dot(p, Along), sim::Dot(p, Back), sim::Dot(p, Across)};
+        }
+
+        Vector3 Model(Vector3 p) const
+        {
+            using namespace sim;
+            return Along * p.x + Back * p.y + Across * p.z;
         }
     };
 
@@ -38,11 +73,27 @@ namespace hs2::independent
     {
         static constexpr int Head = 4, LeftArm = 5, RightArm = 11, Joints = 17;
         static constexpr int HairRoot = Joints;
-        int BackHair = -1;
+        int BackHair = -1, Back = -1, RearWaist = -1;
         std::array<int, 2> Sleeves{-1, -1};
+        std::array<int, 2> UpperDrapes{-1, -1};
+        std::array<PalmFrame, 2> Palms{};
         std::vector<NativeSceneNode *> Bones;
         std::vector<Vector3> Rest;
         std::vector<Skin> Weights;
+
+        Vector3 BackMount() const
+        {
+            // 肩胛挂点处于两肩之间。直接用人物自身肩高和胸廓位置，身高变化时随躯干伸缩。
+            float shoulder = (Rest.at(LeftArm).y + Rest.at(RightArm).y) * .5f;
+            using namespace sim;
+            return Rest.at(2) + Vector3{0, (shoulder - Rest[2].y) * .64f, -.38f};
+        }
+
+        Vector3 WaistMount() const
+        {
+            using namespace sim;
+            return Rest.at(0) + Vector3{0, (Rest.at(1).y - Rest[0].y) * .86f, -.63f};
+        }
 
         static bool SetWeights(Vertex &v, std::array<float, Joints> sums)
         {

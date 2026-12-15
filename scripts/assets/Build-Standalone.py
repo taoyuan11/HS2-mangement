@@ -337,11 +337,18 @@ for sex in ["female", "male"]:
         return mask
 
     def neckline(x, y, z):
-        top = 4.31 - 0.37 * max(0, 1 - x * 1.75) - 0.56 * math.exp(-((x / 0.24) ** 2)) if z > 0 else 4.15
-        return min(y - 2.53, top - y, 1.83 - x)
+        # 内搭沿胸廓下缘收口，侧缝平滑衔接后背，避免从短上装底部露出一圈色带。
+        front = max(0.0, min(1.0, (z + 0.25) / 0.95))
+        cup = 4.15 - 0.26 * max(0, 1 - x * 1.7) - 0.57 * math.exp(-((x / 0.24) ** 2))
+        top = 3.81 + (cup - 3.81) * front
+        hem = 3.08 - front * 0.10 * math.exp(-(((x - 0.76) / 0.57) ** 2))
+        return min(y - hem, top - y, 1.83 - x)
 
     def shorts(x, y, z):
-        return min(y + 0.62 - 0.48 * min(x, 1.57), 0.66 + 0.18 * x - y, 2.3 - x)
+        seam = min(x, 1.57)
+        front = max(0.0, min(1.0, (z + 0.58) / 1.07))
+        hem = -0.58 + (0.53 + 0.15 * front) * seam
+        return min(y - hem, 0.51 + 0.2 * seam - y, 2.3 - x)
 
     upper = lining(neckline, (46, 51, 62, 255))
     lower = lining(shorts, (40, 44, 53, 255))

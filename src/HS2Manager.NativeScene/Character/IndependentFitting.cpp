@@ -1,12 +1,17 @@
 #include "Character/IndependentFitting.h"
 #include "Common/Core.h"
 #include "Character/IndependentAppearance.h"
+#include "Character/IndependentAttachmentFit.h"
+#include "Character/IndependentStrandFit.h"
+#include "Character/IndependentJointCorrections.h"
 #include "Character/IndependentWearable.h"
+#include "Character/IndependentEnvelope.h"
 #include <algorithm>
 #include <bitset>
 #include <cmath>
 #include <numbers>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace hs2::independent
 {
@@ -45,6 +50,7 @@ namespace hs2::independent
         {
             Vector3 Point, Normal;
             float Arm;
+            Vector3 Spine{};
         };
 
         // 把衣物的修正限制在附近的体表，保留裙摆、扣件、绑带等原有形状。
@@ -60,22 +66,35 @@ namespace hs2::independent
             }
 
             SkinSurface() = default;
-            SkinSurface(const Rig &rig, const std::vector<Vector3> &body, std::span<const Corner> corners,
-                        std::span<const unsigned> indices)
+            SkinSurface(const Rig &rig, const std::vector<Vector3> &body, SkinPatch trunk, SkinPatch head)
             {
+                // 独立头模从颈根处分开。高领与下颌之间仍有一段脖颈，使用两侧共用的点号
+                // 合并接缝法线，并限制采样的高度和前缘，避免把衣领推到下巴或耳垂上。
                 auto each = [&](auto callback)
                 {
-                    for (size_t t = 0; t + 2 < indices.size(); t += 3)
+                    auto visit = [&](SkinPatch patch, bool neck)
                     {
                         auto vertex = [&](size_t i)
                         {
-                            auto idx = indices[i];
-                            if (idx >= corners.size() || corners[idx].Index >= body.size())
+                            auto idx = patch.Indices[i];
+                            if (idx >= patch.Corners.size() || patch.Corners[idx].Index >= body.size())
                                 throw std::runtime_error("内置体表索引无效");
-                            return corners[idx].Index;
+                            return patch.Corners[idx].Index;
                         };
-                        callback(vertex(t), vertex(t + 1), vertex(t + 2));
-                    }
+                        for (size_t t = 0; t + 2 < patch.Indices.size(); t += 3)
+                        {
+                            auto a = vertex(t), b = vertex(t + 1), c = vertex(t + 2);
+                            if (neck)
+                            {
+                                auto p = (body[a] + body[b] + body[c]) / 3.f - rig.Rest.at(3);
+                                if (p.y > .78f || p.z > .66f || std::abs(p.x) > .55f)
+                                    continue;
+                            }
+                            callback(a, b, c);
+                        }
+                    };
+                    visit(trunk, false);
+                    visit(head, true);
                 };
                 std::vector<Vector3> normals(body.size());
                 each(
@@ -89,6 +108,7 @@ namespace hs2::independent
                 for (auto &n : normals)
                     n = Unit(n);
                 std::vector<float> arm(body.size(), -1);
+                std::vector<Vector3> spine(body.size());
                 for (size_t i = 0; i < std::min(body.size(), rig.Weights.size()); ++i)
                 {
                     auto &skin = rig.Weights[i];
@@ -96,6 +116,12 @@ namespace hs2::independent
                     for (int j = 0; j < 4; ++j)
                         if (skin.Bone[j] == Rig::LeftArm || skin.Bone[j] == Rig::RightArm)
                             arm[i] += skin.Weight[j];
+                        else if (skin.Bone[j] == 0)
+                            spine[i].x += skin.Weight[j];
+                        else if (skin.Bone[j] == 1)
+                            spine[i].y += skin.Weight[j];
+                        else if (skin.Bone[j] == 2)
+                            spine[i].z += skin.Weight[j];
                 }
                 each(
                     [&](unsigned a, unsigned b, unsigned c)
@@ -105,11 +131,13 @@ namespace hs2::independent
                         for (int i = 0; i <= steps; ++i)
                             for (int j = 0; j <= steps - i; ++j)
                             {
-                                float x = float(i) / steps, y = float(j) / steps;
+                                // 从整数步数求剩余系数，避免恰在三角形边上时出现负的浮点尾差。
+                                float x = float(i) / steps, y = float(j) / steps, z = float(steps - i - j) / steps;
                                 auto p = body[a] + ab * x + ac * y;
-                                auto n = Unit(normals[a] * (1 - x - y) + normals[b] * x + normals[c] * y);
-                                float weight = arm[a] * (1 - x - y) + arm[b] * x + arm[c] * y;
-                                Cells[Key(p)].push_back({p, n, weight});
+                                auto n = Unit(normals[a] * z + normals[b] * x + normals[c] * y);
+                                float weight = arm[a] * z + arm[b] * x + arm[c] * y;
+                                auto torso = spine[a] * z + spine[b] * x + spine[c] * y;
+                                Cells[Key(p)].push_back({p, n, weight, torso});
                             }
                     });
             }
@@ -160,6 +188,49 @@ namespace hs2::independent
                 return nearest->Normal * (fade * std::clamp(delta, close ? -.165f : 0.f, .29f));
             }
 
+            // 贴身腰片的原骨架往往在髋部与脊柱间只用一根骨骼。按体表重分配这段权重，
+            // 否则即使静止时留有间隙，腰部旋转也会把一侧衣片带进皮肤。保留垂饰的独立骨骼。
+            void FitWaist(Vertex &v, const Rig &rig) const
+            {
+                auto p = v.Position;
+                float blend = Smooth((p.y - rig.Rest[0].y - .29f) / .75f) *
+                              Smooth((rig.Rest[2].y + .27f - p.y) / .65f);
+                if (!blend)
+                    return;
+                Vector3 source{};
+                for (int j = 0; j < 4; ++j)
+                {
+                    if (v.Weights[j] <= 0)
+                        continue;
+                    if (v.Indices[j] == 0)
+                        source.x += v.Weights[j];
+                    else if (v.Indices[j] == 1)
+                        source.y += v.Weights[j];
+                    else if (v.Indices[j] == 2)
+                        source.z += v.Weights[j];
+                    else
+                        return;
+                }
+                auto sample = Nearest(p);
+                if (!sample)
+                    return;
+                auto spine = sample->Spine;
+                float total = spine.x + spine.y + spine.z;
+                if (total < .86f)
+                    return;
+                blend *= Smooth((total - .86f) / .12f) * Smooth((Cell - Length(p - sample->Point)) / .193f);
+                if (!blend)
+                    return;
+                auto w = source * (1 - blend) + spine * (blend / total);
+                v.Indices[0] = 0;
+                v.Indices[1] = 1;
+                v.Indices[2] = 2;
+                v.Weights[0] = w.x;
+                v.Weights[1] = w.y;
+                v.Weights[2] = w.z;
+                v.Weights[3] = 0;
+            }
+
             // 肩峰衣片在参考姿态下可以完全贴合，放下手臂时却可能陷进肩胛。
             // 只在肩部混合躯干与上臂的关节权重，保留袖口、垂链和独立袖骨的绑定。
             void FitShoulder(Vertex &v, const Rig &rig) const
@@ -208,11 +279,159 @@ namespace hs2::independent
             return at < texture->Bytes.size() / 4 && texture->Bytes[at * 4 + 3] >= 227;
         }
 
+        // 从上、下两面采样鞋床。脚链可能绕脚踝一圈，但在前掌处只有一层薄片。
+        // 凉鞋的鞋底延伸到脚趾前方，鞋尖没有鞋面，必须保留鞋带间的脚背和脚趾。
+        struct Footprint
+        {
+            static constexpr int Rows = 35, Columns = 13;
+            static constexpr float Start = .32f, Step = .06f, Across = .045f;
+
+            struct Depth
+            {
+                float Low = 100, High = -100;
+            };
+            struct Fit
+            {
+                bool Bare = false, Open = false;
+                float Tip = 0, Bed = 0, Center = 0;
+                bool Closed = false;
+                bool Pitched = false;
+                float Throat = 0;
+            };
+            std::array<std::array<Depth, Columns>, Rows> Samples{};
+            float Center;
+            float Bottom = 100, Heel = 0;
+
+            explicit Footprint(float ankle) : Center(std::abs(ankle) - .105f) {}
+
+            // 部分细跟鞋的绑定姿态保留了向前的足弓角度。鞋跟着地点应在踝下。
+            // 只修正显著偏前的细跟，鞋床、坡跟和厚底鞋沿用原形。
+            void LocateHeel(const GpuMeshData &mesh, int side, float bottom)
+            {
+                Heel = 0;
+                if (bottom > -.28f)
+                    return;
+                float left = 100, back = 100, right = -100, front = -100;
+                for (int i = 0; i < mesh.VertexCount; ++i)
+                {
+                    auto p = Read(mesh, i).Position;
+                    if ((p.x < 0) != side || p.y > bottom + .135f || p.z >= .50f)
+                        continue;
+                    left = std::min(left, std::abs(p.x));
+                    right = std::max(right, std::abs(p.x));
+                    back = std::min(back, p.z);
+                    front = std::max(front, p.z);
+                }
+                if (right >= left && back > .19f && front - back < .135f && right - left < .17f &&
+                    std::abs((left + right) * .5f - Center) < .21f)
+                {
+                    Bottom = bottom;
+                    Heel = (front + back) * .5f;
+                }
+            }
+
+            void Triangle(Vector3 a, Vector3 b, Vector3 c)
+            {
+                if (std::min({a.y, b.y, c.y}) > 1.28f || std::max({a.z, b.z, c.z}) < Start)
+                    return;
+                a.x = std::abs(a.x);
+                b.x = std::abs(b.x);
+                c.x = std::abs(c.x);
+                auto u = b - a, v = c - a;
+                float det = u.x * v.z - u.z * v.x;
+                if (std::abs(det) < 1.e-6f)
+                    return;
+                float left = Center - Across * (Columns / 2);
+                auto [x0, x1] = std::minmax({a.x, b.x, c.x});
+                auto [z0, z1] = std::minmax({a.z, b.z, c.z});
+                int row = std::max(0, int(std::ceil((z0 - Start) / Step)));
+                int col = std::max(0, int(std::ceil((x0 - left) / Across)));
+                for (int r = row; r < Rows && Start + r * Step <= z1; ++r)
+                    for (int k = col; k < Columns && left + k * Across <= x1; ++k)
+                    {
+                        float x = left + k * Across - a.x, z = Start + r * Step - a.z;
+                        float s = (x * v.z - z * v.x) / det, t = (z * u.x - x * u.z) / det;
+                        if (s < 0 || t < 0 || s + t > 1)
+                            continue;
+                        float y = a.y + s * u.y + t * v.y;
+                        if (y > 1.36f)
+                            continue;
+                        auto &sample = Samples[r][k];
+                        sample.Low = std::min(sample.Low, y);
+                        sample.High = std::max(sample.High, y);
+                    }
+            }
+
+            Fit Measure(float rise, bool pitched) const
+            {
+                int tip = -1, volume = 0, total = 0;
+                for (int i = 0; i < Rows; ++i)
+                {
+                    int width = 0;
+                    for (auto p : Samples[i])
+                    {
+                        width += p.Low <= p.High;
+                        volume += p.High - p.Low > .115f;
+                    }
+                    if (width >= 6)
+                        tip = i;
+                    total += width;
+                }
+                if (tip < 7 || total < 55)
+                    return {true};
+                if (volume * 7 < total && rise <= .05f && !pitched)
+                    return {true};
+                // 从鞋尖向后寻找连续的鞋面。前掌有鞋底、上方只有细带时，
+                // 最后一排闭合片的位置决定脚背要露出多少。
+                int start = tip + 1, run = 0;
+                for (int i = tip; i >= 0; --i)
+                {
+                    int covered = 0;
+                    for (auto p : Samples[i])
+                        covered += p.High - p.Low > .166f;
+                    if (covered >= 7)
+                    {
+                        start = i;
+                        ++run;
+                    }
+                    else if (run || tip - i > 3)
+                        break;
+                }
+                float throat = run >= 3 ? Start + start * Step : 0.f;
+                int upper = 0, thick = 0;
+                std::array<float, Columns * 3> floor{};
+                int n = 0;
+                float center = 0;
+                for (int i = tip - 2; i <= tip; ++i)
+                    for (int k = 0; k < Columns; ++k)
+                    {
+                        auto p = Samples[i][k];
+                        if (p.High < p.Low)
+                            continue;
+                        upper += p.High - p.Low > .145f;
+                        thick += p.High - p.Low > .181f;
+                        floor[n++] = p.High;
+                        center += Center + (k - Columns / 2) * Across;
+                    }
+                if (n < 15)
+                    return {};
+                std::sort(floor.begin(), floor.begin() + n);
+                // 厚底凉鞋在鞋尖下方也有一定厚度。鞋床的上表面为连续平面，
+                // 包住脚趾的鞋头则在此处明显弯曲、变厚。
+                float variation = floor[n * 9 / 10] - floor[n / 10];
+                if (upper > 3 && ((thick > 3 && (!pitched || variation > .017f)) || variation > .047f))
+                    return {false, false, Start + tip * Step, floor[n / 2], center / n, true, pitched, throat};
+                if (rise <= .05f && !pitched)
+                    return {};
+                return {false, true, Start + tip * Step, floor[n / 2], center / n, false, pitched};
+            }
+        };
+
         // 在小腿和大腿上沿骨轴取截面。只有连续闭合且不透明的筒形衣片才遮住内层，
         // 分腿记录，避免一只靴子或单侧开衩遮掉另一侧。切换服装时按槽恢复原有皮肤。
         struct LegLayers
         {
-            static constexpr int Levels = 57, Rays = 16;
+            static constexpr int Levels = 73, Rays = 16;
             static constexpr float Step = .15f, Bottom = .8f;
 
             struct Slice
@@ -223,8 +442,10 @@ namespace hs2::independent
 
             std::array<std::array<Slice, Levels>, 2> Legs{};
             std::array<Vector3, Rays> Direction{};
+            std::array<Slice, Levels> Waist{};
+            float Hip;
 
-            explicit LegLayers(const Rig &rig)
+            explicit LegLayers(const Rig &rig) : Hip(rig.Rest[8].y)
             {
                 for (int k = 0; k < Rays; ++k)
                 {
@@ -243,12 +464,17 @@ namespace hs2::independent
                         auto &p = Legs[side][i].Center;
                         p = a + (b - a) * std::clamp((y - a.y) / std::max(.01f, b.y - a.y), 0.f, 1.f);
                         p.y = y;
+                        Waist[i].Center.y = y;
                     }
                 }
             }
 
             void Include(const NativeSceneRenderer &r, std::stop_token token)
             {
+                // 透光袜口和破洞下面仍需完整腿部，不能按实心靴筒裁掉内层。
+                if ((r.Slot == 5 || r.Slot == 6) && !r.Materials.empty() && r.Materials.front() &&
+                    r.Materials.front()->Floats.contains("IndependentSheerKnit"))
+                    return;
                 auto &m = *r.Mesh;
                 for (auto &sub : m.Submeshes)
                 {
@@ -286,23 +512,28 @@ namespace hs2::independent
                             }
                             if (n != 2)
                                 continue;
-                            auto &slice = Legs[p[0].x + p[1].x < 0][i];
-                            if (slice.Mask.all())
-                                continue;
-                            auto a = p[0] - slice.Center, b = p[1] - slice.Center;
-                            for (int j = 0; j < Rays; ++j)
+                            auto intersect = [&](Slice &slice, float inner, float outer)
                             {
-                                auto d = Direction[j];
-                                float u = d.x * a.z - d.z * a.x, w = d.x * b.z - d.z * b.x;
-                                if ((u > 0) == (w > 0) || slice.Mask[j])
-                                    continue;
-                                float k = u / (u - w);
-                                float distance = Dot(a + (b - a) * k, d);
-                                if (distance >= .04f && distance < std::clamp(.63f + y * .116f, .85f, 1.31f) &&
-                                    IsOpaque(r.Diffuse.get(),
-                                           {std::lerp(uv[0].x, uv[1].x, k), std::lerp(uv[0].y, uv[1].y, k)}))
-                                    slice.Mask.set(j);
-                            }
+                                if (slice.Mask.all())
+                                    return;
+                                auto a = p[0] - slice.Center, b = p[1] - slice.Center;
+                                for (int j = 0; j < Rays; ++j)
+                                {
+                                    auto d = Direction[j];
+                                    float u = d.x * a.z - d.z * a.x, w = d.x * b.z - d.z * b.x;
+                                    if ((u > 0) == (w > 0) || slice.Mask[j])
+                                        continue;
+                                    float k = u / (u - w);
+                                    float distance = Dot(a + (b - a) * k, d);
+                                    if (distance >= inner && distance < outer &&
+                                        IsOpaque(r.Diffuse.get(), {std::lerp(uv[0].x, uv[1].x, k),
+                                                                   std::lerp(uv[0].y, uv[1].y, k)}))
+                                        slice.Mask.set(j);
+                                }
+                            };
+                            intersect(Legs[p[0].x + p[1].x < 0][i], .04f, std::clamp(.63f + y * .116f, .85f, 1.31f));
+                            if (r.Slot == 1 && y > Hip - .72f && y < Hip + 2.12f)
+                                intersect(Waist[i], .28f, 2.34f);
                         }
                     }
                 }
@@ -312,7 +543,7 @@ namespace hs2::independent
             {
                 // 套装可以把靴筒和鞋底分到不同槽。只隐藏两腿都被连续、不透明的筒形面包围的部分。
                 int start = -1, end = -1;
-                for (int i = 0; i < Levels; ++i)
+                for (int i = 0; i < Levels && Legs[0][i].Center.y < Hip; ++i)
                 {
                     if (Legs[0][i].Mask.count() >= 13 && Legs[1][i].Mask.count() >= 13)
                     {
@@ -329,20 +560,58 @@ namespace hs2::independent
                 }
                 if (start < 0 || end - start < 7 || Bottom + start * Step > 2.6f)
                     return {};
+                // 两条裤腿在髋部合并。只有裤管连续贴合到髋下、腰围也闭合时才延长遮挡范围。
+                // 袜槽可能装有独立的裙摆或鞋饰，普通短靴和开衩裙不能遮住这些 MOD。
+                if (slot == 1 && Legs[0][end].Center.y > Hip - .78f)
+                {
+                    int belt = end;
+                    while (belt + 1 < Levels && Waist[belt + 1].Mask.count() >= 14)
+                        ++belt;
+                    if (Waist[belt].Center.y > Hip + .46f && belt > end + 3)
+                        return {slot, Bottom + start * Step, Bottom + (belt + .5f) * Step, true};
+                }
                 return {slot, Bottom + start * Step, Bottom + (end + .5f) * Step};
             }
 
-            void Hide(const std::vector<Vector3> &body, std::vector<int> &hidden, int slot, float top) const
+            void Hide(const std::vector<Vector3> &body, std::vector<int> &hidden, int slot, float top,
+                      bool preserveWindows) const
             {
+                // 连体长靴可能与裤子在同一张网格内，找不到独立的靴口。逐侧检查踝部的
+                // 连续封闭截面，补上截面以下的后跟。保留露趾鞋的前掌和细带间的皮肤。
+                bool heel[2]{};
+                if (slot == 7)
+                    for (int side = 0; side < 2; ++side)
+                    {
+                        const auto &leg = Legs[side];
+                        heel[side] = std::all_of(leg.begin(), leg.begin() + 5,
+                                                 [](const Slice &s) { return s.Mask.count() >= 13; });
+                    }
                 for (size_t i = 0; i < body.size(); ++i)
                 {
                     auto p = body[i];
-                    if (p.y < Bottom || p.y >= top || hidden[i] != -1)
+                    if (p.y >= top || hidden[i] != -1)
                         continue;
                     auto &leg = Legs[p.x < 0];
+                    if (heel[p.x < 0] && p.y < Bottom + 2 * Step && p.z < leg.front().Center.z + .31f)
+                        hidden[i] = slot;
+                    if (p.y < Bottom)
+                        continue;
                     int k = int(std::round((p.y - Bottom) / Step));
                     if (k >= Levels || LengthSquared(p - leg[k].Center) > 1.62f)
                         continue;
+                    if (preserveWindows)
+                    {
+                        // 裤缝会使用透明拼接。沿相邻截面为透光的扇区保留衬底，其他方向仍由裤片覆盖。
+                        auto d = p - leg[k].Center;
+                        auto radial = Unit({d.x, 0, d.z});
+                        bool exposed = false;
+                        for (int j = std::max(0, k - 1); j <= std::min(Levels - 1, k + 1); ++j)
+                            for (int ray = 0; ray < Rays; ++ray)
+                                if (!leg[j].Mask[ray] && Dot(Direction[ray], radial) > .84f)
+                                    exposed = true;
+                        if (exposed)
+                            continue;
+                    }
                     int enclosed = 0;
                     for (int j = std::max(0, k - 3); j <= std::min(Levels - 1, k + 3); ++j)
                         enclosed += leg[j].Mask.count() >= 13;
@@ -351,6 +620,48 @@ namespace hs2::independent
                 }
             }
         };
+
+        // 连裤装的两条内缝在髋下合并。接缝在身体深处时，最近面可能是另一条腿，
+        // 单靠法线投影无法让它退出体表。用中面处的实际下缘校正裤裆和相邻的后片。
+        void FitTrouserSeam(const Rig &rig, const NativeCharacterScene &scene, std::span<const Vector3> body,
+                            std::span<const Corner> corners, std::stop_token token)
+        {
+            float hip = rig.Rest[8].y;
+            auto sample = [hip](float &height, Vector3 p)
+            {
+                if (std::abs(p.x) < .027f && std::abs(p.z) < .52f && p.y > hip - 1.61f)
+                    height = std::min(height, p.y);
+            };
+            float seat = hip, seam = hip;
+            for (auto &corner : corners)
+                sample(seat, body[corner.Index]);
+            if (seat >= hip - .25f)
+                return;
+            for (auto &r : scene.Renderers)
+                if (r->Slot == 1 && IsClothing(*r))
+                    for (int i = 0; i < r->Mesh->VertexCount; ++i)
+                        sample(seam, Read(*r->Mesh, i).Position);
+            if (seam >= hip || seam <= seat - .03f)
+                return;
+            float drop = std::clamp(seam - seat + .085f, 0.f, .54f);
+            for (auto &r : scene.Renderers)
+                if (r->Slot == 1 && IsClothing(*r))
+                    for (int i = 0; i < r->Mesh->VertexCount; ++i)
+                    {
+                        if ((i & 4095) == 0)
+                            CheckCancelled(token);
+                        auto v = Read(*r->Mesh, i);
+                        auto &p = v.Position;
+                        float x = std::abs(p.x);
+                        float center = Smooth((.80f - x) / .72f);
+                        float fold = Smooth((1.12f - std::abs(p.y - seam)) / .88f);
+                        float turn = Smooth((1.06f - std::abs(p.z)) / .52f);
+                        float panel = Smooth((1.26f - x) / .54f) * Smooth((.94f - std::abs(p.y - seat)) / .74f);
+                        p.y -= drop * center * fold * turn;
+                        p.z -= .133f * panel * Smooth((-.16f - p.z) / .36f);
+                        Write(*r->Mesh, i, v);
+                    }
+        }
 
         // 以独立手模的腕部和指尖为参照，分别检查两只手。只在指尖、指根和掌心都有
         // 足够宽的不透明面时隐藏下层手指。半指手套、单指饰品和透明袖口仍能看到皮肤。
@@ -362,8 +673,9 @@ namespace hs2::independent
             for (int hand : {Rig::LeftArm + 2, Rig::RightArm + 2})
             {
                 float side = hand == Rig::LeftArm + 2 ? 1.f : -1.f;
-                auto axis = Unit({side * .38f, -.71f, .61f});
-                auto across = Unit(Cross(axis, {0, 0, 1}));
+                const auto &palm = rig.Palms[side < 0 ? 1 : 0];
+                auto axis = palm.Length > 0 ? palm.Along : Unit({side * .38f, -.71f, .61f});
+                auto across = palm.Length > 0 ? palm.Across : Unit(Cross(axis, {0, 0, 1}));
                 auto weight = [&](size_t i)
                 {
                     const auto &skin = rig.Weights[i];
@@ -386,6 +698,9 @@ namespace hs2::independent
                     int Samples = 0;
                 };
                 Band bands[] = {{-.10f, .18f, .39f}, {.18f, .43f, .50f}, {.43f, .75f, .51f}, {.75f, 1.02f, .43f}};
+                if (palm.Length > 0)
+                    for (auto &band : bands)
+                        band.Width *= std::clamp(palm.Width / .68f, .71f, 1.12f);
                 SkinSurface fingertips;
                 for (auto &r : scene.Renderers)
                     if (r->Slot == 4 && IsClothing(*r))
@@ -527,8 +842,80 @@ namespace hs2::independent
             float front = Smooth((p.z - .04f) / .76f);
             p.z += center * (.145f * back * Smooth((lower + .68f) / 1.47f) - .245f * front * waist);
             float height = 1 - Smooth(std::abs(upper - 1.f) / 1.36f);
-            p.y -= center * front * height * .075f;
-            p.z += center * front * (.080f * height - .029f) * Smooth((lower + .48f) / .79f);
+            float rib = Smooth((upper - .99f) / .73f) * Smooth((lower - .25f) / .93f);
+            p.y -= center * front * height * .019f;
+            p.z += center * front * (.074f * height - .008f - .144f * rib) * Smooth((lower + .48f) / .79f);
+            float taper = Smooth((lower - .10f) / 1.13f) * Smooth((upper - .14f) / 1.64f);
+            p.x *= 1 - center * taper * .092f;
+        }
+
+        // 领带或飘带可能和衬衣同槽，单独贴体会让领结下面一段埋进前襟。
+        // 仅处理从领口向下的狭长前片，沿中线寻找外衣表面，保留摆端原有的倾斜和开叉。
+        void FitNeckwear(GpuMeshData &mesh, const Rig &rig, const NativeCharacterScene &scene, std::stop_token token)
+        {
+            const float shoulder = rig.Rest[Rig::LeftArm].y;
+            float bottom = shoulder, top = 0.f, left = 0.f, right = 0.f;
+            for (int i = 0; i < mesh.VertexCount; ++i)
+            {
+                auto p = Read(mesh, i).Position;
+                if (!(std::abs(p.x) <= .72f && p.z >= .08f && std::abs(p.y) < 32))
+                    return;
+                bottom = std::min(bottom, p.y);
+                top = std::max(top, p.y);
+                left = std::min(left, p.x);
+                right = std::max(right, p.x);
+            }
+            if (top < shoulder - .51f || top > rig.Rest[3].y + .67f || bottom > shoulder - 2.5f ||
+                bottom < rig.Rest[0].y - .41f || left > -.12f || right < .12f)
+                return;
+
+            constexpr int bins = 32;
+            float step = (top - bottom) / bins;
+            std::array<float, bins> front{};
+            auto index = [&](float y) { return int(std::clamp((y - bottom) / step, 0.f, float(bins - 1))); };
+            for (const auto &outer : scene.Renderers)
+            {
+                if (!IsClothing(*outer) || outer->Slot || outer->Mesh.get() == &mesh)
+                    continue;
+                const auto &other = *outer->Mesh;
+                for (int i = 0; i < other.VertexCount; ++i)
+                {
+                    if ((i & 4095) == 0)
+                        CheckCancelled(token);
+                    auto p = Read(other, i).Position;
+                    if (!(p.y <= top && p.y >= bottom && std::abs(p.x) <= .37f))
+                        continue;
+                    auto &z = front[index(p.y)];
+                    z = std::max(z, p.z);
+                }
+            }
+            if (*std::max_element(front.begin(), front.end()) < .66f)
+                return;
+            std::array<float, bins> shift{};
+            for (int i = 0; i < mesh.VertexCount; ++i)
+            {
+                auto p = Read(mesh, i).Position;
+                if (std::abs(p.x) > .26f)
+                    continue;
+                int k = index(p.y);
+                shift[k] = std::max(shift[k], std::clamp(front[k] + .063f - p.z, 0.f, .298f));
+            }
+            for (int i = 0; i < mesh.VertexCount; ++i)
+            {
+                if ((i & 4095) == 0)
+                    CheckCancelled(token);
+                auto v = Read(mesh, i);
+                auto &p = v.Position;
+                float layer = 0.f;
+                for (int j = 0; j < bins; ++j)
+                {
+                    float d = (p.y - bottom - (j + .5f) * step) * 2.37f;
+                    layer = std::max(layer, shift[j] * std::exp2(-d * d));
+                }
+                float frontWeight = Smooth((p.z - .43f) / .53f);
+                p.z += frontWeight * layer;
+                Write(mesh, i, v);
+            }
         }
 
         // 投影会改变肩带、衣领和前襟的局部切面。保留源模型的硬边和法线朝向，按顶点相邻
@@ -575,12 +962,72 @@ namespace hs2::independent
             }
         }
 
-        void Project(const SkinSurface &surface, GpuMeshData &m, int slot, const Rig &rig, bool heels,
-                     std::stop_token token)
+        // 袜尖的网格有时沿用平足姿势，鞋跟的根节点抬高量却会作用于整个人物。
+        // 按左右鞋床分别估计尚未补足的落差，已经随鞋弯曲的袜子和脚链保持原状。
+        struct SockFit
         {
+            float Tip = 0, Floor = 100, Gap = 0;
+            int Count = 0;
+
+            void Include(Vector3 p)
+            {
+                if (p.y >= .81f || p.z < .71f || p.z > 2.33f)
+                    return;
+                Tip = std::max(Tip, p.z);
+                Floor = std::min(Floor, p.y);
+                ++Count;
+            }
+
+            void Measure(const Footprint::Fit &shoe)
+            {
+                if (Count < 4 || Tip < .95f || (!shoe.Open && !shoe.Closed) || shoe.Tip < .78f ||
+                    (shoe.Closed && shoe.Pitched))
+                    return;
+                float bed = shoe.Bed - (shoe.Closed ? .139f : .021f);
+                float distance = Floor - bed;
+                if (distance > .095f)
+                    Gap = std::min(distance, 1.42f);
+            }
+
+            Vector3 Fit(Vector3 p, const Footprint::Fit &shoe) const
+            {
+                float front = Smooth((p.z - .13f) / std::max(.58f, .64f * Tip));
+                float arc = Smooth((1.4f - p.y) / 1.01f);
+                float center = std::copysign(shoe.Center, p.x);
+                float length = std::clamp((shoe.Tip - (shoe.Closed ? .097f : .04f)) / Tip, .56f, 1.0f);
+                float height = p.y - Floor;
+                float profile = shoe.Closed ? .37f : .65f;
+                float inner = Smooth((Gap - .09f) / .25f);
+                p.x = std::lerp(p.x, center, arc * inner * (.06f + front * (shoe.Closed ? .36f : .14f)));
+                p.z *= 1 - arc * (1 - length);
+                p.y -= arc * std::lerp(std::max(0.f, Gap - .49f),
+                                       Gap + std::max(0.f, height) * (1 - profile), front);
+                return p;
+            }
+        };
+
+        void Project(const SkinSurface &surface, NativeSceneRenderer &renderer, int slot, const Rig &rig, bool heels,
+                     const std::array<Footprint::Fit, 2> &foot, std::stop_token token)
+        {
+            auto &m = *renderer.Mesh;
+            std::array<SockFit, 2> socks;
+            GpuBlendFrame flat;
+            flat.Weight = 100;
             std::vector<Vector3> delta(m.VertexCount), sum(m.VertexCount);
             std::vector<unsigned> count(m.VertexCount);
             bool close = slot == 5 || slot == 6;
+            if (close && !heels)
+            {
+                for (int i = 0; i < m.VertexCount; ++i)
+                {
+                    if ((i & 4095) == 0)
+                        CheckCancelled(token);
+                    auto p = Read(m, i).Position;
+                    socks[p.x < 0].Include(p);
+                }
+                for (int j = 0; j < 2; ++j)
+                    socks[j].Measure(foot[j]);
+            }
             auto shoulder = [&](Vector3 p)
             {
                 if (slot != 0 && slot != 2 && slot != 4)
@@ -593,6 +1040,14 @@ namespace hs2::independent
             auto shoulderContact = [&](Vector3 p)
             {
                 float amount = shoulder(p) * Smooth((p.z + .61f) / .17f);
+                // 肩胛上方的衣片可能紧贴背部凹面。该处保留朝外投影，避免把整片后背
+                // 当作袖窿的内折边。接近腋下和前胸时继续使用原有的折边限制。
+                if (slot == 0 || slot == 2)
+                {
+                    float upper = p.y - rig.Rest[Rig::LeftArm].y;
+                    float shoulderBlade = Smooth((1.33f - std::abs(p.x)) / .4f) * Smooth((.81f - std::abs(upper - .19f)) / .44f);
+                    amount *= 1 - shoulderBlade * Smooth((-.095f - p.z) / .21f);
+                }
                 if (!amount)
                     return 1.f;
                 auto sample = surface.Nearest(p);
@@ -618,7 +1073,18 @@ namespace hs2::independent
                 // 只让小腿处的靴筒、鞋带避开皮肤。踝下鞋床和鞋底已经按鞋跟数据定位。
                 if (slot == 7)
                 {
+                    auto &fit = foot[v.Position.x < 0];
                     float weight = Smooth((v.Position.y - 1.06f) / .68f);
+                    if (fit.Bare)
+                    {
+                        // 脚背上的单层纹样随脚掌弯曲。鞋面缺失的脚链无需避让鞋底。
+                        auto &p = v.Position;
+                        p.x += std::copysign(.105f * Smooth((1.81f - p.y) / .98f), p.x);
+                        p.y += .07f * Smooth((1.1f - p.y) / .65f);
+                        Write(m, i, v);
+                        delta[i] = surface.Offset(p, .042f, false);
+                        continue;
+                    }
                     if (weight > 0)
                         delta[i] = surface.Offset(v.Position, .064f, false) * weight;
                     continue;
@@ -702,8 +1168,15 @@ namespace hs2::independent
                 auto v = Read(m, i);
                 auto rest = v.Position;
                 v.Position += delta[i] * contact[i];
-                if (slot == 7 && rest.y > 1.06f)
-                    v.Position += surface.Offset(v.Position, .052f, false) * Smooth((rest.y - 1.06f) / .68f);
+                if (slot == 7)
+                {
+                    if (foot[rest.x < 0].Bare)
+                        v.Position += surface.Offset(v.Position, .036f, false);
+                    else if (rest.y > 1.06f)
+                        v.Position += surface.Offset(v.Position, .052f, false) * Smooth((rest.y - 1.06f) / .68f);
+                }
+                if (slot <= 3)
+                    surface.FitWaist(v, rig);
                 if (shoulder(v.Position) > 0)
                 {
                     v.Position += surface.Offset(v.Position, .037f, false) * (shoulder(v.Position) * contact[i]);
@@ -712,6 +1185,51 @@ namespace hs2::independent
                 if (close)
                 {
                     v.Position += surface.Offset(v.Position, slot == 6 ? .069f : .049f, false);
+                    const auto &shoe = foot[rest.x < 0];
+                    auto &sock = socks[rest.x < 0];
+                    if (sock.Gap > 0 && rest.y < 1.4f)
+                    {
+                        // 体表投影在袜尖处可能命中另一根脚趾，沿原袜底的连续曲面弯折。
+                        auto old = v;
+                        float w = Smooth((1.4f - rest.y) / .72f);
+                        auto bend = [&](Vector3 q)
+                        {
+                            return q * (1 - w) + sock.Fit(q, shoe) * w;
+                        };
+                        auto source = rest * w + v.Position * (1 - w);
+                        v.Position = bend(source);
+                        Vector3 t{v.Tangent.x, v.Tangent.y, v.Tangent.z};
+                        auto b = Cross(v.Normal, t);
+                        auto along = (bend(source + t * .001f) - v.Position) * 1000;
+                        auto across = (bend(source + b * .001f) - v.Position) * 1000;
+                        v.Normal = Unit(Cross(along, across), v.Normal);
+                        t = Unit(along, t);
+                        v.Tangent = {t.x, t.y, t.z, v.Tangent.w};
+                        flat.Indices.push_back(unsigned(i));
+                        flat.Positions.push_back(old.Position - v.Position);
+                        flat.Normals.push_back(old.Normal - v.Normal);
+                        flat.Tangents.push_back(Vector3{old.Tangent.x, old.Tangent.y, old.Tangent.z} - t);
+                    }
+                    else if (shoe.Pitched && shoe.Closed && rest.y < 1.52f)
+                    {
+                        // 袜尖随足弓沿斜面收进鞋头，鞋面开口处沿脚背投影，防止脚跟和足弓穿出袜面。
+                        auto &p = v.Position;
+                        auto old = p;
+                        float amount = Smooth((1.52f - rest.y) / .91f);
+                        float toe = Smooth((rest.z - .35f) / 1.11f);
+                        float center = std::copysign(shoe.Center, rest.x);
+                        auto q = rest;
+                        q.x = center + (q.x - center) * std::lerp(.96f, .66f, toe);
+                        q.z *= std::lerp(.87f, .81f, toe) * std::clamp(shoe.Tip / 1.65f, .73f, 1.f);
+                        q.y = std::lerp(q.y - .068f, shoe.Bed - .108f + .47f * q.y, toe);
+                        p = p * (1 - amount) + q * amount;
+                        float opening = Smooth((shoe.Throat + .04f - p.z) / .33f);
+                        p += surface.Offset(p, .055f, false) * opening;
+                        flat.Indices.push_back(unsigned(i));
+                        flat.Positions.push_back(old - p);
+                        flat.Normals.push_back({});
+                        flat.Tangents.push_back({});
+                    }
                     // 袜子的前掌顶点稀疏，局部投影可能把脚尖收进袜口。在抬跟坐标内补偿横向余量和鞋尖长度。
                     if (heels && rest.y < 1.55f)
                     {
@@ -732,6 +1250,14 @@ namespace hs2::independent
                     }
                 }
                 Write(m, i, v);
+            }
+            if (!flat.Indices.empty())
+            {
+                GpuBlendShape blend;
+                blend.Name = "Barefoot";
+                blend.Frames.push_back(std::move(flat));
+                m.BlendShapes.push_back(std::move(blend));
+                renderer.BlendWeights.push_back(0);
             }
             // 腰封和肩带常用稀疏的长三角形跨过整个背部。即使三个顶点都在体表外，
             // 边和三角形的内部仍可能穿进皮肤。将修正分配到共享端点，保持 UV 接缝闭合。
@@ -819,21 +1345,150 @@ namespace hs2::independent
                 auto vertex = Read(m, i);
                 auto d = (vertex.Position - anchor) * (1 / scale);
                 Vector3 p{Dot(d, u), Dot(d, v), Dot(d, w)};
-                float h = p.y - .32f - .155f * p.z + .044f * p.x * p.x;
+                float h = p.y - .34f - .214f * p.z + .080f * p.x * p.x;
                 if (h < -.42f || h > 1.72f || std::abs(p.x) > 1.65f || std::abs(p.z) > 1.74f)
                     continue;
                 float radius = Length({p.x / .865f, std::max(.0f, h) / .92f, p.z / 1.054f});
                 if (radius < .874f)
                     continue;
                 float limit = .27f + .21f * std::clamp(p.z, -1.f, 1.f);
-                float s = std::lerp(1.f, .874f / radius, Smooth((h + .42f) / .33f) * Smooth((limit + .31f - h) * 4));
-                vertex.Position = anchor + (x * (p.x * s) + y * (.32f + (p.y - .32f) * s) + z * (p.z * s)) * scale;
+                float fall = Smooth((h + .34f) / .31f);
+                // 额前发束仅压入帽沿内侧，帽檐下方沿额头前侧垂落。
+                if (r->Role == "accessory")
+                    fall *= 1 - .75f * Smooth((p.z - .43f) / .42f) * Smooth((.15f - h) / .22f);
+                float s = std::lerp(1.f, .874f / radius, fall * Smooth((limit + .31f - h) * 4));
+                vertex.Position = anchor + (x * (p.x * s) + y * (.34f + (p.y - .34f) * s) + z * (p.z * s)) * scale;
                 Write(m, i, vertex);
             }
         }
     }
 
-    HairCoverage CheckHairCoverage(const NativeCharacterScene &scene, std::stop_token token)
+    void FitCollar(const Rig &rig, GpuMeshData &mesh, std::stop_token token)
+    {
+        if (mesh.VertexCount <= 0 || mesh.VertexBytes.size() != sizeof(Vertex) * size_t(mesh.VertexCount))
+            return;
+        auto head = rig.Rest.at(Rig::Head);
+        auto shoulders = (rig.Rest.at(Rig::LeftArm) + rig.Rest.at(Rig::RightArm)) * .5f;
+        auto pivot = head * .54f + shoulders * .46f;
+        float low = head.y, high = shoulders.y, left = pivot.x, right = pivot.x;
+        for (int i = 0; i < mesh.VertexCount; ++i)
+        {
+            if ((i & 4095) == 0)
+                CheckCancelled(token);
+            auto p = Read(mesh, i).Position;
+            low = std::min(low, p.y);
+            high = std::max(high, p.y);
+            left = std::min(left, p.x);
+            right = std::max(right, p.x);
+        }
+        // 只调整横跨两肩、向上遮住下颌的短领。长披风及独立垂坠装饰仍用自身的挂点。
+        if (left > pivot.x - .9f || right < pivot.x + .9f || right - left > 5.6f ||
+            low < shoulders.y - 1.f || high < head.y || high > head.y + 1.34f)
+            return;
+        float lower = std::clamp((high - shoulders.y) * .112f, .14f, .29f);
+        for (int i = 0; i < mesh.VertexCount; ++i)
+        {
+            if ((i & 4095) == 0)
+                CheckCancelled(token);
+            auto v = Read(mesh, i);
+            auto d = v.Position - pivot;
+            v.Position.x += .04f * d.x;
+            v.Position.y -= lower + .03f * d.y;
+            v.Position.z -= .23f * lower;
+            v.Normal = Unit(Product(v.Normal, {1 / 1.04f, 1 / .97f, 1}));
+            Write(mesh, i, v);
+        }
+    }
+
+    void FitExposedScalp(NativeSceneRenderer &head, Vector3 pivot, float size, std::stop_token token)
+    {
+        if (!head.Mesh || head.Role != "head" || head.Materials.empty() ||
+            head.Mesh->VertexBytes.size() != size_t(head.Mesh->VertexCount) * sizeof(Vertex))
+            return;
+        auto &mesh = *head.Mesh;
+        float scale = std::clamp(size, .74f, 1.29f);
+        // 基础头模预留了发帽的厚度。发顶裸露时补回颅顶和额头的弧度，耳轮从两侧展开。
+        // 眼眶、鼻、口和颈根不变。位移和肤色区域都基于同一个绑定姿态，跟随头部动画。
+        auto displacement = [](Vector3 p)
+        {
+            float upper = Smooth((p.y - .36f) / .79f);
+            float rear = Smooth((p.y + .33f) / .54f) * (1 - Smooth(p.z / .41f));
+            float brow = Smooth((p.z - .34f) / .42f) * Smooth((p.y - .29f) / .54f);
+            float dy = (p.y - .216f) / .211f;
+            float dz = (p.z + .044f - .26f * (p.y - .216f)) / .187f;
+            float ear = Smooth((std::abs(p.x) - .507f) / .127f) *
+                        (1 - Smooth((std::sqrt(dy * dy + dz * dz) - .4f) / .85f));
+            float rim = .069f + .091f * (p.y - .22f);
+            return Vector3{std::copysign(rim * ear, p.x) + .035f * p.x * Smooth((p.y - .61f) / .62f),
+                           .226f * std::max(0.f, p.y - .456f) + ear * (.78f * (p.y - .203f) - .038f),
+                           .85f * std::lerp(.128f * rear + .116f * brow, .116f, upper) +
+                               ear * (.22f * (p.z + .018f) - .135f * (p.y - .19f) - .083f)};
+        };
+        for (int i = 0; i < mesh.VertexCount; ++i)
+        {
+            if ((i & 4095) == 0)
+                CheckCancelled(token);
+            Vertex v = Read(mesh, i);
+            Vector3 p = (v.Position - pivot) * (1 / scale);
+            auto delta = displacement(p);
+            if (LengthSquared(delta) < 1.e-14f)
+                continue;
+            v.Position += delta * scale;
+            auto gradient = [&](Vector3 axis)
+            {
+                constexpr float h = .001f;
+                auto d = axis * h;
+                return axis + (displacement(p + d) - displacement(p - d)) * (.5f / h);
+            };
+            auto x = gradient({1, 0, 0}), y = gradient({0, 1, 0}), z = gradient({0, 0, 1});
+            if (Dot(x, Cross(y, z)) > .03f)
+            {
+                v.Normal = Unit(Cross(y, z) * v.Normal.x + Cross(z, x) * v.Normal.y + Cross(x, y) * v.Normal.z, v.Normal);
+                Vector3 t = Unit(x * v.Tangent.x + y * v.Tangent.y + z * v.Tangent.z);
+                v.Tangent = {t.x, t.y, t.z, v.Tangent.w};
+            }
+            Write(mesh, i, v);
+        }
+        head.Materials.front()->Colors["IndependentScalp"] = {pivot.x, pivot.y, pivot.z, scale};
+    }
+
+    void FitForeheadOrnament(GpuMeshData &mesh, const GpuMeshData &skull, Vector3 head, float scale)
+    {
+        // 小型额饰沿用整片的局部坐标，避免把宝石和细枝逐点压平成一层。按实际额头表面留出厚度。
+        if (mesh.VertexCount < 3 || mesh.VertexBytes.size() != mesh.VertexCount * sizeof(Vertex) ||
+            skull.VertexBytes.size() != skull.VertexCount * sizeof(Vertex) || scale < .1f)
+            return;
+        Vector3 lo = Read(mesh, 0).Position, hi = lo;
+        for (int i = 1; i < mesh.VertexCount; ++i)
+        {
+            auto p = Read(mesh, i).Position;
+            lo = {std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
+            hi = {std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
+        }
+        auto center = (lo + hi) * .5f;
+        auto q = (center - head) / scale;
+        if (std::abs(q.x) > .31f || q.y < .29f || q.y > 1.14f || q.z < .34f || q.z > 1.39f ||
+            LengthSquared(hi - lo) > .48f * scale * scale)
+            return;
+        float surface = -FLT_MAX;
+        for (int i = 0; i < skull.VertexCount; ++i)
+        {
+            auto p = Read(skull, i).Position;
+            if (std::abs(p.y - center.y) < .105f * scale && std::abs(p.x - center.x) < .12f * scale)
+                surface = std::max(surface, p.z);
+        }
+        if (surface == -FLT_MAX)
+            return;
+        float delta = std::clamp(surface + .045f * scale - lo.z, 0.f, .38f * scale);
+        for (int i = 0; i < mesh.VertexCount; ++i)
+        {
+            auto v = Read(mesh, i);
+            v.Position.z += delta;
+            Write(mesh, i, v);
+        }
+    }
+
+    HairCoverage CheckHairCoverage(const NativeCharacterScene &scene, std::stop_token token, const GpuMeshData *scalp)
     {
         auto head = std::find_if(scene.Renderers.begin(), scene.Renderers.end(),
                                  [](const auto &r)
@@ -842,7 +1497,7 @@ namespace hs2::independent
                                  });
         if (head == scene.Renderers.end() || !(*head)->Mesh->VertexCount)
             return HairCoverage::None;
-        auto &skull = *(*head)->Mesh;
+        auto &skull = scalp ? *scalp : *(*head)->Mesh;
         auto lo = Read(skull, 0).Position, hi = lo;
         for (int i = 1; i < skull.VertexCount; ++i)
         {
@@ -929,7 +1584,7 @@ namespace hs2::independent
 
     // 多层局部形变叠加时，颊骨和下颌间可能产生折痕。按顶点邻接关系松弛轮廓，
     // 保留眼睑、口缝、鼻翼与颈部边界。此时眼球、睫毛和发型尚未绑定。
-    void SmoothFace(std::vector<Vector3> &points, Vector3 eye, std::span<const Corner> corners,
+    void SmoothFace(std::vector<Vector3> &points, Vector3 eye, Vector3 head, std::span<const Corner> corners,
                     std::span<const unsigned> indices)
     {
         struct Neighborhood
@@ -995,6 +1650,190 @@ namespace hs2::independent
                 n.Count = 0;
             }
         }
+        // 轮廓以静止头骨为基准。唇峰、内唇与下颌跨过图集接缝，同一点只移动一次。
+        for (auto &p : points)
+        {
+            float h = head.y + .49f - p.y;
+            if (h < -.1f || h > 1.64f || p.z <= head.z)
+                continue;
+            float a = std::abs(p.x), z = p.z - head.z;
+            float x = a - .273f;
+            float lid = Smooth((a - .034f) / .117f) * Smooth((.638f - a) / .198f) *
+                        Smooth((.193f - std::abs(h - .226f)) / .097f) * Smooth((z - .34f) / .25f);
+            float center = Smooth((.146f - std::abs(x)) / .077f);
+            float low = Smooth((h - .218f) / .05f);
+            p.x += std::copysign(1.f, p.x) * (.0006f - .009f * x) * lid;
+            p.y += (.042f * x - .0022f + .036f * (h - .218f) + .003f * (1 - low) * center + .005f * low * center -
+                    .006f * low * (1 - center)) * lid;
+            float nose = Smooth((.167f - std::abs(h - .497f)) / .102f) * Smooth((.18f - a) / .121f) *
+                         Smooth((z - .51f) / .21f);
+            float lip = Smooth((.155f - std::abs(h - .712f)) / .091f) * Smooth((.365f - a) / .192f) *
+                        Smooth((z - .33f) / .29f);
+            float bow = std::exp2(-410.f * (a - .066f) * (a - .066f));
+            float ala = Smooth((a - .021f) / .072f) * nose;
+            p.x *= 1 + .040f * lip - .077f * nose - .009f * ala;
+            p.y += lip * (.001f + .002f * Smooth((a - .03f) / .145f) - .002f * bow + .032f * (h - .708f));
+            p.y += (.0011f + .012f * (.50f - h)) * nose - .0046f * ala;
+            p.z += .012f * lip * std::exp2(-740.f * (h - .711f) * (h - .711f)) - .014f * ala;
+            float jaw = Smooth((h - .58f) / .30f) * Smooth((1.17f - h) / .245f) * Smooth((.66f - a) / .308f) *
+                        Smooth((z - .11f) / .38f);
+            float chin = Smooth((h - .78f) / .212f) * Smooth((1.28f - h) / .26f) * Smooth((.504f - a) / .274f) *
+                         Smooth((z - .21f) / .35f);
+            float throat = Smooth((h - .85f) / .21f) * Smooth((1.64f - h) / .35f) * Smooth(z / .29f);
+            float angle = Smooth((h - .39f) / .31f) * Smooth((1.032f - h) / .178f) *
+                          Smooth((a - .12f) / .19f) * Smooth((.74f - a) / .25f) * Smooth(z / .29f);
+            p.x *= 1 + .004f * jaw - .052f * throat + .022f * angle;
+            // 鼻梁到鼻尖沿正中线前移，鼻翼附近减小变化，保留正面鼻孔和内眼角的间隔。
+            float front = Smooth((z - .22f) / .4f);
+            float ridge = std::exp2(-152.f * a * a - 31.f * (h - .26f) * (h - .26f));
+            float bridge = Smooth((h - .267f) / .17f) * Smooth((.658f - h) / .128f) *
+                           Smooth((.18f - a) / .139f) * front;
+            float tip = bridge * Smooth((.099f - std::abs(h - .484f)) / .054f);
+            float root = std::exp2(-182.f * a * a - 75.f * (h - .365f) * (h - .365f));
+            float septum = std::exp2(-295.f * a * a - 895.f * (h - .556f) * (h - .556f));
+            p.z += .033f * bridge + .005f * tip + .006f * ala +
+                   (.053f * ridge + .018f * root + .019f * septum) * front;
+            p.y -= .003f * tip;
+            // 唇珠、下唇和颏部在侧面形成三个连续的弧面。口腔内壁仍收在唇线之后。
+            float upper = std::exp2(-2661.f * (h - .666f) * (h - .666f));
+            float lower = std::exp2(-2414.f * (h - .735f) * (h - .735f));
+            // 嘴角仅在外唇收束处轻轻上扬。内壁与唇缘共享位移，避免在两块 UV 间出现亮缝。
+            float fold = std::exp2(-1863.f * (h - .718f) * (h - .718f));
+            float outerLip = Smooth((a - .081f) / .072f);
+            float corner = Smooth((a - .143f) / .054f);
+            p.x *= 1 - lip * (.010f + .031f * fold);
+            p.y += lip * (.0004f + .002f * (bow - outerLip + lower) - .0011f * upper +
+                          .012f * (h - .71f) + corner * (.0102f + .0021f * fold));
+            p.z += lip * (.019f - .004f * upper + .005f * lower + .002f * fold + .002f * bow * upper);
+            float point = std::exp2(-120.f * (h - .926f) * (h - .926f));
+            float side = Smooth((.65f - z) / .39f);
+            p.z += (.035f + .010f * point) * chin + .013f * jaw + .012f * angle + (.026f + .049f * side) * throat;
+            p.y += chin * (.013f * Smooth((h - .858f) / .138f) - .004f);
+        }
+    }
+
+    bool FitLashStrips(std::span<Corner> corners, std::span<const unsigned> indices, std::span<Vector3> points)
+    {
+        // 独立睫毛由四片规则网格组成。每两个三角形是一格，只沿四边找邻居，排除对角线。
+        // 以整片的内眼角为起点，把原来四块弧形 UV 展成随卡睫毛图的上下两行。
+        if (corners.size() != 250 || indices.size() != 368 * 3 || points.size() != corners.size())
+            return false;
+        std::vector<std::vector<unsigned>> edges(corners.size());
+        for (size_t k = 0; k < indices.size(); k += 6)
+        {
+            auto quad = indices.subspan(k, 6);
+            if (quad[0] != quad[3] || quad[2] != quad[4])
+                return false;
+            unsigned prev = quad[5];
+            for (unsigned next : {quad[0], quad[1], quad[2], quad[5]})
+            {
+                if (prev >= corners.size() || next >= corners.size())
+                    return false;
+                for (auto [a, b] : {std::pair{prev, next}, std::pair{next, prev}})
+                    if (std::find(edges[a].begin(), edges[a].end(), b) == edges[a].end())
+                        edges[a].push_back(b);
+                prev = next;
+            }
+        }
+        auto distances = [&](unsigned start)
+        {
+            std::vector<int> steps(corners.size(), -1);
+            std::vector<unsigned> order{start};
+            steps[start] = 0;
+            for (size_t i = 0; i < order.size(); ++i)
+                for (auto next : edges[order[i]])
+                    if (steps[next] < 0)
+                    {
+                        steps[next] = steps[order[i]] + 1;
+                        order.push_back(next);
+                    }
+            return steps;
+        };
+        std::vector<unsigned> roots(corners.size(), unsigned(corners.size()));
+        std::vector<Vector2> layout(corners.size());
+        std::vector<bool> unique(points.size());
+        int uppers = 0, lowers = 0;
+        for (unsigned i = 0; i < corners.size(); ++i)
+        {
+            auto index = corners[i].Index;
+            if (index >= points.size() || unique[index] || !std::isfinite(corners[i].UV.x) ||
+                !std::isfinite(corners[i].UV.y))
+                return false;
+            unique[index] = true;
+        }
+        for (unsigned i = 0; i < corners.size(); ++i)
+        {
+            if (roots[i] < corners.size())
+                continue;
+            auto group = distances(i);
+            std::vector<unsigned> ends;
+            int count = 0;
+            for (unsigned j = 0; j < corners.size(); ++j)
+                if (group[j] >= 0)
+                {
+                    ++count;
+                    if (edges[j].size() == 2)
+                        ends.push_back(j);
+                }
+            if (ends.size() != 4 || (count != 65 && count != 60))
+                return false;
+            const bool upper = count == 65;
+            upper ? ++uppers : ++lowers;
+            std::sort(ends.begin(), ends.end(),
+                      [&](unsigned a, unsigned b)
+                      {
+                          return corners[a].UV.x < corners[b].UV.x;
+                      });
+            if ((corners[ends[0]].UV.y < corners[ends[1]].UV.y) == upper)
+                std::swap(ends[0], ends[1]);
+            auto base = distances(ends[0]), tip = distances(ends[1]);
+            if (base[ends[1]] != 4)
+                return false;
+            std::vector<unsigned> grid(count, unsigned(corners.size()));
+            int width = count / 5;
+            for (unsigned j = 0; j < corners.size(); ++j)
+                if (base[j] >= 0)
+                {
+                    int row = (base[j] - tip[j] + 4) / 2;
+                    int col = base[j] - row;
+                    if (row < 0 || row > 4 || col < 0 || col >= width || grid[row * width + col] < corners.size())
+                        return false;
+                    grid[row * width + col] = j;
+                }
+            for (int j = 0; j < count; ++j)
+            {
+                auto k = grid[j];
+                if (k >= corners.size())
+                    return false;
+                float t = float(j % width) / (width - 1), s = .25f * (j / width);
+                roots[k] = grid[j % width];
+                layout[k] = {.004f + .992f * t, upper ? .335f + .66f * s : .261f - .257f * s};
+            }
+        }
+        if (uppers != 2 || lowers != 2)
+            return false;
+        // 毛尖与根部可能以任意次序保存，始终从同一份变形前的眼周坐标取值。
+        const std::vector<Vector3> original(points.begin(), points.end());
+        for (unsigned i = 0; i < corners.size(); ++i)
+        {
+            auto uv = corners[i].UV = layout[i];
+            auto root = original[corners[roots[i]].Index];
+            auto &p = points[corners[i].Index];
+            bool upper = uv.y > .3f;
+            float length = upper ? (uv.y - .335f) / .66f : (.261f - uv.y) / .257f;
+            float ramp = Smooth(uv.x * 3.62f);
+            float wing = Smooth((uv.x - .45f) / .54f);
+            float spread = ((upper ? .008f : -.008f) + .037f * uv.x * uv.x) * length * ramp - .003f * wing +
+                           .006f * ramp;
+            // 在外眼角，毛束沿眼睑继续向外延伸，尖端逐渐转平。
+            float lift = (.021f + .041f * uv.x) * (upper ? .99f : -.47f);
+            lift += upper ? -.010f - .047f * wing : .004f + .015f * wing;
+            p.x = root.x + (p.x - root.x) * .42f + std::copysign(1.f, p.x) * spread;
+            p.y = root.y + (p.y - root.y) * .44f - .007f * wing + (upper ? -.002f : -.0025f) +
+                  ((lift + .005f * wing) * length + (upper ? .003f : 0.f)) * ramp;
+            p.z += ramp * (.026f + length * .004f);
+        }
+        return true;
     }
 
     // 在参考姿势中沿边拟合三次曲线。相邻面共享中点，拆分的 UV 接缝仍使用相同的空间位置。
@@ -1083,18 +1922,176 @@ namespace hs2::independent
         mesh.Validate();
     }
 
+    namespace
+    {
+        // 立领内搭沿独立颈骨围合，前襟向下接到胸前裁片。两者同属原卡的内搭槽。
+        void AddStandCollar(const Rig &rig, std::vector<Vertex> &vertices, std::vector<unsigned> &indices)
+        {
+            const auto neck = rig.Rest.at(3);
+            const float scale = std::clamp((rig.Rest.at(Rig::Head).y - neck.y) / .97f, .85f, 1.15f);
+            auto panel = [&](int rows, int cols, auto place)
+            {
+                for (int i = 0; i <= rows; ++i)
+                    for (int j = 0; j <= cols; ++j)
+                    {
+                        Vertex v{};
+                        float u = float(j) / cols, t = float(i) / rows;
+                        place(v, u, t);
+                        v.Position = neck + v.Position * scale;
+                        auto tangent = Unit(Cross({0, 1, 0}, v.Normal), {1, 0, 0});
+                        v.Tangent = {tangent.x, tangent.y, tangent.z, 1};
+                        v.Attach(3);
+                        float neckWeight = Smooth((v.Position.y - neck.y + .62f) * 1.94f);
+                        v.Weights[0] = neckWeight;
+                        v.Weights[1] = 1 - neckWeight;
+                        v.Indices[1] = 2;
+                        auto d = unsigned(vertices.size());
+                        vertices.push_back(v);
+                        if (i && j)
+                        {
+                            unsigned a = d - cols - 2;
+                            indices.insert(indices.end(), {a, d - 1, d, a, d, a + 1});
+                        }
+                    }
+            };
+            panel(12, 96, [](Vertex &v, float u, float t)
+            {
+                float angle = (2*u-1)*std::numbers::pi_v<float>;
+                float x = std::sin(angle), z = std::cos(angle);
+                float notch = Smooth((.019f - std::abs(u - .5f)) * 56.f);
+                float height = .078f + .224f*t - .175f*z - .161f*notch*t - .117f*Smooth(-z*2);
+                v.Position = {(.355f + .054f*(1-t))*x, height, .125f + (.57f + .028f*(1-t))*z};
+                v.Normal = Unit({x, .25f + .17f*z, z});
+                v.UV = {u, .78f + .074f*t};
+            });
+            panel(22, 32, [](Vertex &v, float u, float t)
+            {
+                float x = 2*u-1;
+                float width = .212f + .62f*t;
+                float height = -.028f - .875f*t;
+                float depth = .614f + .77f*t - (.071f+.104f*t*(1-t))*x*x;
+                v.Position = {width*x, height, depth};
+                v.Normal = Unit({.28f*x,.86f,1.f});
+                v.UV = {u, .872f+.12f*t};
+            });
+        }
+
+        // 两侧共用半幅裁片。横向坐标是绕躯干的角度，前、后片在侧缝处连续，转身时不会拉长图案。
+        void KnitPanel(GpuTextureData &texture, bool upper, int64_t id, const Parameter &info)
+        {
+            auto &colors = info.Get("colorInfo");
+            auto dye = Color(ItemAt(colors, 0).Get("baseColor"));
+            auto trim = Color(ItemAt(colors, 1).Get("baseColor"), dye);
+            auto thread = Color(ItemAt(colors, 2).Get("baseColor"), trim);
+            texture.Width = texture.Height = 512;
+            texture.Format = 4;
+            texture.WrapU = texture.WrapV = 1;
+            texture.Bytes.resize(512 * 512 * 4);
+            const bool scallops = upper ? id == 4 || id == 19 : id == 5 || id == 8;
+            for (int y = 0; y < 512; ++y)
+                for (int x = 0; x < 512; ++x)
+                {
+                    float u = (x + .5f) / 512.f;
+                    float h = (y + .5f) * (4.f / 512) + (upper ? 2.f : -2.f);
+                    if (upper && id == 211 && y >= 395)
+                    {
+                        // 在内搭图集的上边缘预留一条连续绣边，领口包边与前襟使用同一配色。
+                        bool collar = y < 442;
+                        float t = collar ? (y - 399.f) / 38.f : (y - 446.f) / 61.f;
+                        float edge = std::min(std::abs(t), std::abs(1-t));
+                        float x0 = std::abs(u - .5f);
+                        float stitch = 0;
+                        if (collar)
+                        {
+                            float hem = std::min(.209f * edge, 2.58f * x0);
+                            stitch = .64f * Smooth((.007f - hem) * 177) +
+                                     .39f * Smooth((.004f - std::abs(hem-.013f))*290);
+                        }
+                        else
+                        {
+                            float horizontal = x0*(.424f+1.24f*t), vertical = t*.875f+.077f;
+                            float bud = std::abs(std::hypot(horizontal-.058f, .83f*(vertical-.215f)) - .041f);
+                            float leaf = std::abs(std::hypot(horizontal-.131f, .78f*(vertical-.179f)) - .043f);
+                            float vine = std::abs(horizontal-.177f-.039f*std::sin(27*(vertical-.107f)));
+                            float stem = std::abs(horizontal-.069f*std::sin(14*(vertical-.112f)));
+                            float curve = std::min({bud, leaf, vertical > .117f && vertical < .205f ? vine : 1.f,
+                                                    vertical > .112f && vertical < .336f ? stem : 1.f});
+                            stitch = Smooth((.012f-curve)*146) + .52f*Smooth((.018f-u)*93) +
+                                     .52f*Smooth((u-.982f)*93);
+                        }
+                        auto pixel = texture.Bytes.data() + 4 * (512 * y + x);
+                        auto yarn = [&](float c, float value)
+                        {
+                            return uint8_t(std::clamp(12 + c * (value - 109*stitch), 0.f, 255.f));
+                        };
+                        pixel[0] = yarn(dye.x, 186);
+                        pixel[1] = yarn(dye.y, 200);
+                        pixel[2] = yarn(dye.z, 209);
+                        pixel[3] = 255;
+                        continue;
+                    }
+                    float top, bottom, seam;
+                    if (upper)
+                    {
+                        float peak = id == 10 ? .27f : id == 211 ? .24f : .215f;
+                        float arc = std::abs(u - peak);
+                        float edge = 4.64f - 4.94f * arc;
+                        top = std::max(edge, 3.62f + .26f * Smooth((u - .42f) * 4));
+                        if (id == 1 || id == 211)
+                            top = std::max(top, 4.19f - .61f * Smooth((u - .21f) * 5));
+                        if (id == 19 || id == 211)
+                            top += .30f * Smooth((.084f - arc) * 15);
+                        bottom = (id == 10 ? 2.35f : id == 4 ? 2.97f : 2.54f) + .13f * Smooth((u - .32f) * 4);
+                        float panel = 3.1f + std::min(.61f, arc * arc * 9);
+                        seam = std::abs(h - panel);
+                    }
+                    else
+                    {
+                        float side = std::sin(std::numbers::pi_v<float> * u);
+                        top = (id == 2 ? 1.04f : .86f) + .18f * side;
+                        bottom = (id == 8 ? -.56f : -.76f) + (id == 5 ? .69f : id == 8 ? 1.08f : .83f) * side;
+                        seam = std::abs(h - top + .135f);
+                    }
+                    float edge = std::min(top - h, h - bottom);
+                    float wave = std::cos(u * 194.f);
+                    float border = edge + (scallops ? .038f * wave : 0.f);
+                    float trimWeight = std::max(Smooth((.112f - border) * 29), Smooth((.042f - seam) * 47));
+                    float loop = std::cos(edge * 45.f + 1.22f * wave) * std::cos(u * 170.f + edge * 10);
+                    float embroidery = scallops ? Smooth((loop - .22f) * 2.1f) * Smooth((.55f - edge) * 4) : 0.f;
+                    float weave = .88f + .04f * std::cos(x * 2.1f - y * .71f) + .05f * wave;
+                    auto channel = [&](float cloth, float band, float stitch)
+                    {
+                        float value = std::lerp(cloth, band, trimWeight) * weave;
+                        value = std::lerp(value, stitch, embroidery * .49f);
+                        return uint8_t(std::clamp(20.f + 214 * value + 14 * trimWeight + 29 * embroidery, 0.f, 255.f));
+                    };
+                    auto pixel = texture.Bytes.data() + 4 * (512 * y + x);
+                    pixel[0] = channel(dye.x, trim.x, thread.x);
+                    pixel[1] = channel(dye.y, trim.y, thread.y);
+                    pixel[2] = channel(dye.z, trim.z, thread.z);
+                    pixel[3] = uint8_t(255 * Smooth(.5f + border * 71));
+                }
+        }
+    }
+
     void BuildBodyLayer(NativeSceneRenderer &renderer, const Rig &rig, const NativeSceneRenderer &model,
-                        const Parameter &info, Vector4 skin, std::span<const unsigned> bodyIndices)
+                        const Parameter &info, Vector4 skin, std::span<const unsigned> bodyIndices,
+                        std::span<const Vector3> pattern)
     {
         // 沿用已完成手部与鞋跟调整的体表、蒙皮及完整索引，避免隐藏外装时贴身衣物破面。
         const auto &source = *model.Mesh;
         auto mesh = std::make_shared<GpuMeshData>();
         renderer.Mesh = mesh;
-        const bool shorts = renderer.Slot == 3;
+        const bool shorts = renderer.Slot == 3 && info.Int("id") == StrapShorts;
+        const bool fitted = renderer.Slot == 2 || (renderer.Slot == 3 && !shorts);
+        const bool upper = renderer.Slot == 2;
         const bool gloves = renderer.Slot == 4;
         const bool socks = renderer.Slot == 6;
+        const bool stockings = socks && info.Int("id") == LongSocks;
         const bool patterned = renderer.Slot == 5 && info.Int("id") == MeshTights;
-        mesh->Name = gloves ? "gloves" : shorts ? "strap_shorts" : socks ? "socks" : "tights";
+        mesh->Name = renderer.Part->Prefab.Asset;
+        if (fitted && pattern.size() != source.VertexCount)
+            throw std::runtime_error("独立内搭版型和体表顶点数量不一致");
         mesh->IndexSize = 4;
         std::vector<Vertex> vertices;
         std::vector<unsigned> indices;
@@ -1103,13 +2100,37 @@ namespace hs2::independent
         {
             auto v = Read(source, i);
             float relative = v.Position.y - rig.Rest[0].y;
+            if (fitted)
+            {
+                auto p = pattern[i];
+                float x = std::abs(p.x);
+                if (x > 2.37f || (upper ? p.y < 2.f || p.y > (info.Int("id") == 211 ? 5.04f : 5.58f)
+                                         : std::abs(p.y) > 1.79f))
+                    continue;
+                float u = std::atan2(x, p.z - .16f) / std::numbers::pi_v<float>;
+                v.UV = {u, .25f * (p.y + (upper ? -2.f : 2.f))};
+                v.Position += v.Normal * (.021f + .014f * Smooth((.45f - u) * 4));
+                remap[i] = int(vertices.size());
+                vertices.push_back(v);
+                continue;
+            }
             if (socks)
             {
                 int foot = v.Position.x > 0 ? 10 : 16;
-                float top = std::lerp(rig.Rest[foot].y, rig.Rest[foot - 1].y, .63f);
+                float top = std::lerp(rig.Rest[foot].y, rig.Rest[foot - 1].y, .494f);
+                if (stockings)
+                    top = std::lerp(rig.Rest[foot - 1].y, rig.Rest[foot - 2].y, .81f);
                 if (v.Position.y > top + .71f)
                     continue;
                 float t = (top - v.Position.y) / std::max(1.f, top);
+                if (stockings)
+                {
+                    v.Position += v.Normal * (.014f + .008f * Smooth((.038f - t) * 31));
+                    v.UV = {.5f + .44f * v.Normal.z, .09375f + .88f * t};
+                    remap[i] = int(vertices.size());
+                    vertices.push_back(v);
+                    continue;
+                }
                 v.Position += v.Normal * (.024f + .026f * Smooth((.11f - t) * 7));
                 v.Position.y = std::min(v.Position.y, top);
                 v.UV = {.5f + .38f * v.Normal.z, .103f + .81f * std::clamp(t, 0.f, 1.f)};
@@ -1157,14 +2178,73 @@ namespace hs2::independent
         }
         if (indices.empty())
             return;
+        if (upper && info.Int("id") == 211)
+            AddStandCollar(rig, vertices, indices);
         mesh->IndexBytes.resize(indices.size() * 4);
         std::memcpy(mesh->IndexBytes.data(), indices.data(), mesh->IndexBytes.size());
         mesh->Submeshes = {{0, int(indices.size())}};
         rig.SetMesh(renderer, vertices);
+        if (socks || renderer.Slot == 5)
+        {
+            // 贴体袜和脚面采用同一组点。将脱鞋形态一同传给袜子，防止脚趾从袜尖穿出。
+            for (const auto &shape : source.BlendShapes)
+                if (shape.Name == "Barefoot")
+                {
+                    auto &copy = mesh->BlendShapes.emplace_back();
+                    copy.Name = shape.Name;
+                    for (const auto &frame : shape.Frames)
+                    {
+                        auto &target = copy.Frames.emplace_back();
+                        target.Weight = frame.Weight;
+                        for (size_t i = 0; i < frame.Indices.size(); ++i)
+                        {
+                            int index = remap.at(frame.Indices[i]);
+                            if (index < 0)
+                                continue;
+                            target.Indices.push_back(unsigned(index));
+                            target.Positions.push_back(frame.Positions.at(i));
+                        }
+                        target.Normals.resize(target.Indices.size());
+                        target.Tangents.resize(target.Indices.size());
+                    }
+                    renderer.BlendWeights.push_back(0);
+                }
+        }
         mesh->Validate();
         auto texture = std::make_shared<GpuTextureData>();
         auto color = Color(ItemAt(info.Get("colorInfo"), 0).Get("baseColor"));
-        if (socks)
+        if (fitted)
+            KnitPanel(*texture, upper, info.Int("id"), info);
+        else if (stockings)
+        {
+            auto &dye = ItemAt(info.Get("colorInfo"), 0).Get("baseColor");
+            float density = dye.Children.size() < 4 ? 1.f : float(dye.Children[3].Number);
+            density = std::isfinite(density) ? std::clamp(density, 0.f, 1.f) : 1.f;
+            auto rim = Color(ItemAt(info.Get("colorInfo"), 1).Get("baseColor"), color);
+            texture->Width = 64;
+            texture->Height = 512;
+            texture->WrapU = texture->WrapV = 1;
+            texture->Format = 4;
+            texture->Bytes.resize(64 * 512 * 4);
+            for (int y = 0; y < 512; ++y)
+                for (int x = 0; x < 64; ++x)
+                {
+                    float band = Smooth((68.f - y) * .5f);
+                    float weave = .94f + .011f * std::cos(2.3f * y + .74f * x);
+                    float coverage = std::lerp(.69f, 1.f, band) * density;
+                    auto pixel = texture->Bytes.data() + 4 * (64 * y + x);
+                    auto channel = [&](float base, float yarn, float trim)
+                    {
+                        float fabric = weave * std::lerp(yarn, trim, band);
+                        return uint8_t(std::clamp(std::lerp(base, 20.f + 208 * fabric, coverage), 0.f, 255.f));
+                    };
+                    pixel[0] = channel(208 * skin.x, color.x, rim.x);
+                    pixel[1] = channel(187 * skin.y, color.y, rim.y);
+                    pixel[2] = channel(179 * skin.z, color.z, rim.z);
+                    pixel[3] = y >= 48 ? 255 : 0;
+                }
+        }
+        else if (socks)
         {
             texture->Width = texture->Height = 1;
             texture->Format = 4;
@@ -1260,6 +2340,10 @@ namespace hs2::independent
         auto material = std::make_shared<GpuMaterialData>();
         material->Name = mesh->Name;
         material->Colors["_Color"] = {1, 1, 1, 1};
+        if (stockings)
+            material->Floats["IndependentHosiery"] = 1;
+        if (renderer.Slot == 5 && info.Int("id") == Tights)
+            material->Floats["IndependentTights"] = 1;
         renderer.Materials.push_back(std::move(material));
     }
 
@@ -1280,84 +2364,56 @@ namespace hs2::independent
                            });
     }
 
-    float BootCuff(const GpuMeshData &mesh, const Rig &rig)
+    std::array<float, 2> BootCuffs(const NativeCharacterScene &scene, const Rig &rig, std::stop_token token)
     {
-        if (mesh.VertexBytes.size() != sizeof(Vertex) * mesh.VertexCount)
-            return 0;
-        float low = 100, high = -100;
-        for (int i = 0; i < mesh.VertexCount; ++i)
+        // 鞋底、靴筒和绑带可能分属不同材质。逐侧检查真实的射线交点和纹理透明度，
+        // 不能把左右脚的细带合并成一个没有缝隙的圆筒。
+        LegLayers layers(rig);
+        for (auto &r : scene.Renderers)
+            if (r->Role == "clothes" && r->Slot == 7 && r->Part && r->Mesh &&
+                (r->Part->Prefab.Bundle != "builtin" || r->Part->Prefab.Asset == "heeled_boots") &&
+                r->Mesh->VertexBytes.size() == sizeof(Vertex) * r->Mesh->VertexCount)
+                layers.Include(*r, token);
+        std::array<float, 2> cuff{};
+        for (int side = 0; side < 2; ++side)
         {
-            float y = Read(mesh, i).Position.y;
-            low = std::min(low, y);
-            high = std::max(high, y);
-        }
-        if (low > .3f || high < 1.35f || high >= rig.Rest[8].y)
-            return 0;
-        // 绕脚踝的细绑带、飘带也会拉高包围盒。沿腿轴取截面，只有连续环绕的面料才遮住内层。
-        constexpr int levels = 16, sectors = 16;
-        std::array<std::bitset<sectors>, levels> rings{};
-        float step = (high - 1.f) / levels;
-        for (auto &sub : mesh.Submeshes)
-        {
-            if (sub.Topology != 0)
-                continue;
-            for (int i = 0; i + 2 < sub.IndexCount; i += 3)
+            int run = 0;
+            for (auto &slice : layers.Legs[side])
             {
-                Vector3 p[3];
-                for (int j = 0; j < 3; ++j)
+                if (slice.Center.y >= layers.Hip)
+                    break;
+                if (slice.Mask.count() < 13)
                 {
-                    auto id = mesh.Index(size_t(sub.FirstIndex) + i + j) + sub.BaseVertex;
-                    if (id >= unsigned(mesh.VertexCount))
-                        throw std::runtime_error("鞋履索引无效");
-                    p[j] = Read(mesh, id).Position;
-                    p[j].x = std::abs(p[j].x);
+                    // 踝关节处的缺口可能只是鞋口。不能把高处独立的腿饰算成靴筒的一部分。
+                    if (slice.Center.y >= 1.25f || cuff[side] != 0)
+                        break;
+                    run = 0;
                 }
-                for (int j = 0; j < 3; ++j)
-                {
-                    auto a = p[j], b = p[(j + 1) % 3];
-                    if (b.y < a.y)
-                        std::swap(a, b);
-                    if (b.y < 1 || b.y - a.y < 1e-6f)
-                        continue;
-                    int first = std::max(0, int(std::ceil((a.y - 1) / step - .5f)));
-                    for (int k = first; k < levels; ++k)
-                    {
-                        float y = 1 + (k + .5f) * step;
-                        if (y > b.y)
-                            break;
-                        auto q = a + (b - a) * ((y - a.y) / (b.y - a.y));
-                        auto axis = rig.Rest[10] + (rig.Rest[9] - rig.Rest[10]) *
-                                                       std::clamp((y - rig.Rest[10].y) /
-                                                                      std::max(.01f, rig.Rest[9].y - rig.Rest[10].y),
-                                                                  0.f, 1.f);
-                        float angle = std::atan2(q.z - axis.z, q.x - axis.x);
-                        rings[k].set(int((angle / (2 * std::numbers::pi_v<float>)+1) * sectors) % sectors);
-                    }
-                }
+                else if (++run >= 4)
+                    cuff[side] = slice.Center.y + LegLayers::Step * .5f;
+                else if (run >= 2 && slice.Center.y < 1.15f && layers.Legs[side][0].Mask.count() >= 15)
+                    cuff[side] = slice.Center.y + LegLayers::Step * .5f;
             }
         }
-        int run = 0, end = 0;
-        for (int i = 0; i < levels; ++i)
-        {
-            run = rings[i].count() >= 11 ? run + 1 : 0;
-            if (run >= 3)
-                end = i + 1;
-            if (i >= 3 && !run && i > end + 1)
-                break;
-        }
-        return end ? 1.f + step * end : 0.f;
+        return cuff;
     }
 
     std::shared_ptr<GpuMeshData> SeparateBootLining(GpuMeshData &mesh, float cuff, bool &fullyCovered)
     {
         fullyCovered = false;
-        if (mesh.VertexBytes.size() != sizeof(Vertex) * mesh.VertexCount || cuff < 1.15f)
+        if (mesh.VertexBytes.size() != sizeof(Vertex) * mesh.VertexCount || cuff < .99f)
             return {};
         // 直接按三角形中心取舍会在靴口留下尖角。按水平面裁分，左右网格使用同一组交点，
         // 因此脱鞋后重新显示的内层仍能无缝拼回去。
         const float plane = cuff - .055f;
         std::vector<unsigned> inside, outside;
         std::vector<Vertex> added;
+        struct Cut
+        {
+            unsigned A, B;
+            float T;
+        };
+        std::vector<Cut> splits;
         std::unordered_map<uint64_t, unsigned> cuts;
         auto intersect = [&](unsigned a, unsigned b)
         {
@@ -1388,6 +2444,7 @@ namespace hs2::independent
                 point.Attach(int(t < .5f ? p.Indices[0] : q.Indices[0]));
             it->second = unsigned(mesh.VertexCount + added.size());
             added.push_back(point);
+            splits.push_back({a, b, t});
             return it->second;
         };
         auto append = [](std::vector<unsigned> &indices, unsigned a, unsigned b, unsigned c)
@@ -1397,7 +2454,7 @@ namespace hs2::independent
         };
         for (const auto &sub : mesh.Submeshes)
         {
-            if (sub.Topology || sub.IndexCount % 3 || !mesh.BlendShapes.empty())
+            if (sub.Topology || sub.IndexCount % 3)
                 return {};
             for (int i = 0; i < sub.IndexCount; i += 3)
             {
@@ -1433,6 +2490,30 @@ namespace hs2::independent
         }
         if (!added.empty())
         {
+            // 裁开的两侧都保留交点，连同原边上两个端点的稀疏形变一起插值。
+            for (auto &shape : mesh.BlendShapes)
+                for (auto &frame : shape.Frames)
+                {
+                    std::vector<int> index(mesh.VertexCount, -1);
+                    for (size_t i = 0; i < frame.Indices.size(); ++i)
+                        index.at(frame.Indices[i]) = int(i);
+                    for (size_t i = 0; i < splits.size(); ++i)
+                    {
+                        auto [a, b, t] = splits[i];
+                        if (index[a] < 0 && index[b] < 0)
+                            continue;
+                        auto add = [&](auto &values)
+                        {
+                            auto start = index[a] < 0 ? Vector3{} : values.at(index[a]);
+                            auto end = index[b] < 0 ? Vector3{} : values.at(index[b]);
+                            values.push_back(start + (end - start) * t);
+                        };
+                        frame.Indices.push_back(unsigned(mesh.VertexCount + i));
+                        add(frame.Positions);
+                        add(frame.Normals);
+                        add(frame.Tangents);
+                    }
+                }
             auto offset = mesh.VertexBytes.size();
             mesh.VertexBytes.resize(offset + added.size() * sizeof(Vertex));
             std::memcpy(mesh.VertexBytes.data() + offset, added.data(), added.size() * sizeof(Vertex));
@@ -1452,45 +2533,575 @@ namespace hs2::independent
         return inner;
     }
 
+    // 独立模型用肢段的绑定中心作为缩放原点。将校正合并进顶点，避免非均匀缩放沿
+    // 关节链传播到头、手和鞋。布料、身体与紧贴身体的配饰沿用相同的蒙皮权重。
+    void FitBodyProportions(const Rig &rig, const NativeCharacterScene &scene, std::stop_token token)
+    {
+        const Vector3 change[Rig::Joints]{
+            {-.009f, .004f, -.021f}, {-.018f, -.14f, .017f}, {-.03f, .005f, .018f}, {.019f, -.009f, -.179f}, {},
+            // 左上臂、前臂和手，左大腿、小腿和脚
+            {.02f, .015f, -.13f}, {-.081f, -.079f, .014f}, {.008f, -.018f, -.012f},
+            {.018f, -.027f, .03f}, {-.019f, -.019f, -.001f}, {-.018f, .01f, .007f},
+            // 右臂与支撑腿
+            {.027f, -.04f, -.038f}, {-.053f, -.078f, -.007f}, {.008f, -.018f, -.012f},
+            {-.014f, -.022f, .004f}, {.023f, -.044f, .068f}, {-.013f, -.018f, .003f},
+        };
+        // 以两膝中点为基准，在绑定空间修正小腿与鞋的落点。髋部混合区使用同一套
+        // 蒙皮权重，衣服和身体随腿长滑块一起变化。运动时由骨架带动，不逐帧累积。
+        auto pivot = (rig.Rest.at(9) + rig.Rest.at(15)) * .5f;
+        float length = 0;
+        // 头部挂点和脸部共用转轴，饰品占据的空间则以颅心为中心。头围增大与
+        // 身高变化独立处理，避免把发带、耳机等刚性部件沿头发的发根曲线拉伸。
+        BindAdjustment mount;
+        std::array<BindAdjustment, Rig::Joints> adjust{};
+        IndependentContours contours;
+        JointCorrections joints;
+        AttachmentFit attachments;
+        StrandFit fineHair, hairPieces;
+        bool hasMount = false;
+        if (scene.Definition)
+        {
+            const auto &body = scene.Definition->Body.Get("shapeValueBody");
+            adjust = ProportionAdjustments(rig, body);
+            contours.Configure(rig, body, &scene.Definition->Face.Get("shapeValueFace"));
+            if (scene.Definition->Sex)
+            {
+                joints.Configure(body);
+                attachments.Configure(body);
+                fineHair.Configure(body, scene.Definition->Face.Get("shapeValueFace"));
+                hairPieces.Configure(body, scene.Definition->Face.Get("shapeValueFace"), true);
+            }
+            if (body.Children.size() > 18)
+                length = std::clamp(-.32f - Slider(body, 18), -.72f, .43f);
+            if (body.Children.size() > 9)
+            {
+                float size = std::clamp((Slider(body, 9) + .34f) * 6, 0.f, 1.5f);
+                float height = std::clamp((Slider(body, 0) - .14f) * 2, -1.5f, 1.5f);
+                if (height < 0)
+                    height *= .67f;
+                hasMount = true;
+                auto center = rig.Rest.at(Rig::Head) + Vector3{0, .49f, 0};
+                mount.Offset = Vector3{-.0013f, -.0025f, -.0029f} +
+                               Vector3{.0062f, .0193f, -.002f} * size + Vector3{.0023f, -.0168f, -.0038f} * height;
+                mount.Stretch = Vector3{-.0153f, .0008f, -.0136f} +
+                                Vector3{.0375f, .0142f, .0452f} * size + Vector3{-.0289f, -.0051f, -.0334f} * height;
+                mount.Tilt = Vector3{.0012f, .0066f, .001f} +
+                             Vector3{-.0058f, -.0038f, -.0005f} * size + Vector3{.0044f, .0036f, .0002f} * height;
+                mount.Offset = mount.Offset - mount.Delta(center);
+            }
+        }
+        struct Mapping
+        {
+            Vector3 Scale{1, 1, 1}, Offset{};
+            float Leg = 0;
+            BindAdjustment Fit;
+            bool Adjusted = false;
+            LocalDeformation Shape;
+
+            Vector3 Bend(Vector3 p) const
+            {
+                return p + (Product({.006f, .011f, .042f}, p) + Cross({-.005f, -.004f, .003f}, p)) * Leg;
+            }
+            Vector3 Point(Vector3 p, Vector3 pivot) const
+            {
+                auto base = Product(p, Scale) + Offset;
+                if (Leg)
+                    base = pivot + Bend(base - pivot) + Vector3{-.012f, .08f, -.004f} * Leg;
+                return (Adjusted ? Fit.Point(base) : base) + Shape.Move;
+            }
+            Vector3 Normal(Vector3 n) const
+            {
+                Vector3 scaled{n.x / Scale.x, n.y / Scale.y, n.z / Scale.z};
+                if (Leg)
+                {
+                    auto x = Bend({1, 0, 0}), y = Bend({0, 1, 0}), z = Bend({0, 0, 1});
+                    scaled = Cross(y, z) * scaled.x + Cross(z, x) * scaled.y + Cross(x, y) * scaled.z;
+                }
+                return Shape.Normal(Adjusted ? Fit.Normal(scaled) : scaled);
+            }
+            Vector3 Direction(Vector3 t) const
+            {
+                auto s = Product(t, Scale);
+                if (Leg)
+                    s = Bend(s);
+                return Shape.Direction(Adjusted ? Fit.Direction(s) : s);
+            }
+        };
+        auto mapAt = [&](const Vertex &v, int anchor, bool torso, bool face)
+        {
+            Mapping map;
+            if (anchor >= 0 && v.Indices[0] == anchor && v.Weights[0] == 1)
+            {
+                map.Fit = mount;
+                map.Adjusted = true;
+                return map;
+            }
+            for (int j = 0; j < 4; ++j)
+            {
+                if (!(v.Weights[j] > 0 && v.Indices[j] >= 0 && v.Indices[j] < Rig::Joints))
+                    continue;
+                auto bone = size_t(v.Indices[j]);
+                auto delta = change[bone] * v.Weights[j];
+                map.Scale += delta;
+                map.Offset = map.Offset - Product(rig.Rest[bone], delta);
+                if ((bone >= 8 && bone <= 10) || (bone >= 14 && bone <= 16))
+                    map.Leg += v.Weights[j] * length;
+            }
+            // 一个关节也可能挂载整件长外套、缎带或下垂的袖子。让额外的局部形变
+            // 在远端逐渐消失，避免关节附近很小的转角在另一端产生大幅偏移。
+            auto point = map.Point(v.Position, pivot);
+            float support = 0;
+            for (int j = 0; j < 4; ++j)
+            {
+                if (!(v.Weights[j] > 0 && v.Indices[j] >= 0 && v.Indices[j] < Rig::Joints))
+                    continue;
+                auto bone = size_t(v.Indices[j]);
+                if (bone == Rig::Head)
+                    continue;
+                auto d2 = LengthSquared(point - rig.Rest[bone]);
+                if (d2 >= 5.5f * 5.5f)
+                    continue;
+                float falloff = d2 <= 3.4f * 3.4f ? 1.f : Smooth((5.5f - std::sqrt(d2)) / 2.1f);
+                support += v.Weights[j] * falloff;
+                map.Fit.Add(adjust[bone], v.Weights[j] * falloff);
+                map.Adjusted = true;
+            }
+            if (contours.Active)
+            {
+                auto position = map.Adjusted ? map.Fit.Point(point) : point;
+                if (torso)
+                    contours.Body(position, map.Shape, std::min(1.f, support));
+                if (face)
+                {
+                    float weight = 0;
+                    for (int j = 0; j < 4; ++j)
+                        if (v.Indices[j] == Rig::Head)
+                            weight += v.Weights[j];
+                    contours.Face(position, weight, map.Shape);
+                }
+            }
+            return map;
+        };
+        std::unordered_set<GpuMeshData *> fitted;
+        for (const auto &r : scene.Renderers)
+        {
+            // 细分后的头模和身体各保存一份颈部边界，必须共同变换位置和法线。
+            const bool body = r->Role == "body" || r->Role == "head";
+            const bool torso = body || r->Role == "clothes" || r->Role == "accessory";
+            const bool face = body || r->Role == "face";
+            const bool strands = contours.Active && !r->Materials.empty() && r->Materials.front() &&
+                                 (r->Role == "hair" || r->Materials.front()->Floats.contains("IndependentHair")) &&
+                                 !r->Materials.front()->Floats.contains("IndependentOrnament");
+            if ((!torso && !face && !strands) || !r->Mesh || !fitted.insert(r->Mesh.get()).second)
+                continue;
+            auto &m = *r->Mesh;
+            if (m.VertexBytes.size() != sizeof(Vertex) * size_t(m.VertexCount))
+                continue;
+            int anchor = -1;
+            if (r->Role == "accessory" && hasMount && !r->Materials.empty())
+            {
+                const auto &values = r->Materials.front()->Floats;
+                if (!values.contains("IndependentHair") || values.contains("IndependentOrnament"))
+                    for (size_t i = 0; i < r->Bones.size(); ++i)
+                        if (r->Bones[i] && r->Bones[i]->Name == "N_Head")
+                        {
+                            anchor = int(i);
+                            break;
+                        }
+            }
+            const bool fine = strands && r->Role == "hair" && fineHair.Active && StrandFit::Applies(*r->Materials.front());
+            auto mapping = [&](const Vertex &v)
+            {
+                auto map = torso || face ? mapAt(v, anchor, torso, face) : Mapping{};
+                float mounted = 0;
+                if (strands)
+                {
+                    float main = 0;
+                    for (int j = 0; j < 4; ++j)
+                    {
+                        auto index = v.Indices[j];
+                        if (!(v.Weights[j] > 0 && index >= 0 && index < float(r->Bones.size())))
+                            continue;
+                        auto *bone = r->Bones[size_t(index)];
+                        if (!bone)
+                            continue;
+                        auto &name = bone->Name;
+                        if (name == "N_hair_Root")
+                            main += v.Weights[j];
+                        else if (name == "N_Head")
+                            mounted += v.Weights[j];
+                    }
+                    auto p = map.Point(v.Position, pivot);
+                    contours.Strands(p, main, mounted, map.Shape);
+                    if (fine && main > 0)
+                        map.Shape.Then(fineHair.Evaluate(map.Point(v.Position, pivot) - contours.Head, main));
+                }
+                if (joints.Active)
+                {
+                    auto position = map.Point(v.Position, pivot);
+                    joints.Apply(rig, v, position, map.Shape);
+                }
+                if (attachments.Active && r->Role == "accessory")
+                    attachments.Apply(rig, v, map.Point(v.Position, pivot), strands, map.Shape);
+                if (mounted > 0 && hairPieces.Active && r->Role == "accessory")
+                    map.Shape.Then(hairPieces.Evaluate(map.Point(v.Position, pivot) - contours.Head, mounted));
+                return map;
+            };
+            for (auto &shape : m.BlendShapes)
+                for (auto &frame : shape.Frames)
+                    for (size_t i = 0; i < frame.Indices.size(); ++i)
+                    {
+                        if (frame.Indices[i] >= unsigned(m.VertexCount))
+                            throw std::runtime_error("独立肢段形变索引无效");
+                        const auto v = Read(m, frame.Indices[i]);
+                        const auto map = mapping(v);
+                        // 形变两端可能位于不同的衰减区，分别映射后再计算增量。
+                        auto end = v;
+                        end.Position += frame.Positions.at(i);
+                        const auto target = mapping(end);
+                        frame.Positions[i] = target.Point(end.Position, pivot) - map.Point(v.Position, pivot);
+                        if (i < frame.Normals.size())
+                            frame.Normals[i] = target.Normal(v.Normal + frame.Normals[i]) - map.Normal(v.Normal);
+                        if (i < frame.Tangents.size())
+                        {
+                            Vector3 t{v.Tangent.x, v.Tangent.y, v.Tangent.z};
+                            frame.Tangents[i] = Unit(target.Direction(t + frame.Tangents[i]), t) - Unit(map.Direction(t), t);
+                        }
+                    }
+            for (int i = 0; i < m.VertexCount; ++i)
+            {
+                if ((i & 4095) == 0)
+                    CheckCancelled(token);
+                auto v = Read(m, i);
+                auto map = mapping(v);
+                if (!map.Adjusted && !map.Leg && map.Scale.x == 1 && map.Scale.y == 1 && map.Scale.z == 1 &&
+                    LengthSquared(map.Offset) == 0 && LengthSquared(map.Shape.Move) == 0 &&
+                    LengthSquared(map.Shape.Dx) == 0 && LengthSquared(map.Shape.Dy) == 0 && LengthSquared(map.Shape.Dz) == 0)
+                    continue;
+                v.Position = map.Point(v.Position, pivot);
+                v.Normal = map.Normal(v.Normal);
+                Vector3 t{v.Tangent.x, v.Tangent.y, v.Tangent.z};
+                t = Unit(map.Direction(t), t);
+                v.Tangent = {t.x, t.y, t.z, v.Tangent.w};
+                Write(m, i, v);
+            }
+        }
+    }
+
+    // 在肢段拟合之后按同槽的实际轮廓修正长裙。里衬、饰边和发光层共用同一个位移场。
+    // 保留腰线与贴腿权重，只在悬挂区域分开前襟和侧后裙幅。
+    void FitLongSkirt(const Rig &rig, const NativeCharacterScene &scene, std::stop_token token)
+    {
+        std::unordered_set<GpuMeshData *> fitted;
+        auto layer = [](const auto &r)
+        {
+            return r && r->Role == "clothes" && r->Slot == 1 && r->Source.Skinned && r->Mesh &&
+                   r->Mesh->VertexCount > 0 && !r->Mesh->IndexBytes.empty() &&
+                   r->Mesh->VertexBytes.size() == sizeof(Vertex) * size_t(r->Mesh->VertexCount);
+        };
+        auto measure = [&]
+        {
+            BindEnvelope bounds;
+            fitted.clear();
+            for (auto &r : scene.Renderers)
+                if (layer(r) && r->Enabled && !r->GlowLayer && r->ShadowCasting != 3 && fitted.insert(r->Mesh.get()).second)
+                    for (int i = 0; i < r->Mesh->VertexCount; ++i)
+                    {
+                        if ((i & 4095) == 0)
+                            CheckCancelled(token);
+                        bounds.Include(Read(*r->Mesh, i).Position);
+                    }
+            return bounds;
+        };
+        auto bounds = measure();
+        if (!bounds.Valid)
+            return;
+        const Vector3 origin = rig.Rest.at(0);
+        auto deform = [&](auto move)
+        {
+            auto shape = [&](Vector3 p, float hip)
+            {
+                LocalDeformation field;
+                if (hip <= 0 || p.y >= origin.y - .25f)
+                    return field;
+                // 法线和切线与裙面同步转动，避免侧光在前襟折线处断开。
+                constexpr float step = .002f;
+                field.Move = move(p, hip);
+                field.Dx = (move(p + Vector3{step, 0, 0}, hip) - field.Move) / step;
+                field.Dy = (move(p + Vector3{0, step, 0}, hip) - field.Move) / step;
+                field.Dz = (move(p + Vector3{0, 0, step}, hip) - field.Move) / step;
+                return field;
+            };
+            fitted.clear();
+            for (auto &r : scene.Renderers)
+            {
+                if (!layer(r) || !fitted.insert(r->Mesh.get()).second)
+                    continue;
+                auto &m = *r->Mesh;
+                auto mapping = [&](const Vertex &v)
+                {
+                    float hip = 0;
+                    for (int j = 0; j < 4; ++j)
+                        if (v.Indices[j] == 0)
+                            hip += v.Weights[j];
+                    return shape(v.Position, std::clamp(hip, 0.f, 1.f));
+                };
+                for (auto &blend : m.BlendShapes)
+                    for (auto &frame : blend.Frames)
+                        for (size_t j = 0; j < frame.Indices.size(); ++j)
+                        {
+                            if (frame.Indices[j] >= unsigned(m.VertexCount))
+                                throw std::runtime_error("长裙形变索引无效");
+                            auto v = Read(m, frame.Indices[j]);
+                            auto start = mapping(v);
+                            v.Position += frame.Positions.at(j);
+                            auto end = mapping(v);
+                            frame.Positions[j] += end.Move - start.Move;
+                            if (j < frame.Normals.size())
+                                frame.Normals[j] = end.Normal(v.Normal + frame.Normals[j]) - start.Normal(v.Normal);
+                            if (j < frame.Tangents.size())
+                            {
+                                Vector3 t{v.Tangent.x, v.Tangent.y, v.Tangent.z};
+                                frame.Tangents[j] = Unit(end.Direction(t + frame.Tangents[j]), t) - Unit(start.Direction(t), t);
+                            }
+                        }
+                for (int i = 0; i < m.VertexCount; ++i)
+                {
+                    if ((i & 4095) == 0)
+                        CheckCancelled(token);
+                    auto v = Read(m, i);
+                    auto map = mapping(v);
+                    if (LengthSquared(map.Move) == 0)
+                        continue;
+                    v.Position += map.Move;
+                    v.Normal = map.Normal(v.Normal);
+                    Vector3 t{v.Tangent.x, v.Tangent.y, v.Tangent.z};
+                    t = Unit(map.Direction(t), t);
+                    v.Tangent = {t.x, t.y, t.z, v.Tangent.w};
+                    Write(m, i, v);
+                }
+            }
+        };
+        float length = origin.y - bounds.Low.y, height = bounds.High.y - origin.y;
+        float weight = Smooth((length - 3.2f) / 3.1f) * Smooth(((bounds.High.x - bounds.Low.x) * .5f - 1.7f) / .75f);
+        if (weight == 0)
+            return;
+        float apron = Smooth((bounds.High.z - origin.z - 1.39f) / .63f);
+        float flare = std::min(1.f, apron + Smooth((height - 2.3f) / 2.3f)) * Smooth((height - 1.f) / 1.8f);
+        deform([&](Vector3 q, float hip)
+        {
+            q -= origin;
+            float t = hip * weight * Smooth((-q.y - .25f) / 1.5f);
+            float drop = std::clamp(-q.y / length, 0.f, 1.f);
+            float rear = Smooth((-q.z - .25f) / 1.1f), front = Smooth((q.z - .25f) / .9f);
+            float side = Smooth((std::abs(q.x) - .6f) / 2.f);
+            return Vector3{q.x * flare * (.02f + .05f * rear) - .13f * apron * drop * front,
+                           .125f * flare * drop,
+                           .118f * apron * front * (1 - .36f * side) + .16f * drop * (1 - apron)} * t;
+        });
+
+        // 腰线偏低时，长裙会比普通的分段身高映射更窄、更长。围度大的裙片
+        // 在后腰向外展开，同时略微提起下缘，保持到腰带的斜向距离。
+        // 这里测量第一遍贴合之后的裙幅，避免内衬与外层分开判断。
+        if (!scene.Definition)
+            return;
+        const auto &body = scene.Definition->Body.Get("shapeValueBody");
+        if (body.Children.size() <= 23)
+            return;
+        auto value = [&](size_t i)
+        {
+            auto v = static_cast<float>(body.Children[i].Number);
+            return std::isfinite(v) ? v : .5f;
+        };
+        // 扩展范围的卡片也只在有界区间内响应。两端留一小段过渡。
+        float drop = std::clamp(value(18) - .14f, -1.1f, 0.f);
+        float extra = std::clamp(value(23) - .747f, 0.f, .823f);
+        drop *= Smooth(-drop / .058f);
+        extra *= Smooth(extra / .051f);
+        auto hem = measure();
+        float depth = origin.y - hem.Low.y;
+        float width = (hem.High.x - hem.Low.x) * .5f;
+        float support = Smooth((width - 2.5f) / 1.22f) * Smooth((depth - 4.64f) / 1.57f);
+        if (support == 0)
+            return;
+        float sweep = (1 - Smooth((hem.High.z - origin.z - 1.25f) / 1.24f)) *
+                      Smooth((hem.High.y - origin.y - 1.2f) / 1.63f);
+        if (drop == 0 && extra == 0 && sweep == 0)
+            return;
+        deform([&](Vector3 p, float hip)
+        {
+            auto q = p - origin;
+            float t = std::clamp(-q.y / depth, 0.f, 1.f);
+            float x = q.x * (.077f * drop + .207f * extra) * t;
+            float z = .196f * extra * t;
+            float lift = std::clamp((q.x * x + q.z * z) / std::max(.82f, -q.y), -.38f, .48f);
+            float y = (.176f * drop + .094f * extra - .10f * sweep) * t + .57f * lift;
+            return Vector3{x, y, z} * (support * hip * Smooth((-q.y - .46f) / 1.07f));
+        });
+    }
+
+    void FitLowerLegs(const Rig &rig, const NativeCharacterScene &scene, float heelHeight, std::stop_token token)
+    {
+        // 在静止姿势中沿膝踝轴收拢小腿。帆布鞋与高跟鞋的踝围和脚尖落差不同。
+        // 用同一个连续变换处理内衬、外靴及腿饰，保留独立悬挂的裙摆与披风。
+        const float rise = Smooth((heelHeight - .32f) / .68f);
+        const float narrow = Smooth((14.45f - rig.Rest.at(Rig::Head).y) / .49f);
+        auto weight = [](const Vertex &v)
+        {
+            float total = 0;
+            for (int j = 0; j < 4; ++j)
+            {
+                float bone = v.Indices[j];
+                if ((bone >= 8 && bone <= 10) || (bone >= 14 && bone <= 16))
+                    total += v.Weights[j];
+            }
+            return total;
+        };
+        auto fit = [&](Vector3 p, float w, float heel)
+        {
+            float y = p.y, side = std::copysign(1.f, p.x);
+            float axis = std::lerp(1.47f, 1.16f, Smooth((y - 1.02f) / 4.43f));
+            float x = std::abs(p.x) - axis, z = p.z - .18f;
+            float sole = Smooth((1.54f - y) / .86f);
+            float nearLeg = w * Smooth((1.11f - std::abs(x)) / .40f) *
+                            Smooth((1.54f + 1.55f * sole - std::abs(z)) / .73f);
+            float knee = Smooth((8.90f - y) / 4.04f);
+            float ankle = Smooth((4.86f - y) / 4.02f);
+            float shin = Smooth((5.92f - y) / 3.68f);
+            float toe = Smooth((1.43f - y) / .83f);
+            heel *= Smooth((HeelBlendTop - y) / .94f);
+            float width = .12f + .039f * heel;
+            float shift = .027f + .026f * heel - .097f * narrow;
+            p.x += nearLeg * side * (shin * (shift - width * x) - .061f * toe * z);
+            p.y += w * (.046f * (knee - ankle) - (.082f - .067f * heel) * ankle);
+            p.z -= nearLeg * z * .053f * Smooth((7.24f - y) / 2.67f) * (1 - toe);
+            // 脚尖略微内收，支撑点向脚掌移动。下端刚性的鞋跟保留高度。
+            float length = std::clamp((z + .43f) / 1.8f, 0.f, 1.f);
+            float foot = nearLeg * Smooth((2.72f - y) / 1.62f);
+            p.x += side * foot * std::lerp(.032f, -.074f, length);
+            p.y -= foot * length * .008f;
+            p.z += foot * (std::lerp(.070f, -.071f, length) + .04f * (y - .18f));
+            return p;
+        };
+        std::unordered_set<GpuMeshData *> fitted;
+        for (const auto &r : scene.Renderers)
+        {
+            if ((r->Role != "body" && r->Role != "clothes" && r->Role != "accessory") || !r->Mesh ||
+                !fitted.insert(r->Mesh.get()).second)
+                continue;
+            auto &m = *r->Mesh;
+            if (m.VertexBytes.size() != sizeof(Vertex) * size_t(m.VertexCount))
+                continue;
+            // 形态帧保存相对位移。分别变换起点与终点，去鞋时按平足重算终点。
+            for (auto &shape : m.BlendShapes)
+                for (auto &frame : shape.Frames)
+                    for (size_t i = 0; i < frame.Indices.size(); ++i)
+                    {
+                        if (frame.Indices[i] >= unsigned(m.VertexCount))
+                            throw std::runtime_error("独立下肢形变索引无效");
+                        auto v = Read(m, frame.Indices[i]);
+                        float w = weight(v);
+                        if (w <= 0)
+                            continue;
+                        auto &delta = frame.Positions.at(i);
+                        delta = fit(v.Position + delta, w, shape.Name == "Barefoot" ? 0.f : rise) -
+                                fit(v.Position, w, rise);
+                    }
+            for (int i = 0; i < m.VertexCount; ++i)
+            {
+                if ((i & 4095) == 0)
+                    CheckCancelled(token);
+                auto v = Read(m, i);
+                if (v.Position.y >= 8.90f)
+                    continue;
+                float w = weight(v);
+                if (w <= 0)
+                    continue;
+                auto p = fit(v.Position, w, rise);
+                // 由切平面上两条短边恢复法线，避免收窄后鞋面反光方向保持不变。
+                Vector3 t{v.Tangent.x, v.Tangent.y, v.Tangent.z};
+                auto b = Cross(v.Normal, t);
+                auto along = fit(v.Position + t * .002f, w, rise) - p;
+                auto across = fit(v.Position + b * .002f, w, rise) - p;
+                v.Normal = Unit(Cross(along * 500.f, across * 500.f), v.Normal);
+                t = Unit(along * 500.f, t);
+                v.Tangent = {t.x, t.y, t.z, v.Tangent.w};
+                v.Position = p;
+                Write(m, i, v);
+            }
+        }
+    }
+
     void RelaxHands(const Rig &rig, const NativeCharacterScene &scene, std::span<Vector3> body)
     {
         // 手套与手指共享掌心空间。按距掌指关节的距离逐渐弯曲指节，不拉动小臂或腕饰。
-        for (int hand : {7, 13})
+        for (int hand : {Rig::LeftArm + 2, Rig::RightArm + 2})
         {
-            float side = hand == 7 ? 1.f : -1.f;
-            auto frame = FromTo({side * .55f, -.60f, 1.21f}, {side * .77f, -1.27f, .65f});
+            const bool left = hand == Rig::LeftArm + 2;
+            const auto &source = rig.Palms[left ? 0 : 1];
+            if (source.Length <= 0)
+                continue;
+            float side = left ? 1.f : -1.f;
+            auto frame = FromTo({side * .55f, -.60f, 1.21f}, {side * .94f, -1.27f, .60f});
+            Vector3 along{side * .415f, -.70f, .348f}, across{-side * .099f, .068f, .255f};
+            auto target = PalmFrame::FromKnuckles(along + across, along - across, side);
             auto wrist = rig.Rest[hand];
             auto relax = [&](Vector3 &point, Vector3 *normal)
             {
-                auto q = Rotate(frame, point - wrist);
-                if (q.y > .27f || q.y < -1.95f || std::abs(q.x) > .98f || std::abs(q.z) > .95f)
+                auto q = source.Local(point - wrist);
+                if (q.x < -.16f || q.x > 2.02f || std::abs(q.y) > .96f || std::abs(q.z) > .96f)
                     return;
-                float t = Smooth((.27f - q.y) / .74f);
-                float flex = Smooth((-.59f - q.y) / .52f) * Smooth((side * q.x + .15f) / .44f);
-                float axis = -.282f * q.y * side;
-                float width = normal ? .91f : .63f;
-                float depth = normal ? .88f : .62f;
-                // 两种网格的掌骨长度不同。先把掌心与指根收到同一条弧线上，再共用屈指旋转。
-                float fingers = Smooth((-.52f - q.y) / .36f);
-                float palm = Smooth((.21f - q.y) / .42f) * (1 - fingers);
-                if (normal)
-                    q.x -= side * .070f * palm;
-                else
-                    q.x += side * (.034f * palm - .061f * fingers);
-                q.x = std::lerp(q.x, axis + (q.x - axis) * width, t);
-                q.z = std::lerp(q.z, q.z * depth + (normal ? 0.f : .030f * fingers - .048f * palm), t);
-                q.y *= 1 - (normal ? .092f : .186f) * t;
-                auto bend = AngleAxisDegrees(-39 * side * flex, {0, 0, 1});
-                auto turn = AngleAxisDegrees(-28 * side * t, {0, 1, 0});
-                Vector3 knuckles{side * .33f, -.72f, .06f};
+                float t = Smooth((q.x + .16f) / .55f);
+                float distal = Smooth((q.x - source.Length) / .59f);
+                // 独立手模的拇指张角较大。让拇指向食指靠拢，食指至小指保留各自的指缝。
+                float thumb = Smooth((q.z - .5f * source.Width) / .26f) * Smooth((-q.y - .06f) / .22f) *
+                              Smooth((source.Length + .25f - q.x) / .29f);
+                if (!normal)
+                {
+                    q.x += .093f * thumb;
+                    q.y += .117f * thumb;
+                    q.z -= .122f * thumb;
+                }
+                q.x *= normal ? .912f : .815f;
+                q.z *= normal ? .89f : .746f - .128f * distal;
+                q.y *= normal ? .94f : .71f;
+                float hinge = source.Length * .84f;
+                float curl = Smooth((q.x - hinge + .038f) / .45f);
+                auto bend = AngleAxisDegrees(-(normal ? 31.f : 22.f) * curl, {0, 0, 1});
+                Vector3 knuckles{hinge, 0, 0};
                 auto curved = knuckles + Rotate(bend, q - knuckles);
-                auto fingertips = AngleAxisDegrees(-19 * side * flex * Smooth((-q.y - .94f) / .28f), {0, 0, 1});
-                Vector3 joint = knuckles + Rotate(bend, Vector3{side * .14f, -.30f, 0});
-                curved = joint + Rotate(fingertips, curved - joint);
-                point = wrist + Rotate(Inverse(frame), Rotate(turn, curved));
+                // 指根沿掌弓分布，末节向掌心收拢，小指一侧略低。拇指单独内收，
+                // 不让它跟随食指指尖弯折。让手套和手采用同一条曲线。
+                auto arch = [&](Vector3 local)
+                {
+                    auto v = target.Model(local);
+                    float reach = Smooth((-v.y - .035f) / .56f);
+                    float end = Smooth((-v.y - .59f) / .53f);
+                    float outside = .28f - v.z;
+                    float edge = Smooth((std::abs(outside) - .045f) / .235f);
+                    float pad = Smooth((local.z - .20f) / .27f) * Smooth((.94f - local.x) / .24f) *
+                                Smooth((-local.y - .036f) / .093f);
+                    float arc = .24f * outside + .1f * std::max(.149f - v.z, 0.f);
+                    float hook = end * (.137f - .164f * end);
+                    v.x += side * (reach * (.012f + .032f * side + arc + .17f * pad) + hook);
+                    v.y += reach * (.023f - .055f * outside - .060f * edge - .055f * pad) + .016f * end;
+                    v.z += reach * (.226f * outside + .041f * pad) + .066f * end;
+                    return v;
+                };
+                auto placed = arch(curved);
+                auto next = wrist + Rotate(Inverse(frame), placed);
+                point += (next - point) * t;
                 if (normal)
-                    *normal =
-                        Rotate(Inverse(frame), Rotate(turn, Rotate(fingertips, Rotate(bend, Rotate(frame, *normal)))));
+                {
+                    // 用弯曲后局部切平面的两条切线恢复手套法线。
+                    auto dir = Unit(Rotate(bend, source.Local(*normal)), {0, 1, 0});
+                    auto tangent = Unit(Cross(dir, std::abs(dir.z) < .9f ? Vector3{0, 0, 1} : Vector3{0, 1, 0}));
+                    auto bitangent = Cross(dir, tangent);
+                    auto a = (arch(curved + tangent * .002f) - placed) * 500.f;
+                    auto b = (arch(curved + bitangent * .002f) - placed) * 500.f;
+                    auto n = Rotate(Inverse(frame), Unit(Cross(a, b) * side, target.Model(dir)));
+                    *normal = Unit(*normal + (n - *normal) * t, *normal);
+                }
             };
             for (auto &p : body)
                 if (LengthSquared(p - wrist) < 4.6f)
@@ -1508,9 +3119,55 @@ namespace hs2::independent
         }
     }
 
+    void CoverSuitTorso(const Rig &rig, const NativeCharacterScene &scene, std::span<const Vector3> body,
+                        std::span<int> hidden, std::stop_token token)
+    {
+        if (body.size() != hidden.size() || rig.Weights.size() != body.size() || rig.Rest.size() < Rig::Joints)
+            return;
+        // 全身盔甲的内侧机械结构可能位于独立体表以内。检查包围躯干的上衣，保留未被包裹的四肢与颈部。
+        const float hip = rig.Rest[0].y, neck = rig.Rest[3].y, height = neck - hip;
+        if (height < 1.f)
+            return;
+        std::array<std::bitset<4>, 6> bands{};
+        for (auto &r : scene.Renderers)
+        {
+            if (r->Slot != 0 || !IsClothing(*r) || r->Part->Prefab.Bundle == "builtin" ||
+                r->Part->CoveredBySlot >= 0)
+                continue;
+            auto &mesh = *r->Mesh;
+            for (int i = 0; i < mesh.VertexCount; ++i)
+            {
+                if ((i & 4095) == 0)
+                    CheckCancelled(token);
+                auto v = Read(mesh, i);
+                auto p = v.Position;
+                float h = (p.y - hip) / height;
+                if (!(h >= 0 && h < 1) || std::abs(p.x) > 1.42f || std::abs(p.x) < .025f)
+                    continue;
+                float depth = p.z - std::lerp(rig.Rest[0].z, rig.Rest[3].z, h);
+                if (std::abs(depth) > .065f && IsOpaque(r->Diffuse.get(), v.UV))
+                    bands[std::min(size_t(h * bands.size()), bands.size() - 1)].set((p.x > 0 ? 2 : 0) + (depth > 0 ? 1 : 0));
+            }
+        }
+        if (std::count_if(bands.begin(), bands.end(), [](auto &band) { return band.all(); }) < 4)
+            return;
+        for (size_t i = 0; i < body.size(); ++i)
+        {
+            if (hidden[i] >= 0 || body[i].y < hip - .28f || body[i].y > neck)
+                continue;
+            auto &skin = rig.Weights[i];
+            float torso = 0;
+            for (int j = 0; j < 4; ++j)
+                if (skin.Bone[j] < 3)
+                    torso += skin.Weight[j];
+            if (torso > .47f)
+                hidden[i] = 0;
+        }
+    }
+
     LegCover FitClothes(const Rig &rig, const NativeCharacterScene &scene, std::vector<Vector3> &body,
                         std::span<const Corner> corners, std::span<const unsigned> indices, std::vector<int> &hidden,
-                        std::stop_token token)
+                        std::stop_token token, SkinPatch head)
     {
         // 比较整套衣片的覆盖范围。内层槽也可能存放外套、长袖、背架，不能仅按槽号隐藏。
         struct Coverage
@@ -1536,17 +3193,52 @@ namespace hs2::independent
                     bounds.Width = std::max(bounds.Width, std::abs(mesh.Read(0, i, 0)));
                 }
             }
+        auto inset = [&](const NativeSceneRenderer &inner)
+        {
+            auto &bundle = inner.Part->Prefab.Bundle;
+            if (bundle.empty() || bundle == "builtin")
+                return false;
+            // 环绕躯干的衬衣继续参与遮挡判断。仅向前方或单侧延伸的分片可能是开口处的镶饰。
+            float x0 = 100, x1 = -100, z0 = 100, y0 = 100, y1 = -100;
+            size_t forward = 0;
+            for (int i = 0; i < inner.Mesh->VertexCount; ++i)
+            {
+                float x = inner.Mesh->Read(0, i, 0);
+                float y = inner.Mesh->Read(0, i, 1);
+                float z = inner.Mesh->Read(0, i, 2);
+                x0 = std::min(x0, x);
+                x1 = std::max(x1, x);
+                z0 = std::min(z0, z);
+                y0 = std::min(y0, y);
+                y1 = std::max(y1, y);
+                forward += z > .62f;
+            }
+            // 领章、胸花和肩饰有时合成一片，绕颈的小部分也会伸到背后。
+            // 高于胸廓且落在同套外衣肩线附近的衣片保留真实的深度遮挡。
+            bool collar = inner.Slot == 2 && rig.Rest.size() > 5 &&
+                          y0 > rig.Rest[5].y - 1.82f && y1 > rig.Rest[5].y - .54f &&
+                          (y1 > rig.Rest[5].y - .06f || 2 * forward > size_t(inner.Mesh->VertexCount));
+            if (!collar && x0 < -.10f && x1 > .10f && z0 < .22f)
+                return false;
+            return std::any_of(scene.Renderers.begin(), scene.Renderers.end(), [&](auto &outer)
+                               {
+                                   return IsClothing(*outer) && outer->Slot == inner.Slot - 2 &&
+                                          outer->Part->Prefab.Bundle == bundle;
+                               });
+        };
         for (auto &r : scene.Renderers)
             if (IsClothing(*r) && (r->Slot == 2 || r->Slot == 3) &&
+                !inset(*r) &&
                 // 有的下装槽里实际放了整件连体内衬，外面的腰带和腿饰不一定能遮住躯干。
                 !(r->Slot == 3 && covered[3].High > rig.Rest[2].y + .35f) &&
                 covered[r->Slot - 2].Contains(covered[r->Slot]))
                 r->Part->CoveredBySlot = r->Slot - 2;
 
         AlignAnkles(scene, rig);
+        std::array<Footprint::Fit, 2> foot{};
         bool heels = false, boots = false, fit = false, closedToes = false;
         float rise = scene.Definition ? scene.Definition->Heels.Height : 0;
-        float sole = 100, forefoot = 100, pivot = 0;
+        float sole = 100, forefoot = 100, pivot = 0, frontEdge = -100;
         for (auto &r : scene.Renderers)
         {
             if (!IsClothing(*r))
@@ -1573,6 +3265,8 @@ namespace hs2::independent
                 auto v = Read(m, i);
                 low = std::min(low, v.Position.y);
                 high = std::max(high, v.Position.y);
+                if (v.Position.y < 1.25f)
+                    frontEdge = std::max(frontEdge, v.Position.z);
                 if (v.Position.y < sole)
                 {
                     sole = v.Position.y;
@@ -1581,7 +3275,7 @@ namespace hs2::independent
                 if (v.Position.z > .77f)
                     forefoot = std::min(forefoot, v.Position.y);
             }
-            if (low < -.20f && high < 1.45f && rise <= .01f)
+            if (low < -.20f && high < 1.45f && rise <= .01f && !r->FittedSole)
             {
                 heels = true;
                 for (int i = 0; i < m.VertexCount; ++i)
@@ -1594,32 +3288,37 @@ namespace hs2::independent
                     Write(m, i, v);
                 }
             }
-            else if ((high > 1.23f || rise > .05f) && low < .35f)
+            else if ((high > 1.23f || rise > .05f || r->FittedSole) && low < .35f)
                 boots = true;
         }
         if (boots)
         {
             // 已经倾斜的前掌沿用鞋底形状，只有未落下的前掌才根据随卡的踝部角度补齐。
             float roll = 0;
-            if (rise > .05f && scene.Definition && forefoot < 2)
+            if (scene.Definition && forefoot < 2)
                 for (auto &b : scene.Definition->Heels.Bones)
                     if ((b.Name == "cf_J_Foot01_L" || b.Name == "cf_J_Foot02_L") && std::isfinite(b.Roll.x))
                         roll += b.Roll.x;
-            float tilt = std::sin(std::clamp(roll, 0.f, 55.f) * std::numbers::pi_v<float> / 180.f);
+            float tilt = rise > .05f ? std::sin(std::clamp(roll, 0.f, 55.f) * std::numbers::pi_v<float> / 180.f) : 0.f;
             tilt = std::min(tilt, std::max(0.f, (forefoot - sole - .035f) * 1.26f));
             float level = std::sqrt(1 - tilt * tilt);
             // 平底靴也可能带整个人物的高度偏移。仅在足弓明显抬起时才把抬跟量换算到鞋底，
             // 避免一个很小的脚踝角度就拉长整双靴子。普通鞋保留独立脚掌以下的鞋底厚度。
             float archWeight = std::max(Smooth((roll - 14.f) / 24.f), Smooth((-.18f - sole) / .37f));
+            // 整体抬高量来自鞋包，鞋底净空只在足部和靴筒下段消化。
+            // 改写人物根节点高度会同时移动头部、上衣和手部挂件。
+            float clearance = std::max(0.f, rise + sole - .08f) * (1 - archWeight);
             float change = rise > .05f ? std::clamp(.041f - rise - sole, -1.35f, .34f) * archWeight
                                        : std::clamp(-.17f - sole, -.095f, .22f);
+            if (rise > .05f)
+                change -= std::min(.14f, clearance * .21f) +
+                          std::min({.075f, clearance * .105f, (rise - .05f) * .5f});
             float transition = 1.45f + std::max(0.f, -change) * 1.65f;
-            float cuff = 0;
+            std::array<Footprint, 2> footprints{Footprint(rig.Rest[10].x), Footprint(rig.Rest[16].x)};
             for (auto &r : scene.Renderers)
                 if (IsClothing(*r) && (r->Slot == 7 || IsBootTrim(*r, scene)))
                 {
-                    if (r->Slot == 7)
-                        cuff = std::max(cuff, BootCuff(*r->Mesh, rig));
+                    float bottoms[2]{100, 100};
                     for (int i = 0; i < r->Mesh->VertexCount; ++i)
                     {
                         auto v = Read(*r->Mesh, i);
@@ -1627,14 +3326,123 @@ namespace hs2::independent
                         float t = Smooth((.45f + transition - p.y) / transition);
                         float length = std::clamp(p.z - pivot, 0.f, 1.06f);
                         float curve = Smooth((1.34f - p.y) / .96f) * Smooth(length / .32f);
-                        p.z += ((level - 1) * length + tilt * (p.y - .32f)) * curve;
-                        p.y += change * t - tilt * length * curve;
+                        if (r->FittedSole)
+                            p.y += std::min(0.f, change) * t;
+                        else
+                        {
+                            p.z += ((level - 1) * length + tilt * (p.y - .32f)) * curve;
+                            p.y += change * t - tilt * length * curve;
+                        }
+                        if (p.z < .50f)
+                            bottoms[p.x < 0] = std::min(bottoms[p.x < 0], p.y);
                         Write(*r->Mesh, i, v);
                     }
+                    if (r->Slot == 7 && rise > .05f && !r->FittedSole)
+                    {
+                        for (int s = 0; s < 2; ++s)
+                            footprints[s].LocateHeel(*r->Mesh, s, bottoms[s]);
+                        if (footprints[0].Heel || footprints[1].Heel)
+                            for (int i = 0; i < r->Mesh->VertexCount; ++i)
+                            {
+                                auto v = Read(*r->Mesh, i);
+                                auto &p = v.Position;
+                                auto &f = footprints[p.x < 0];
+                                if (!f.Heel || p.y > .18f || p.z > .60f)
+                                    continue;
+                                float w = Smooth((.18f - p.y) / (.18f - f.Bottom)) *
+                                          Smooth((.60f - p.z) / .16f);
+                                p.z -= w * (f.Heel - .050f);
+                                p.y -= w * std::max(0.f, f.Bottom + rise - .041f);
+                                Write(*r->Mesh, i, v);
+                            }
+                    }
+                    if (r->Slot == 7)
+                        for (auto &sub : r->Mesh->Submeshes)
+                        {
+                            if (sub.Topology != 0)
+                                continue;
+                            for (int i = 0; i + 2 < sub.IndexCount; i += 3)
+                            {
+                                if ((i & 4095) == 0)
+                                    CheckCancelled(token);
+                                Vector3 p[3];
+                                for (int k = 0; k < 3; ++k)
+                                {
+                                    auto idx = r->Mesh->Index(size_t(sub.FirstIndex) + i + k) + sub.BaseVertex;
+                                    if (idx >= unsigned(r->Mesh->VertexCount))
+                                        throw std::runtime_error("鞋床索引无效");
+                                    p[k] = Read(*r->Mesh, idx).Position;
+                                }
+                                if ((p[0].x < 0) == (p[1].x < 0) && (p[1].x < 0) == (p[2].x < 0))
+                                    footprints[p[0].x < 0].Triangle(p[0], p[1], p[2]);
+                            }
+                        }
                 }
+            // 有些鞋已在 MOD 的绑定姿势中压低前掌，只指定足弓角度，整体抬高量仍为零。
+            // 仅有后跟与踝链的网格没有前掌鞋床，不能据此删去整只脚。
+            auto cuffs = BootCuffs(scene, rig, token);
+            bool pitched = rise <= .05f && roll > 12.f;
+            for (int side = 0; side < 2; ++side)
+            {
+                auto &f = foot[side];
+                f = footprints[side].Measure(rise, pitched && sole < -.26f);
+                if (pitched && !f.Open && !f.Closed && frontEdge > .34f && frontEdge < 1.02f && cuffs[side] == 0)
+                    f = {false, true, 1.49f, -.37f, footprints[side].Center, false, true};
+            }
             for (size_t i = 0; i < body.size(); ++i)
             {
                 auto &p = body[i];
+                auto &shoe = foot[p.x < 0];
+                if (shoe.Bare)
+                    continue;
+                if (shoe.Open)
+                {
+                    auto ankle = rig.Rest[p.x > 0 ? 10 : 16];
+                    float amount = Smooth((1.69f - p.y) / 1.24f);
+                    float across = std::abs(p.x) - std::abs(ankle.x);
+                    float toe = Smooth((p.z - .15f) / 1.10f);
+                    float length = std::clamp((shoe.Tip - .036f) / 1.78f, .55f, 1.f);
+                    float target = shoe.Center + .75f * across + .018f * (1 - toe);
+                    p.x = std::lerp(p.x, std::copysign(target, p.x), amount);
+                    p.z = std::lerp(p.z, p.z * length, amount);
+                    float heel = std::clamp(shoe.Bed + .54f, -.20f, .19f);
+                    float bed = std::lerp(heel, shoe.Bed - .025f, toe);
+                    p.y = std::lerp(p.y, bed + p.y * std::lerp(.78f, .61f, toe), amount);
+                    if (shoe.Pitched)
+                    {
+                        float back = amount * (1 - toe);
+                        p.z -= back * .158f;
+                        p.y -= .067f * back;
+                        p.x += .14f * across * amount;
+                    }
+                    continue;
+                }
+                float cuff = cuffs[p.x < 0];
+                // 按鞋床的倾角放置脚背。足跟与鞋尖的落差沿足弓平滑过渡，
+                // 只将有鞋面遮挡的前掌收进鞋内，保留绑带间的皮肤和衬袜。
+                if (shoe.Closed && cuff == 0 && shoe.Throat > .50f && shoe.Bed < .13f)
+                {
+                    if (p.y >= 1.73f)
+                        continue;
+                    auto ankle = rig.Rest[p.x > 0 ? 10 : 16];
+                    float amount = Smooth((1.73f - p.y) / 1.16f);
+                    float depth = std::clamp(shoe.Bed - .21f, -1.22f, .02f);
+                    float arch = Smooth((p.z + .07f) / 1.21f);
+                    float d = std::abs(p.x) - std::abs(ankle.x);
+                    float width = std::lerp(.68f, .54f, arch);
+                    float axis = std::lerp(std::abs(ankle.x) - .125f, shoe.Center, arch);
+                    p.x = std::lerp(p.x, std::copysign(axis + width * d, p.x), amount);
+                    float heel = std::clamp(depth + .70f, .02f, .18f);
+                    float z = std::clamp((shoe.Tip - .076f) / 1.80f, .53f, .98f) * p.z;
+                    p.z = std::lerp(p.z, z + (.125f * p.y - .095f) * (1 - arch), amount);
+                    float bed = std::lerp(heel, depth, arch);
+                    float cap = Smooth((p.z - shoe.Throat + .10f) / .23f);
+                    p.y += amount * (bed - p.y * (.075f + .16f * arch + .53f * cap));
+                    if ((p.z > shoe.Throat - .06f && p.y < shoe.Bed + .20f) ||
+                        (p.z < .30f && p.y < heel + .105f - .51f * p.z))
+                        hidden[i] = 7;
+                    continue;
+                }
                 if (cuff > 0 || rise < .05f || tilt > .15f)
                 {
                     if (p.y < std::max(1.18f, cuff + .018f))
@@ -1643,6 +3451,8 @@ namespace hs2::independent
                 }
                 if (p.y > 2.55f)
                     continue;
+                if (shoe.Closed && p.z > .63f && p.y < .98f)
+                    hidden[i] = 7;
                 // 低帮开口鞋保留脚背。将足弓与鞋床对齐，前掌落在斜面上，脚趾收进鞋尖。
                 auto ankle = rig.Rest[p.x > 0 ? 10 : 16];
                 float amount = Smooth((1.69f - p.y) / 1.05f);
@@ -1652,6 +3462,8 @@ namespace hs2::independent
                 p.z -= amount * (.118f * p.z + .097f + arch * .171f * toe);
                 p.y += change * Smooth((.45f + transition - p.y) / transition) +
                        amount * (.14f + arch * (.23f - .75f * toe) - .28f * p.y * toe);
+                if (shoe.Closed)
+                    p.y = std::lerp(p.y, shoe.Bed - .075f, amount * toe);
                 if (toe > .84f && arch > .8f && p.y < sole + .51f)
                     hidden[i] = 7;
             }
@@ -1672,11 +3484,11 @@ namespace hs2::independent
         if (fit || boots)
         {
             CheckCancelled(token);
-            SkinSurface surface(rig, body, corners, indices);
+            SkinSurface surface(rig, body, {corners, indices}, head);
             for (auto &r : scene.Renderers)
                 if (IsClothing(*r) && (r->Slot != 7 || boots))
-                    Project(surface, *r->Mesh, IsBootTrim(*r, scene) ? 7 : r->FrontDrape ? 1 : r->Slot, rig, heels,
-                            token);
+                    Project(surface, *r, IsBootTrim(*r, scene) ? 7 : r->FrontDrape ? 1 : r->Slot, rig, heels,
+                            foot, token);
         }
         if (scene.Definition && scene.Definition->Sex && fit)
         {
@@ -1692,8 +3504,13 @@ namespace hs2::independent
                         ShapeWaist(v.Position, rig);
                         Write(m, i, v);
                     }
-                    if (r->Slot == 0 || r->Slot == 2)
-                        FitNormals(m, rig, token);
+                }
+            for (auto &r : scene.Renderers)
+                if (IsClothing(*r) && (r->Slot == 0 || r->Slot == 2))
+                {
+                    if (r->Slot == 0)
+                        FitNeckwear(*r->Mesh, rig, scene, token);
+                    FitNormals(*r->Mesh, rig, token);
                 }
         }
         CoverGlovedHands(rig, scene, body, hidden, token);
@@ -1711,13 +3528,13 @@ namespace hs2::independent
                 }
             if (!any)
                 continue;
-            layers.Hide(body, hidden, slot, rig.Rest[8].y - .32f);
-            if (slot >= 0 && slot <= 3)
-            {
-                auto candidate = layers.ClosedLegs(slot);
-                if (candidate.Top > cover.Top)
-                    cover = candidate;
-            }
+            auto candidate = slot <= 3 ? layers.ClosedLegs(slot) : LegCover{};
+            if (candidate.Trousers)
+                FitTrouserSeam(rig, scene, body, corners, token);
+            if (!cover.Trousers || slot < 5)
+                layers.Hide(body, hidden, slot, rig.Rest[8].y - .32f, candidate.Trousers);
+            if (candidate.Top > cover.Top)
+                cover = candidate;
         }
         return cover;
     }

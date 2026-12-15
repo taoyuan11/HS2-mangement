@@ -33,6 +33,8 @@ namespace HS2Manager.Checks
             [System.Runtime.Serialization.OptionalField] public int Quality;
             [System.Runtime.Serialization.OptionalField] public int ScreenWidth, ScreenHeight;
             [System.Runtime.Serialization.OptionalField] public bool FixedShaderTime;
+            [System.Runtime.Serialization.OptionalField] public bool PortraitOnly;
+            [System.Runtime.Serialization.OptionalField] public bool ContinuousViews;
         }
 
         private ChaControl character;
@@ -120,6 +122,33 @@ namespace HS2Manager.Checks
             return result;
         }
 
+        static void Configure(Camera cam, View view)
+        {
+            cam.transform.position = view.Position;
+            cam.transform.LookAt(view.Target);
+            cam.fieldOfView = view.Fov;
+            foreach (var item in cam.GetComponents<MonoBehaviour>().Where(item => item))
+            {
+                var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+                if (item.GetType().Name == "CTAA_PC")
+                {
+                    item.GetType().GetField("frameCounter", flags).SetValue(item, 0);
+                    item.GetType().GetField("firstFrame", flags).SetValue(item, true);
+                    item.GetType().GetField("swap", flags).SetValue(item, true);
+                }
+                if (item.GetType().Name == "PostProcessLayer")
+                {
+                    var d = item.GetType().GetField("dithering", flags).GetValue(item);
+                    if (d != null)
+                    {
+                        d.GetType().GetField("m_Random", flags).SetValue(d, new System.Random(1979));
+                        d.GetType().GetField("m_NoiseTextureIndex", flags).SetValue(d, 0);
+                    }
+                    item.GetType().GetMethod("ResetHistory").Invoke(item, null);
+                }
+            }
+        }
+
         void Save(RenderTexture target, string name)
         {
             var previous = RenderTexture.active;
@@ -156,6 +185,7 @@ namespace HS2Manager.Checks
             var card = new ChaFileControl();
             if (!card.LoadCharaFile(path)) throw new IOException("Card rejected");
             var fixture = new Fixture();
+            fixture.PortraitOnly = Environment.GetEnvironmentVariable("HS2_REFERENCE_PORTRAIT_ONLY") == "1";
             if (Environment.GetEnvironmentVariable("HS2_REFERENCE_HEIGHT") == "1080")
             {
                 fixture.Width = 1920;
@@ -177,8 +207,8 @@ namespace HS2Manager.Checks
                    !(character = Singleton<CharaCustom.CustomBase>.Instance.chaCtrl) || !character.objTop)
                 yield return null;
             yield return new WaitForSecondsRealtime(5);
-            if (!character.objClothes[0] || character.fileStatus.clothesState[0] != 0 ||
-                !character.objClothes[1] || character.fileStatus.clothesState[1] != 0)
+            if (!fixture.PortraitOnly && (!character.objClothes[0] || character.fileStatus.clothesState[0] != 0 ||
+                !character.objClothes[1] || character.fileStatus.clothesState[1] != 0))
                 throw new IOException("Missing outfit");
             var cam = Camera.main;
             if (dhh)
@@ -248,7 +278,7 @@ namespace HS2Manager.Checks
             cam.enabled = !Application.isBatchMode;
             for (int i = 0; i < 180; ++i) { yield return frame; if (Application.isBatchMode) cam.Render(); }
             var renderers = character.objTop.GetComponentsInChildren<Renderer>(true);
-            var bounds = GeometryBounds(renderers);
+            var bounds = fixture.PortraitOnly ? new Bounds() : GeometryBounds(renderers);
             var center = bounds.center;
             float distance = Mathf.Max(bounds.size.y, Mathf.Max(bounds.size.x, bounds.size.z) * fixture.Height / fixture.Width)
                              * 1.12f / (2 * Mathf.Tan(17.5f * Mathf.Deg2Rad));
@@ -260,10 +290,24 @@ namespace HS2Manager.Checks
                 new View { Name = "back", Target = center, Position = center - Vector3.forward * distance, Fov = 35 },
                 new View { Name = "face", Target = aim, Position = aim + Vector3.forward * 5.94f, Fov = 35 }
             };
+            if (fixture.PortraitOnly)
+            {
+                // Frame just the head in all four views. Keep the same lens and the original camera transforms
+                // in the fixture, and label the series separately from a full-outfit comparison.
+                var focus = head.position + new Vector3(0, .56f, .13f);
+                var oblique = new Vector3(-.5f, 0, Mathf.Sqrt(.75f));
+                fixture.Views = new[] {
+                    new View { Name = "front", Target = focus, Position = focus + Vector3.forward * 4.12f, Fov = 35 },
+                    new View { Name = "side", Target = focus, Position = focus + Vector3.right * 4.12f, Fov = 35 },
+                    new View { Name = "back", Target = focus, Position = focus - Vector3.forward * 4.12f, Fov = 35 },
+                    new View { Name = "face", Target = focus, Position = focus + oblique * 4.12f, Fov = 35 }
+                };
+            }
             // Also support taking the camera from an independent, already completed offline render.
             var cameras = Environment.GetEnvironmentVariable("HS2_REFERENCE_CAMERAS");
             if (!String.IsNullOrEmpty(cameras))
             {
+                if (fixture.PortraitOnly) throw new IOException("Unexpected portrait camera override");
                 Fixture preset;
                 using (var stream = File.OpenRead(cameras))
                     preset = (Fixture)new DataContractJsonSerializer(typeof(Fixture)).ReadObject(stream);
@@ -275,50 +319,45 @@ namespace HS2Manager.Checks
                     throw new IOException("Incompatible camera preset");
                 fixture.Views = preset.Views;
             }
+            // A second pass at the same cameras estimates internal repeatability, including cloth
+            // motion after the static body pose has settled. Never select between passes for scoring.
+            int passes = Environment.GetEnvironmentVariable("HS2_REFERENCE_REPEAT") == "1" ? 2 : 1;
+            // Hiding and restoring the model can reset a skirt chain or snag loose sleeves.
+            // Only hide it after all character views have been sampled.
+            bool grouped = Environment.GetEnvironmentVariable("HS2_REFERENCE_CONTINUOUS") != "0";
+            fixture.ContinuousViews = grouped;
+            var visible = renderers.Where(r => r && r.enabled).ToArray();
+            for (int phase = 0; phase < (grouped ? 2 : 1); ++phase)
+            for (int passIndex = 0; passIndex < passes; ++passIndex)
             foreach (var view in fixture.Views)
             {
-                cam.transform.position = view.Position;
-                cam.transform.LookAt(view.Target);
-                cam.fieldOfView = view.Fov;
-                foreach (var item in cam.GetComponents<MonoBehaviour>().Where(item => item))
+                string sample = (passIndex == 0 ? "" : "repeat-") + view.Name;
+                Configure(cam, view);
+                if (phase == 0)
                 {
-                    var flags = BindingFlags.Instance | BindingFlags.NonPublic;
-                    if (item.GetType().Name == "CTAA_PC")
+                    for (int i = 0; i < fixture.Frames; ++i) { yield return frame; if (Application.isBatchMode) cam.Render(); }
+                    Save(target, sample);
+                    if (sample == "face" && Environment.GetEnvironmentVariable("HS2_REFERENCE_IMAGES_ONLY") != "1")
                     {
-                        item.GetType().GetField("frameCounter", flags).SetValue(item, 0);
-                        item.GetType().GetField("firstFrame", flags).SetValue(item, true);
-                        item.GetType().GetField("swap", flags).SetValue(item, true);
+                        var nodes = character.objTop.GetComponentsInChildren<Transform>(true);
+                        File.WriteAllLines(Path.Combine(output, "transforms.tsv"), nodes.Select(t =>
+                            t.name + "\t" + t.position.ToString("R") + "\t" + t.localPosition.ToString("R") +
+                            "\t" + t.localRotation.ToString("R") + "\t" + t.lossyScale.ToString("R")).ToArray());
                     }
-                    if (item.GetType().Name == "PostProcessLayer")
-                    {
-                        var d = item.GetType().GetField("dithering", flags).GetValue(item);
-                        if (d != null)
-                        {
-                            d.GetType().GetField("m_Random", flags).SetValue(d, new System.Random(1979));
-                            d.GetType().GetField("m_NoiseTextureIndex", flags).SetValue(d, 0);
-                        }
-                        item.GetType().GetMethod("ResetHistory").Invoke(item, null);
-                    }
+                    if (grouped) continue;
                 }
-                for (int i = 0; i < fixture.Frames; ++i) { yield return frame; if (Application.isBatchMode) cam.Render(); }
-                Save(target, view.Name);
-                if (view.Name == "face" && Environment.GetEnvironmentVariable("HS2_REFERENCE_IMAGES_ONLY") != "1")
-                {
-                    var nodes = character.objTop.GetComponentsInChildren<Transform>(true);
-                    File.WriteAllLines(Path.Combine(output, "transforms.tsv"), nodes.Select(t =>
-                        t.name + "\t" + t.position.ToString("R") + "\t" + t.localPosition.ToString("R") +
-                        "\t" + t.localRotation.ToString("R") + "\t" + t.lossyScale.ToString("R")).ToArray());
-                }
-                var visible = renderers.Where(r => r && r.enabled).ToArray();
                 for (int i = 0; i < fixture.Frames; ++i)
                 {
-                    foreach (var r in visible) r.enabled = false;
+                    foreach (var r in visible) if (r) r.enabled = false;
                     yield return frame;
                     if (Application.isBatchMode) cam.Render();
                 }
-                Save(target, view.Name + "-background");
-                foreach (var r in visible) r.enabled = true;
+                Save(target, sample + "-background");
+                if (!grouped)
+                    foreach (var r in visible) if (r) r.enabled = true;
             }
+            if (grouped)
+                foreach (var r in visible) if (r) r.enabled = true;
             cam.targetTexture = null;
             foreach (var pass in events) cam.RemoveCommandBuffer(pass, clock);
             foreach (var light in lights) if (light) light.RemoveCommandBuffer(LightEvent.BeforeShadowMap, clock);

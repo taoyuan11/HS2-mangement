@@ -445,13 +445,20 @@ namespace hs2
             return target;
         }
 
-        std::optional<fs::path> Extract(const fs::path &archive, const std::string &relative)
+        std::optional<fs::path> Extract(const fs::path &archive, const std::string &relative,
+                                        std::uint64_t *remaining = nullptr)
         {
             CheckCancelled(Cancellation);
             ZipArchive zip(archive);
             auto *entry = zip.Find("abdata/" + relative);
-            if (!entry)
+            if (!entry || entry->Directory || entry->Link)
                 return {};
+            if (remaining)
+            {
+                if (entry->Size > *remaining)
+                    return {};
+                *remaining -= entry->Size;
+            }
             auto &directory = Extracted ? Extracted->Root() : Cache;
             auto target = directory / Path(Hash(Stamp(archive) + "|" + entry->Name) +
                                            (Normal(relative).ends_with(".png") ? ".png" : ".unity3d"));
@@ -855,14 +862,14 @@ namespace hs2
         {
             if (!p.Profile.Warning.empty())
                 p.Warnings.push_back(p.Profile.Warning);
-            auto add = [&](int category, int id, std::string name, std::string asset)
+            auto add = [&](int category, int id, std::string name, std::string asset, std::string parent = "N_Head")
             {
                 NativeAssetEntry e;
                 e.Category = category;
                 e.Id = id;
                 e.Source = "内置";
                 e.Asset = asset;
-                e.Values = {{"Name", name}, {"Parent", "N_Head"}, {"ID", std::to_string(id)}};
+                e.Values = {{"Name", name}, {"Parent", parent}, {"ID", std::to_string(id)}};
                 if (category >= 500)
                 {
                     e.Bundle = "builtin";
@@ -887,6 +894,7 @@ namespace hs2
             for (int cat : {140, 141, 240, 241})
                 styles(cat, 1, cat < 200 ? independent::Male : independent::Female);
             add(240, independent::MandarinDress, "立领绣花裙", "mandarin");
+            add(241, independent::PleatedSkirt, "短百褶裙", "pleated_skirt");
             for (int cat : {147, 247})
                 styles(cat, 1, independent::Shoes);
             for (int i = 0; i < independent::Brows; ++i)
@@ -900,14 +908,38 @@ namespace hs2
             }
             for (int cat : {301, 302, 303})
                 add(cat, 1, "发型组件模板", "hair_part");
-            for (int cat : {142, 143, 144, 145, 146, 242, 243, 244, 245, 246})
+            for (int cat : {142, 143, 144, 145, 146, 244, 245, 246})
                 add(cat, 1, "服装组件模板", "clothing_part");
+            add(242, 1, "基础内搭", "camisole");
+            add(242, 4, "花边内搭", "camisole");
+            add(242, 10, "长款内搭", "camisole");
+            add(242, 19, "波浪边内搭", "camisole");
+            add(242, 211, "高领口内搭", "camisole");
+            add(243, 1, "基础打底裤", "under_shorts");
+            add(243, 2, "高腰打底裤", "under_shorts");
+            add(243, 5, "花边打底裤", "under_shorts");
+            add(243, 8, "波浪边打底裤", "under_shorts");
             add(243, independent::StrapShorts, "斜带打底裤", "strap_shorts");
             add(245, independent::MeshTights, "菱格连裤袜", "diamond_tights");
             add(245, independent::Tights, "薄连裤袜", "tights");
+            add(246, independent::LongSocks, "渐变长袜", "long_socks");
             add(351, 1, "礼帽", "fedora01");
-            add(361, independent::Bangle, "金属手镯", "bangle");
-            entries.back().Values["Parent"] = "N_Wrist_L";
+            add(351, 4, "发箍", "headband");
+            add(351, 6, "遮阳帽", "sports_visor");
+            add(351, 7, "马尾丝带", "hair_ribbon", "N_Hair_pony");
+            add(351, 17, "球形饰珠", "pearl", "N_Head_top");
+            add(351, 20, "锥形装饰", "cone", "N_Nose");
+            add(351, 39, "猫耳", "pointed_ears", "N_Head_top");
+            add(351, 43, "侧编发", "hairfront_braid", "N_Hitai");
+            add(351, 44, "三股发辫箍", "hairfront_braid");
+            add(351, 47, "鬓发", "hairfront_lock", "N_Hitai");
+            add(351, 48, "细散发", "hairfront_lock", "N_Hitai");
+            add(351, 106, "雪花", "snowflake", "N_Hitai");
+            add(352, 3, "耳环", "earring", "N_Earring_L");
+            add(352, 5, "花形耳坠", "flower_drop", "N_Earring_L");
+            add(356, 1, "单肩包", "shoulder_bag", "N_Shoulder_L");
+            add(360, 0, "臂带", "armband", "N_Arm_L");
+            add(361, independent::Bangle, "金属手镯", "bangle", "N_Wrist_L");
         }
         else if (!fs::is_directory(directory))
             throw std::runtime_error("Game character lists are missing.");
@@ -984,7 +1016,13 @@ namespace hs2
         p.LoadMods(entries, modProgress);
         std::unordered_map<std::string, NativeAssetEntry> unique;
         for (auto &e : entries)
-            unique[Key(e.Category, e.Id, e.Guid)] = std::move(e);
+        {
+            auto [it, added] = unique.try_emplace(Key(e.Category, e.Id, e.Guid), std::move(e));
+            // 部分随卡贴花包中的多个清单共用同一槽位，按包内顺序取首项。
+            // 跨包的覆盖顺序和旧版素材库的加载规则保持不变。
+            if (!added && (!p.Resources || e.Archive.empty() || it->second.Archive != e.Archive))
+                it->second = std::move(e);
+        }
         p.Entries.reserve(unique.size());
         for (auto &[key, e] : unique)
             p.Entries.push_back(std::move(e));
@@ -1092,6 +1130,20 @@ namespace hs2
                 if (auto found = p.Extract(other, relative))
                     return *found;
         throw std::runtime_error("Missing asset bundle: " + relative);
+    }
+
+    // 备用图集必须实际存在于当前清单所属的归档，未找到时不能切换来源。
+    std::optional<fs::path> CharacterCatalog::ArchivedBundle(const NativeAssetEntry &owner, std::string relative,
+                                                              std::uint64_t &remaining)
+    {
+        if (owner.Archive.empty() || !remaining || !Normal(relative).ends_with(".unity3d"))
+            return {};
+        auto &p = *impl_;
+        if (std::none_of(p.Mods.begin(), p.Mods.end(), [&](const auto &mod) { return Path(mod.Path) == owner.Archive; }))
+            return {};
+        std::replace(relative.begin(), relative.end(), '\\', '/');
+        p.Physical(relative);
+        return p.Extract(owner.Archive, relative, &remaining);
     }
 
     AssetReference CharacterCatalog::Asset(std::string relative, std::string name, const fs::path &archive)

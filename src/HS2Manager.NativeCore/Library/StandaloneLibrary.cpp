@@ -347,7 +347,7 @@ namespace hs2
         if (!Library.is_absolute() || Library == Library.root_path() || SamePath(Library, data) ||
             Within(data, Library) || Within(Library, Builtin) || SamePath(Library, Builtin) ||
             fs::exists(Library / "HoneySelect2.exe") || fs::exists(Library / "HoneySelect2_Data") ||
-            fs::exists(Library / "abdata"))
+            fs::exists(Library / "StudioNEOV2.exe") || fs::exists(Library / "abdata"))
             throw std::invalid_argument("请选择独立的空文件夹或已有独立库");
         NoLinks(Library);
         auto marker = Library / ".hs2-library.json";

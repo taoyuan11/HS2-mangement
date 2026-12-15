@@ -23,6 +23,7 @@ namespace hs2::independent
                               {"休闲款", "male_casualsuit02"},
                               {"正装", "male_elegantsuit01"},
                               {"运动款", "male_casualsuit04"}};
+    constexpr int PleatedSkirt = 5;
     constexpr int Brows = 12, Lashes = 4;
 
     inline std::string Brow(int index)

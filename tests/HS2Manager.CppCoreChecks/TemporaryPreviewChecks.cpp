@@ -149,6 +149,11 @@ namespace
                                           "</name><version>" + version + "</version><game>HS2</game></manifest>")},
                     {"abdata/list/characustom/fixture.csv",
                      Data("300,1\nID,Name,MainAB,MainData\n7," + label + ",fixture/hair.unity3d,Hair\n")},
+                    {"abdata/list/characustom/paint_1.csv",
+                     Data("313,1\nID,Name,MainAB,MainData\n1,Paint A,fixture/hair.unity3d,First\n")},
+                    {"abdata/list/characustom/paint_2.csv",
+                     Data("313,1\nID,Name,MainAB,MainData\n1,Paint B,fixture/hair.unity3d,Last\n"
+                          "2,Paint C,fixture/hair.unity3d,Other\n")},
                     {"abdata/fixture/hair.unity3d", Data(label)}});
     }
 
@@ -370,6 +375,11 @@ namespace
                     Data("Additional mods directory = ../Elsewhere\n"));
         WriteAtomic(root / "Elsewhere/old.zipmod", Mod("old.guid", "1", "Legacy"));
         Check(ModDependencyService::AdditionalRoots(library).empty(), "old game search root in standalone library");
+        WriteAtomic(library / "BepInEx/plugins/legacy/HS2_SliderUnlocker.dll", Data("invalid plugin"));
+        auto clean = ModDependencyService::ScanTransient(library);
+        Check(clean.Complete && clean.Files.size() == 2 && clean.PluginFiles.empty() && clean.Plugins.empty() &&
+                  clean.Warnings.empty(),
+              "standalone index must ignore legacy plugin folders and mod paths");
         {
             auto nested = folderA / "UserData/chara/female/category/other.png";
             WriteAtomic(nested, Card(png, "分类内"));
@@ -425,9 +435,17 @@ namespace
                       batch->Cards[1].Resources->Index.Files.size() == 2,
                   "scope of companion files belongs to the individual card");
             auto individual = TemporaryPreviewSession::Open(mixed / "one/card.png", library, data, decoder);
-            auto single = individual->Cards.front().Resources;
-            Check(single->PackageOnly && single->Index.Files.size() == 1 && single->Index.Files.front().Name == "A",
+            auto package = individual->Cards.front().Resources;
+            Check(package->PackageOnly && package->Index.Files.size() == 1 && package->Index.Files.front().Name == "A",
                   "opening a flat package by PNG lost its adjacent mods");
+            for (int pass = 0; pass < 2; ++pass)
+            {
+                CharacterCatalog catalog(library, package->Data, tpk, package);
+                catalog.Load();
+                Check(catalog.Resolve({"same.guid", 1, 313, "MakeupInfo.PaintID1"}).Get("MainData") == "First" &&
+                          catalog.Resolve({"same.guid", 2, 313, "MakeupInfo.PaintID2"}).Get("MainData") == "Other",
+                      "duplicate paint slots in one package should keep the first list, including cached loads");
+            }
             auto adjacent = TemporaryPreviewSession::Open(mixed / "one", library, data, decoder);
             Check(adjacent->Cards.size() == 1 && adjacent->Cards.front().Resources->Index.Files.size() == 1,
                   "flat package duplicated its mods");

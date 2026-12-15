@@ -1006,7 +1006,7 @@ namespace hs2
         {
             try
             {
-                const bool independent = ResourceContext::Initialized(game);
+                const bool independent = definition.Standalone || ResourceContext::Initialized(game);
                 if (!independent && PushInstalled(dataCache, game, definition.Diagnostics, token, resources))
                     reader.State.PushUp = PushSettings(pushSaved ? &*pushSaved : nullptr, game, resources);
                 else if (pushSaved &&

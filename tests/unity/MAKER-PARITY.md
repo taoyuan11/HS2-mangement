@@ -1,12 +1,14 @@
 # 捏人场景静帧对照
 
+已缓存对照图时，按[独立预览拟合与回归](INDEPENDENT-FITTING.md)核对原卡和随卡资源的哈希，复用记录的相机直接开展离线回归。常规开发和验证无需再次启动游戏。
+
 发布程序使用内置独立模型和随卡 MOD。只有采集参考画面时才需要游戏测试副本。参考插件、用户卡片、游戏画面和用户 MOD 均不装入发布 ZIP。对照工具可直接读取独立角色包中的单张 PNG，不必把人物卡或游戏资源提前导入资料库。
 
 批量检查时可先运行 `HS2MakerRender.exe <独立库> <角色包目录> <新输出目录> inspect-gpu`，核对每张卡的哈希、网格、部件可见性与缺失引用。此步骤没有实机参考，不能据此认定与游戏一致。执行下面的对照前，还需确认游戏测试副本已加载同版本的随卡 MOD，并记录额外插件、资源及报错。
 
 ## 复现
 
-使用 Windows、PowerShell 7、Visual Studio 2022 Roslyn、Python 3.11 或更高版本以及 Pillow、NumPy、scikit-image。先执行 `scripts/package/Publish-Cpp.ps1 -PreviewTest`，再按[独立资源库说明](../../docs/STANDALONE.md)初始化库并导入。以下命令从仓库根目录运行，按本机情况设置变量。每次采集使用全新的输出目录和游戏副本，留足约 11 GiB 的副本空间。
+使用 Windows、PowerShell 7、Visual Studio 2022 Roslyn、Python 3.11 或更高版本以及 Pillow、NumPy、scikit-image。先执行 `scripts/package/Publish-Cpp.ps1 -PreviewTest`。下例使用已导入的独立库人物卡。直接检查下载包时可跳到“核对随卡 MOD”，用新路径自动[初始化独立库](../../docs/STANDALONE.md)。以下命令从仓库根目录运行，按本机情况设置变量。每次采集使用全新的输出目录和游戏副本，留足约 11 GiB 的副本空间。
 
 ```powershell
 $game = 'D:\Games\HS2'

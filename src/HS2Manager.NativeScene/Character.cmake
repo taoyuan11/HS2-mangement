@@ -13,6 +13,7 @@ add_library(
     "${CMAKE_CURRENT_LIST_DIR}/Character/IndependentCharacter.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/Character/IndependentAppearance.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/Character/IndependentTexture.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/Character/IndependentGlow.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/Character/IndependentWearable.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/Character/IndependentFitting.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/Character/IndependentHair.cpp"

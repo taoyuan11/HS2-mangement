@@ -38,6 +38,8 @@ namespace hs2
         std::optional<NativeAssetEntry> Selected(const CharacterDocument &document, std::string_view path) const;
         NativeAssetEntry Resolve(const ModReference &reference) const;
         std::filesystem::path Bundle(std::string relative, const std::filesystem::path &archive = {});
+        std::optional<std::filesystem::path> ArchivedBundle(const NativeAssetEntry &owner, std::string relative,
+                                                             std::uint64_t &remaining);
         AssetReference Asset(std::string relative, std::string name, const std::filesystem::path &archive = {});
         std::optional<AssetReference> Thumbnail(const NativeAssetEntry &entry);
         std::vector<std::filesystem::path> Dependencies(std::string relative,

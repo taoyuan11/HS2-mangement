@@ -80,7 +80,8 @@ namespace hs2::ui
 
         std::weak_ptr<NativeWindow> owner_;
         CharacterEditSession session_;
-        CharacterSliderLimits limits_;
+        // 保留普通滑块的精度。扩展的脸型、体型和发束数值直接输入，无需插件。
+        const CharacterSliderLimits limits_{0, 1, -5, 5};
         std::vector<CharacterField> fields_;
         std::map<std::string, std::vector<CharacterChoice>> informationChoices_;
         winrt::Microsoft::UI::Xaml::FrameworkElement root_{nullptr};

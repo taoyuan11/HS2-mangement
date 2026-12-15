@@ -223,6 +223,8 @@ namespace hs2
         void LocalPosition(Vector3 value);
         void LocalScale(Vector3 value);
         void LocalRotation(Quaternion value);
+        // 恢复已归一化的本地姿态，避免反复归一化引入旋转漂移。
+        void RestoreLocalTransform(Vector3 position, Quaternion rotation, Vector3 scale);
         Vector3 Position() const;
         Quaternion Rotation() const;
         Vector3 LossyScale() const;
@@ -270,6 +272,18 @@ namespace hs2
         bool Intersects(const Matrix4x4 &viewProjection) const;
     };
 
+    // 独立预览的流光层。原始色带和图案独立平移，导出仍使用零时刻的合成纹理。
+    struct NativeGlowLayer
+    {
+        std::shared_ptr<const GpuTextureData> Color, Mask, Ramp;
+        Vector4 Speed{};
+        Vector4 ColorUV{1, 1, 0, 0}, MaskUV{1, 1, 0, 0};
+        // 渐变发光按两张图的亮度、对比度、透明度权重、颜色权重采样色带。
+        Vector4 Shape{}, Shape2{};
+        float Alpha = 1;
+        bool ColoredMask = false;
+    };
+
     struct NativeSceneRenderer
     {
         struct MeshBoundsCache
@@ -291,8 +305,19 @@ namespace hs2
         std::shared_ptr<const GpuTextureData> Diffuse;
         // 独立管线直接采样来自包内材质的线性法线和表面属性贴图。
         std::shared_ptr<const GpuTextureData> NormalMap, SurfaceMap, FinishMap;
+        std::shared_ptr<const GpuTextureData> StrandDetail;
+        Vector4 StrandDetailUV{}, StrandRelief{};
+        std::shared_ptr<const NativeGlowLayer> GlowLayer;
+        float MaterialTime = 0;
+        // 只绑定当前人物包在材质上显式引用的立方贴图。
+        std::shared_ptr<const GpuTextureData> ReflectionCube, RefractionCube;
         // 部分配套服装将裙前垂片或挂饰放入腿部槽位，绑定和材质仍按外装处理。
         bool FrontDrape = false;
+        bool Mantle = false;
+        // 遮住前额的宽帽檐参与面部局部阴影。
+        bool Brim = false;
+        // 随卡鞋模已经按原蒙皮和清单中的足部转角变形，后续适配无需再倾斜鞋底。
+        bool FittedSole = false;
         std::vector<NativeSceneNode *> Bones;
         std::vector<float> BlendWeights;
         bool Enabled = true;

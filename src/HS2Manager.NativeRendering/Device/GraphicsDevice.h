@@ -35,6 +35,7 @@ namespace hs2
         }
 
         std::vector<std::uint8_t> Readback(ID3D11Texture2D *source) const;
+        std::vector<std::uint8_t> Readback(ID3D11Texture2D *source, const D3D11_BOX &region) const;
         std::vector<float> ReadbackFloat(ID3D11Texture2D *source) const;
         std::vector<std::uint8_t> ClearAndReadback(int width, int height, const std::array<float, 4> &color) const;
         ComPtr<ID3D11Buffer> CreateBuffer(UINT byteSize, UINT bindings, const void *initialData = nullptr) const;

@@ -1,9 +1,6 @@
 #include "Common/Core.h"
 #include <algorithm>
 #include <array>
-#include <charconv>
-#include <fstream>
-#include <sstream>
 
 namespace hs2
 {
@@ -95,49 +92,6 @@ namespace hs2
                 },
                 child.ScalarValue));
         return result;
-    }
-
-    CharacterSliderLimits CharacterSliderLimits::Read(const fs::path &game)
-    {
-        auto plugins = game / L"BepInEx" / L"plugins";
-        bool found = false;
-        if (!fs::exists(plugins))
-            return {};
-        for (auto &file : fs::recursive_directory_iterator(plugins, fs::directory_options::none))
-            if (file.is_regular_file() && file.path().filename() == L"HS2_SliderUnlocker.dll")
-            {
-                found = true;
-                break;
-            }
-        if (!found)
-            return {};
-        double minimum = -1, maximum = 2;
-        std::ifstream config(game / L"BepInEx" / L"config" / L"com.bepis.bepinex.sliderunlocker.cfg");
-        std::string line;
-        while (std::getline(config, line))
-        {
-            auto separator = line.find('=');
-            if (separator == std::string::npos)
-                continue;
-            auto key = line.substr(0, separator), text = line.substr(separator + 1);
-            auto trim = [](std::string s)
-            {
-                auto start = s.find_first_not_of(" \r\n\t");
-                return start == std::string::npos ? std::string()
-                                                  : s.substr(start, s.find_last_not_of(" \r\n\t") - start + 1);
-            };
-            key = trim(key);
-            text = trim(text);
-            double value{};
-            auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
-            if (error != std::errc() || end != text.data() + text.size())
-                continue;
-            if (key == "Minimum slider value")
-                minimum = std::clamp(value, -500., 0.) / 100;
-            if (key == "Maximum slider value")
-                maximum = std::clamp(value, 100., 500.) / 100;
-        }
-        return {minimum, maximum, (std::min)(minimum, -5.), (std::max)(maximum, 5.)};
     }
 
     std::vector<CharacterField> CharacterEditSchema::Build(const CharacterDocument &doc, CharacterSliderLimits limits)
