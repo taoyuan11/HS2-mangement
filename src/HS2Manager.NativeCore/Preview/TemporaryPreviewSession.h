@@ -31,6 +31,12 @@ namespace hs2
         PreviewResources Resources;
     };
 
+    struct PreviewAdditions
+    {
+        std::vector<fs::path> Paths;
+        std::shared_ptr<TemporaryPreviewStorage> Storage;
+    };
+
     class TemporaryPreviewSession
     {
     public:
@@ -41,6 +47,12 @@ namespace hs2
                                                  std::stop_token token = {});
         static PreviewResources CardResources(const CardRecord &card, const fs::path &library, const fs::path &data,
                                               Progress progress = {}, std::stop_token token = {});
+        static PreviewAdditions UnpackAdditions(std::span<const fs::path> inputs, const fs::path &data,
+                                                const fs::path &decoder, Progress progress = {},
+                                                std::stop_token token = {});
+        static PreviewResources Supplement(const TemporaryPreviewCard &item, const PreviewAdditions &additions,
+                                           std::stop_token token = {});
+        static ModIndex Companions(const TemporaryPreviewCard &item, std::stop_token token = {});
         static std::shared_ptr<TemporaryPreviewSession> Open(const fs::path &source, const fs::path &game,
                                                              const fs::path &data, const fs::path &decoder,
                                                              const std::optional<ModIndex> &previous = {},

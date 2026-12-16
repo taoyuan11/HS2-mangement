@@ -6,7 +6,7 @@
 #include "Character/IndependentWearable.h"
 #include "Character/IndependentFitting.h"
 #include "Archive/ZipArchive.h"
-#include "Mods/ModIndex.h"
+#include "Mods/ModAssets.h"
 #include "Preview/TemporaryPreviewSession.h"
 #include <Windows.h>
 #include <algorithm>
@@ -50,15 +50,6 @@ namespace hs2
             return std::to_string(category) + ":" + Lower(guid) + ":" + std::to_string(id);
         }
 
-        std::optional<int> Number(std::string_view value)
-        {
-            int n = 0;
-            auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), n);
-            if (error != std::errc{} || end != value.data() + value.size())
-                return {};
-            return n;
-        }
-
         std::string Hash(std::string_view value)
         {
             return Sha256(std::span(reinterpret_cast<const uint8_t *>(value.data()), value.size()));
@@ -68,12 +59,6 @@ namespace hs2
         {
             return Utf8(fs::absolute(path)) + "|" + std::to_string(fs::file_size(path)) + "|" +
                    std::to_string(ModifiedTicks(path));
-        }
-
-        std::string Trim(std::string value)
-        {
-            auto first = value.find_first_not_of(" \t\r\n"), last = value.find_last_not_of(" \t\r\n");
-            return first == value.npos ? std::string{} : value.substr(first, last - first + 1);
         }
 
         std::string ScalarText(const MessagePack &value)
@@ -92,133 +77,12 @@ namespace hs2
                 value.ScalarValue);
         }
 
-        // 匹配 StreamReader 的 BOM 检测与替换回退规则，使显示名称包含旧编码字节的 MOD 清单行仍可读取。
-        std::vector<uint8_t> CsvUtf8(std::span<const uint8_t> data)
-        {
-            if (data.empty())
-                return {};
-            std::wstring text;
-            bool utf32 = data.size() >= 4 && ((data[0] == 0xff && data[1] == 0xfe && data[2] == 0 && data[3] == 0) ||
-                                              (data[0] == 0 && data[1] == 0 && data[2] == 0xfe && data[3] == 0xff));
-            bool utf16 =
-                data.size() >= 2 && ((data[0] == 0xff && data[1] == 0xfe) || (data[0] == 0xfe && data[1] == 0xff));
-            if (utf32)
-            {
-                bool big = data[0] == 0;
-                for (size_t i = 4; i < data.size(); i += 4)
-                {
-                    uint32_t cp = 0xfffd;
-                    if (data.size() - i >= 4)
-                    {
-                        cp = 0;
-                        for (int b = 0; b < 4; ++b)
-                            cp |= uint32_t(data[i + b]) << (big ? (3 - b) * 8 : b * 8);
-                        if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff))
-                            cp = 0xfffd;
-                    }
-                    if (cp <= 0xffff)
-                        text.push_back(static_cast<wchar_t>(cp));
-                    else
-                    {
-                        cp -= 0x10000;
-                        text.push_back(static_cast<wchar_t>(0xd800 + (cp >> 10)));
-                        text.push_back(static_cast<wchar_t>(0xdc00 + (cp & 1023)));
-                    }
-                }
-            }
-            else if (utf16)
-            {
-                bool big = data[0] == 0xfe;
-                for (size_t i = 2; i < data.size(); i += 2)
-                    text.push_back(i + 1 < data.size() ? static_cast<wchar_t>(big ? (data[i] << 8) | data[i + 1]
-                                                                                  : data[i] | (data[i + 1] << 8))
-                                                       : L'\ufffd');
-            }
-            else
-            {
-                int size = MultiByteToWideChar(CP_UTF8, 0, reinterpret_cast<const char *>(data.data()),
-                                               static_cast<int>(data.size()), nullptr, 0);
-                if (size <= 0)
-                    throw std::runtime_error("MOD CSV text cannot be decoded.");
-                text.resize(size);
-                MultiByteToWideChar(CP_UTF8, 0, reinterpret_cast<const char *>(data.data()),
-                                    static_cast<int>(data.size()), text.data(), size);
-            }
-            if (text.empty())
-                return {};
-            int size = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr,
-                                           nullptr);
-            if (size <= 0)
-                throw std::runtime_error("MOD CSV text cannot be encoded.");
-            std::vector<uint8_t> result(size);
-            WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
-                                reinterpret_cast<char *>(result.data()), size, nullptr, nullptr);
-            return result;
-        }
-
-        std::vector<std::vector<std::string>> Csv(std::span<const uint8_t> data)
-        {
-            auto decoded = CsvUtf8(data);
-            data = decoded;
-            std::vector<std::vector<std::string>> rows;
-            std::vector<std::string> row;
-            std::string cell;
-            bool quote = false, started = false;
-            size_t i = data.size() >= 3 && data[0] == 0xef && data[1] == 0xbb && data[2] == 0xbf ? 3 : 0;
-            for (; i < data.size(); ++i)
-            {
-                char c = static_cast<char>(data[i]);
-                if (c == '"')
-                {
-                    if (quote && i + 1 < data.size() && data[i + 1] == '"')
-                    {
-                        cell += '"';
-                        ++i;
-                    }
-                    else if (!started || quote)
-                    {
-                        quote = !quote;
-                        started = true;
-                    }
-                    else
-                        cell += c;
-                }
-                else if (!quote && (c == ',' || c == '\n' || c == '\r'))
-                {
-                    row.push_back(Trim(std::move(cell)));
-                    cell.clear();
-                    started = false;
-                    if (c != ',')
-                    {
-                        if (c == '\r' && i + 1 < data.size() && data[i + 1] == '\n')
-                            ++i;
-                        if (row.size() != 1 || !row[0].empty())
-                            rows.push_back(std::move(row));
-                        row.clear();
-                        if (rows.size() > 100010)
-                            throw std::runtime_error("MOD list exceeds row limit.");
-                    }
-                }
-                else
-                {
-                    cell += c;
-                    if (c != ' ' && c != '\t')
-                        started = true;
-                }
-            }
-            if (quote)
-                throw std::runtime_error("Unterminated MOD CSV quoted field.");
-            if (!cell.empty() || !row.empty())
-            {
-                row.push_back(Trim(std::move(cell)));
-                rows.push_back(std::move(row));
-            }
-            return rows;
-        }
-
         void Finish(NativeAssetEntry &entry)
         {
             entry.Bundle = entry.Get("MainAB");
+            if (entry.Category == 348)
+                if (auto atlas = entry.Get("MainTexAB"); !atlas.empty() && atlas != "0" && atlas != "-")
+                    entry.Bundle = std::move(atlas);
             entry.Asset = entry.Get("MainData");
             entry.MaleAsset = entry.Get("MainData02");
         }
@@ -244,12 +108,6 @@ namespace hs2
             e.Archive = Path(j.at("Archive").get<std::string>());
             e.Values = j.at("Values").get<decltype(e.Values)>();
             return e;
-        }
-
-        bool CharacterList(std::string name)
-        {
-            name = Normal(std::move(name));
-            return name.starts_with("abdata/list/characustom/") && name.ends_with(".csv");
         }
 
         std::string ModStamp(const ModFileInfo &mod)
@@ -417,6 +275,7 @@ namespace hs2
         std::vector<std::string> Warnings;
         std::vector<ModFileInfo> Mods;
         std::unordered_map<std::string, std::vector<fs::path>> Bundles;
+        std::map<fs::path, fs::path> Providers;
         std::unordered_map<std::string, size_t> EntryKeys;
         std::unordered_map<std::string, std::vector<std::string>> Manifest, Exports;
         std::unordered_map<std::string, std::vector<fs::path>> DependencyPaths;
@@ -462,6 +321,7 @@ namespace hs2
             auto &directory = Extracted ? Extracted->Root() : Cache;
             auto target = directory / Path(Hash(Stamp(archive) + "|" + entry->Name) +
                                            (Normal(relative).ends_with(".png") ? ".png" : ".unity3d"));
+            Providers[target] = archive;
             if (fs::exists(target) && fs::file_size(target) == entry->Size)
                 return target;
             auto data = zip.Read(*entry);
@@ -477,15 +337,34 @@ namespace hs2
             bool Archived = false;
         };
 
+        BundleProvider SourceFor(const std::string &relative, const fs::path &archive) const
+        {
+            std::span<const fs::path> candidates;
+            if (auto it = Bundles.find(Normal(relative)); it != Bundles.end())
+                candidates = it->second;
+            return ChooseBundleProvider(relative, archive, candidates, Resources.get());
+        }
+
         std::vector<ResourceSource> Sources(const std::string &relative, const fs::path &archive)
         {
             std::vector<ResourceSource> sources;
+            if (Profile.Builtin)
+            {
+                auto candidate = SourceFor(relative, archive);
+                if (candidate.Ambiguous)
+                    throw std::runtime_error("多个同优先级的 MOD 提供同一路径，请指定原配资源 " + relative);
+                if (!candidate.File.empty())
+                    sources.push_back({candidate.File, relative, !candidate.Loose});
+                else if (!archive.empty())
+                    sources.push_back({archive, relative, true}); // 老索引没有归档项时只检查当前清单。
+                return sources;
+            }
             if (auto loose = Resources->Loose("abdata/" + relative))
                 sources.push_back({*loose, relative, false});
             if (!archive.empty())
                 sources.push_back({archive, relative, true});
             auto physical = Physical(relative);
-            if (fs::is_regular_file(physical))
+            if (!Profile.Builtin && fs::is_regular_file(physical))
                 sources.push_back({physical, relative, false});
             if (auto list = Bundles.find(Normal(relative)); list != Bundles.end())
                 for (auto &other : list->second)
@@ -496,11 +375,13 @@ namespace hs2
 
         void Prioritize(std::vector<ResourceSource> &sources)
         {
+            if (!Resources)
+                return;
             // 散装资源、MOD 内资源与本机补齐使用同一来源层级。
             std::stable_sort(sources.begin(), sources.end(),
                              [&](auto &a, auto &b)
                              {
-                                 return Resources->Priority(a.Path) > Resources->Priority(b.Path);
+                                 return Resources->Index.Priority(a.Path) > Resources->Index.Priority(b.Path);
                              });
         }
 
@@ -545,40 +426,17 @@ namespace hs2
         std::vector<NativeAssetEntry> Mod(const ModFileInfo &mod)
         {
             std::vector<NativeAssetEntry> result;
-            ZipArchive zip(Path(mod.Path));
-            for (auto &file : zip.Entries())
+            for (auto &row : ReadModAssetRows(mod, Cancellation))
             {
-                if (!CharacterList(file.Name))
-                    continue;
-                CheckCancelled(Cancellation);
-                auto rows = Csv(zip.Read(file, 8 * 1024 * 1024));
-                if (rows.empty() || rows.front().empty())
-                    continue;
-                auto category = Number(rows.front()[0]);
-                if (!category)
-                    continue;
-                size_t header = 1;
-                while (header < rows.size() && header <= 8 && (rows[header].empty() || rows[header][0] != "ID"))
-                    ++header;
-                if (header >= rows.size() || header > 8)
-                    continue;
-                for (size_t i = header + 1; i < rows.size(); ++i)
-                {
-                    auto id = rows[i].empty() ? std::optional<int>{} : Number(rows[i][0]);
-                    if (!id)
-                        continue;
-                    NativeAssetEntry e;
-                    e.Category = *category;
-                    e.Id = *id;
-                    e.Archive = Path(mod.Path);
-                    e.Guid = mod.Guid;
-                    e.Source = mod.Name.empty() ? mod.Guid : mod.Name;
-                    for (size_t k = 0; k < std::min(rows[header].size(), rows[i].size()); ++k)
-                        if (!rows[header][k].empty())
-                            e.Values[rows[header][k]] = rows[i][k];
-                    Finish(e);
-                    result.push_back(std::move(e));
-                }
+                NativeAssetEntry e;
+                e.Category = row.Category;
+                e.Id = row.Slot;
+                e.Archive = Path(mod.Path);
+                e.Guid = mod.Guid;
+                e.Source = mod.Name.empty() ? mod.Guid : mod.Name;
+                e.Values = std::move(row.Fields);
+                Finish(e);
+                result.push_back(std::move(e));
             }
             return result;
         }
@@ -679,8 +537,8 @@ namespace hs2
                     for (auto &e : *mod.ArchiveEntries)
                     {
                         auto name = Normal(e.Name);
-                        hasList = hasList || CharacterList(name);
-                        if (name.starts_with("abdata/") && (name.ends_with(".unity3d") || name.ends_with(".png")))
+                        hasList = hasList || CharacterModList(name);
+                        if (e.Length > 0 && name.starts_with("abdata/") && (name.ends_with(".unity3d") || name.ends_with(".png")))
                             Bundles[name.substr(7)].push_back(Path(mod.Path));
                     }
                 if (hasList)
@@ -784,31 +642,47 @@ namespace hs2
                 shared->Save(Cancellation);
         }
 
-        std::optional<NativeAssetEntry> Resolve(const ModReference &reference, std::set<std::string> &visited,
-                                                int depth) const
+        std::optional<NativeAssetEntry> Resolve(const ModReference &reference,
+                                                ResourceResolution *result = nullptr) const
         {
-            auto key = Key(reference.Category, reference.Slot, reference.Guid);
-            if (depth >= 16 || !visited.insert(key).second)
+            auto match = MatchModReference(reference, Mods, Migration,
+                                            [&](const ModFileInfo &, const ModReference &key)
+                                            {
+                                                return EntryKeys.contains(Key(key.Category, key.Slot, key.Guid));
+                                            }, Cancellation);
+            if (result)
+            {
+                if (!match.Mods.empty())
+                {
+                    auto resolved = std::find_if(match.Mods.begin(), match.Mods.end(), [&](auto mod)
+                    {
+                        return match.Reference && Lower(mod->Guid) == Lower(match.Reference->Guid);
+                    });
+                    result->Identify(**(resolved == match.Mods.end() ? match.Mods.begin() : resolved));
+                }
+                if (!match.Found)
+                {
+                    result->State = match.Mods.empty() || match.MissingTarget ? ResourceState::MissingMod
+                                                                            : ResourceState::MissingEntry;
+                    if (match.MissingTarget && match.Reference)
+                        result->Reason = "清单迁移目标缺失：" + match.Reference->Guid;
+                }
+                else if (!match.Reference)
+                {
+                    result->State = ResourceState::Available;
+                    result->Display = ResourceDisplay::Covered;
+                    result->Reason = "MOD 迁移规则已移除此引用。";
+                }
+                else
+                {
+                    result->ResolvedId = match.Reference->Slot;
+                    result->State = ResourceState::Available;
+                }
+            }
+            if (!match.Found || !match.Reference)
                 return {};
-            if (Migration)
-                for (std::string kind : {"Migrate", "MigrateAll"})
-                    for (auto &mod : Mods)
-                        for (auto &rule : mod.Migrations)
-                            if (rule.Kind == kind && Lower(rule.OldGuid) == Lower(reference.Guid) &&
-                                (kind == "MigrateAll" ||
-                                 (rule.OldSlot == reference.Slot &&
-                                  NativeModCategories::Parse(rule.Category) == reference.Category)))
-                            {
-                                auto next = reference;
-                                next.Guid = rule.NewGuid;
-                                if (kind != "MigrateAll")
-                                    next.Slot = rule.NewSlot;
-                                if (auto found = Resolve(next, visited, depth + 1))
-                                    return found;
-                            }
-            if (auto found = EntryKeys.find(key); found != EntryKeys.end())
-                return Entries[found->second];
-            return {};
+            auto &key = *match.Reference;
+            return Entries.at(EntryKeys.at(Key(key.Category, key.Slot, key.Guid)));
         }
     };
 
@@ -923,6 +797,8 @@ namespace hs2
             add(245, independent::MeshTights, "菱格连裤袜", "diamond_tights");
             add(245, independent::Tights, "薄连裤袜", "tights");
             add(246, independent::LongSocks, "渐变长袜", "long_socks");
+            for (const auto &item : independent::Ornaments)
+                add(item.Category, item.Id, item.Name, item.Mesh, item.Parent);
             add(351, 1, "礼帽", "fedora01");
             add(351, 4, "发箍", "headband");
             add(351, 6, "遮阳帽", "sports_visor");
@@ -1085,20 +961,22 @@ namespace hs2
             return {};
         auto reference = CharacterAssetReferences::Find(document, std::string(path));
         if (reference)
-        {
-            std::set<std::string> visited;
-            return impl_->Resolve(*reference, visited, 0);
-        }
+            return impl_->Resolve(*reference);
         auto key = Key(binding->Category, static_cast<int>(document.Node(path).Integer()), "");
         if (auto found = impl_->EntryKeys.find(key); found != impl_->EntryKeys.end())
             return impl_->Entries[found->second];
         return {};
     }
 
-    NativeAssetEntry CharacterCatalog::Resolve(const ModReference &reference) const
+    fs::path CharacterCatalog::Provider(const fs::path &extracted) const
     {
-        std::set<std::string> visited;
-        if (auto found = impl_->Resolve(reference, visited, 0))
+        auto it = impl_->Providers.find(extracted);
+        return it == impl_->Providers.end() ? extracted : it->second;
+    }
+
+    NativeAssetEntry CharacterCatalog::Resolve(const ModReference &reference, ResourceResolution *result) const
+    {
+        if (auto found = impl_->Resolve(reference, result))
             return *found;
         throw std::runtime_error("Missing MOD asset: " + reference.Guid + "/" + std::to_string(reference.Category) +
                                  "/" + std::to_string(reference.Slot));
@@ -1109,7 +987,7 @@ namespace hs2
         auto &p = *impl_;
         auto physical = p.Physical(relative);
         std::replace(relative.begin(), relative.end(), '\\', '/');
-        if (p.Resources)
+        if (p.Resources || p.Profile.Builtin)
         {
             auto sources = p.Sources(relative, archive);
             p.Prioritize(sources);
@@ -1123,7 +1001,7 @@ namespace hs2
         if (!archive.empty())
             if (auto own = p.Extract(archive, relative))
                 return *own;
-        if (fs::is_regular_file(physical))
+        if (!p.Profile.Builtin && fs::is_regular_file(physical))
             return physical;
         if (auto list = p.Bundles.find(Normal(relative)); list != p.Bundles.end())
             for (auto &other : list->second)
@@ -1132,17 +1010,60 @@ namespace hs2
         throw std::runtime_error("Missing asset bundle: " + relative);
     }
 
-    // 备用图集必须实际存在于当前清单所属的归档，未找到时不能切换来源。
+    std::vector<std::string> CharacterCatalog::AtlasSources(const NativeAssetEntry &owner, std::string_view field) const
+    {
+        auto &p = *impl_;
+        auto relative = owner.Get("TexAB");
+        auto named = AtlasPng(relative, owner.Get(field));
+        std::vector<std::string> result;
+        if (named.empty() || owner.Archive.empty() || (field != "TexD" && field != "TexC"))
+            return result;
+        // 在同一层，明确指定的单纹理 PNG 覆盖图集。用户补充的较高层图集优先于低层 PNG。
+        auto png = p.SourceFor(named, owner.Archive);
+        auto group = p.SourceFor(relative, owner.Archive);
+        bool separate = Normal(relative) != Normal(owner.Bundle);
+        bool preferBundle = p.Resources && !group.File.empty() && !png.File.empty() &&
+                            p.Resources->Index.Priority(group.File) > p.Resources->Index.Priority(png.File);
+        if (separate && preferBundle)
+            result.push_back(relative);
+        if (!png.File.empty() && (separate || !preferBundle))
+            result.push_back(named);
+        if (separate && !group.File.empty() && !preferBundle)
+            result.push_back(relative);
+        return result;
+    }
+
+    // 仅允许在当前角色作用域内解析清单显式声明的共用贴图。备用图集仍必须在清单所属归档。
     std::optional<fs::path> CharacterCatalog::ArchivedBundle(const NativeAssetEntry &owner, std::string relative,
                                                               std::uint64_t &remaining)
     {
-        if (owner.Archive.empty() || !remaining || !Normal(relative).ends_with(".unity3d"))
+        auto normalized = Normal(relative);
+        bool png = normalized.ends_with(".png") &&
+                   (normalized == AtlasPng(owner.Get("TexAB"), owner.Get("TexD")) ||
+                    normalized == AtlasPng(owner.Get("TexAB"), owner.Get("TexC")));
+        if (owner.Archive.empty() || !remaining || (!png && !normalized.ends_with(".unity3d")))
             return {};
         auto &p = *impl_;
         if (std::none_of(p.Mods.begin(), p.Mods.end(), [&](const auto &mod) { return Path(mod.Path) == owner.Archive; }))
             return {};
         std::replace(relative.begin(), relative.end(), '\\', '/');
         p.Physical(relative);
+        if (p.Profile.Builtin && (png || normalized == Normal(owner.Get("TexAB"))))
+        {
+            auto source = p.SourceFor(relative, owner.Archive);
+            if (source.Ambiguous)
+                return {};
+            if (source.Loose)
+            {
+                auto size = fs::file_size(source.File);
+                if (!size || size > remaining)
+                    return {};
+                remaining -= size;
+                return source.File;
+            }
+            if (!source.File.empty())
+                return p.Extract(source.File, relative, &remaining);
+        }
         return p.Extract(owner.Archive, relative, &remaining);
     }
 
@@ -1151,7 +1072,7 @@ namespace hs2
         auto &p = *impl_;
         p.Physical(relative);
         std::replace(relative.begin(), relative.end(), '\\', '/');
-        if (p.Resources)
+        if (p.Resources || p.Profile.Builtin)
         {
             // Sideloader 允许 PNG 提供逻辑 unity3d 包里的单个贴图。
             auto png =

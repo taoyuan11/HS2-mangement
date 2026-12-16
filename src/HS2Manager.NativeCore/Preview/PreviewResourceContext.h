@@ -17,14 +17,14 @@ namespace hs2
         std::vector<fs::path> Roots;
         ModIndex Index;
         std::map<std::string, fs::path> Files;
-        std::map<fs::path, size_t> Priorities;
         std::shared_ptr<TemporaryPreviewStorage> Storage;
+        // 独立持有补充包解压目录，换卡或关闭时不会提前销毁渲染线程仍在读取的文件。
+        std::vector<std::shared_ptr<TemporaryPreviewStorage>> Supplements;
 
         std::optional<fs::path> Loose(std::string relative) const;
         fs::path File(std::string relative) const;
         std::optional<fs::path> Plugin(std::wstring_view name) const;
         std::vector<fs::path> Enumerate(std::string relative) const;
-        size_t Priority(const fs::path &path) const;
     };
 
     using PreviewResources = std::shared_ptr<const PreviewResourceContext>;

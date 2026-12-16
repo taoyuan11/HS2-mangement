@@ -183,7 +183,7 @@ namespace hs2::independent
         StrandMap ClassifyStrands(const GpuTextureData &image)
         {
             StrandChannels rg, gb, br;
-            int shaded = 0, clear = 0;
+            int shaded = 0, clear = 0, neutral = 0;
             for (int i = 0; i < 64; ++i)
                 for (int j = 0; j < 64; ++j)
                 {
@@ -197,8 +197,11 @@ namespace hs2::independent
                     br.Add(p[2], p[0]);
                     int hi = std::max({p[0], p[1], p[2]}), lo = std::min({p[0], p[1], p[2]});
                     shaded += lo > 20 && hi < 246 && hi - lo < 133;
+                    neutral += hi - lo < 12 && lo > 139;
                 }
-            if (shaded < 24 || shaded * 2 <= rg.Count)
+            // 白色或银灰色遮罩的 RGB 是发缕的明暗。保留独立染色区，
+            // 避免在发色变浅后突然把灰度识别为已有颜色的彩绘贴图。
+            if (shaded < 24 || shaded * 2 <= rg.Count || (clear > 200 && neutral * 10 >= rg.Count * 9))
                 return StrandMap::Mask;
             if (clear >= 320 && rg.Count >= 245 && rg.Independent() && gb.Independent() && br.Independent())
                 return StrandMap::Ids;
@@ -219,14 +222,6 @@ namespace hs2::independent
                     dv += std::abs(alpha[0] - alpha[4 * image.Width]);
                 }
             return dv > 2 * du && dv > 4096;
-        }
-
-        std::string MaterialName(std::string name)
-        {
-            for (size_t pos; (pos = name.find("(Instance)")) != std::string::npos;)
-                name.erase(pos, 10);
-            auto start = name.find_first_not_of(" \t\r\n");
-            return start == std::string::npos ? "" : name.substr(start, name.find_last_not_of(" \t\r\n") - start + 1);
         }
 
         // Material Editor 支持 HDR 色。对非法值逐通道回退，避免一个过亮的通道把其余通道也变成白色。
@@ -455,8 +450,9 @@ namespace hs2::independent
             base = std::move(map);
         }
 
+        template<bool Printed>
         Vector4 PaintMaterial(GpuTextureData &texture, const GpuTextureData &mask, const DyeRegions &regions,
-                              std::stop_token token)
+                              std::stop_token token, const FabricPrint *pattern = nullptr, Bytes *zones = nullptr)
         {
             std::array<Vector4, 4> tints{};
             Vector4 scale{1, 1, 1, 1};
@@ -499,17 +495,45 @@ namespace hs2::independent
                     auto m = regions.Weights(mask.Bytes.data() + 4 * (row + x * mask.Width / texture.Width));
                     int sum = m[0] + m[1] + m[2];
                     auto p = texture.Bytes.data() + 4 * (y * texture.Width + x);
-                    auto tint = [&](float Vector4::*channel)
+                    auto ink = tints;
+                    uint8_t applied = 0;
+                    if constexpr (Printed)
+                        applied = pattern->Apply(x, y, m, sum, ink);
+                    auto tint = [&](const auto &mix, float Vector4::*channel)
                     {
-                        float v = (tints[0].*channel * std::max(0, 255 - sum) + tints[1].*channel * m[0] +
-                                   tints[2].*channel * m[1] + tints[3].*channel * m[2]) /
+                        float v = (mix[0].*channel * std::max(0, 255 - sum) + mix[1].*channel * m[0] +
+                                   mix[2].*channel * m[1] + mix[3].*channel * m[2]) /
                                   std::max(255, sum);
                         // 将超出 8 位图集的动态范围留给浮点材质参数。每区先混色，再除以同一增益。
                         return std::min(1.f, std::max(.055f, v) / (scale.*channel));
                     };
-                    p[0] = uint8_t(p[0] * tint(&Vector4::x) + .5f);
-                    p[1] = uint8_t(p[1] * tint(&Vector4::y) + .5f);
-                    p[2] = uint8_t(p[2] * tint(&Vector4::z) + .5f);
+                    auto pixel = [&](const auto &mix)
+                    {
+                        return std::array<uint8_t, 3>{uint8_t(p[0] * tint(mix, &Vector4::x) + .5f),
+                                                      uint8_t(p[1] * tint(mix, &Vector4::y) + .5f),
+                                                      uint8_t(p[2] * tint(mix, &Vector4::z) + .5f)};
+                    };
+                    auto result = pixel(ink);
+                    if constexpr (Printed)
+                    {
+                        if (applied && zones)
+                        {
+                            // 全黑底图、相同染色、混合后不足一个量化级的变化均不形成可见花纹。
+                            if (result == pixel(tints))
+                                applied = 0;
+                            else if (applied & (applied - 1))
+                                for (int i = 0; i < 3; ++i)
+                                    if (applied & (1 << i))
+                                    {
+                                        auto saved = ink[i];
+                                        ink[i] = tints[i];
+                                        if (result == pixel(ink))
+                                            applied &= uint8_t(~(1 << i));
+                                        ink[i] = saved;
+                                    }
+                        }
+                    }
+                    std::memcpy(p, result.data(), result.size());
                     if (translucent)
                     {
                         // 覆盖率与原图透明度相乘。不能套用颜色的亮度下限，完全透明的区域要保留为零。
@@ -517,10 +541,21 @@ namespace hs2::independent
                                          tints[2].w * m[1] + tints[3].w * m[2]) / std::max(255, sum);
                         p[3] = uint8_t(p[3] * opacity + .5f);
                     }
+                    if constexpr (Printed)
+                        if (zones && p[3])
+                            (*zones)[size_t(y) * texture.Width + x] = applied;
                 }
             }
             return scale;
         }
+    }
+
+    std::string MaterialName(std::string name)
+    {
+        for (size_t pos; (pos = name.find("(Instance)")) != std::string::npos;)
+            name.erase(pos, 10);
+        auto start = name.find_first_not_of(" \t\r\n");
+        return start == std::string::npos ? "" : name.substr(start, name.find_last_not_of(" \t\r\n") - start + 1);
     }
 
     // 部分随卡的 DXT5nm 把绿色通道存成了颜色值，中性的切线法线约为 (A=128, G=188)。
@@ -567,6 +602,135 @@ namespace hs2::independent
         uv = {t.Scale.x, t.Scale.y, t.Offset.x, t.Offset.y};
         amplitude = std::min(strength->second, 4.f);
         return true;
+    }
+
+    namespace
+    {
+        bool DetailUV(const GpuTextureBinding &binding, Vector4 &uv)
+        {
+            auto valid = [](float v) { return std::isfinite(v) && std::abs(v) <= 1024; };
+            if (!binding.Texture.PathId || binding.Texture.FileId || !valid(binding.Scale.x) ||
+                !valid(binding.Scale.y) || !valid(binding.Offset.x) || !valid(binding.Offset.y))
+                return false;
+            uv = {binding.Scale.x, binding.Scale.y, binding.Offset.x, binding.Offset.y};
+            return true;
+        }
+    }
+
+    bool StrandOcclusionBinding(const GpuMaterialData &material, Vector4 &uv)
+    {
+        const auto &values = material.Floats;
+        if (!values.contains("IndependentHair") || values.contains("IndependentOrnament") ||
+            values.contains("IndependentStrandRidges"))
+            return false;
+        auto it = material.Textures.find("_Occlusion");
+        return it != material.Textures.end() && DetailUV(it->second, uv);
+    }
+
+    // 有些自定义材质仍保存标准着色器的默认 _Mode=0。只有作者启用了织物混合，
+    // 且实际贴图含有连续透明度，才把低覆盖率像素作为纱层处理。镂空孔洞仍走裁切路径。
+    bool UsesFabricBlend(const GpuMaterialData &material, const GpuTextureData &map)
+    {
+        if (!HasRgbaPixels(map))
+            return false;
+        auto &f = material.Floats;
+        auto value = [&](const char *key, float fallback = -1.f)
+        {
+            auto it = f.find(key);
+            return it == f.end() || !std::isfinite(it->second) ? fallback : it->second;
+        };
+        if (value("_Mode") != 0 || value("_AlphaMaster") <= 0)
+            return false;
+        bool over = value("_BlendSCR") == 5 && value("_BlendDST") == 10 && value("_DitherSwitch") > 0;
+        bool queued = material.Queue >= 2900 && value("_CullMode") == 0 &&
+                      (!f.contains("_BlendSCR") || (value("_BlendSCR") == 5 && value("_BlendDST") == 11));
+        if (!over && !queued)
+            return false;
+        int partial = 0, covered = 0;
+        for (int y = 0; y < 48; ++y)
+            for (int x = 0; x < 48; ++x)
+            {
+                auto pixel = size_t((2*y+1) * map.Height / 96) * map.Width + (2*x+1) * map.Width / 96;
+                auto alpha = map.Bytes[4*pixel+3];
+                partial += alpha > 8 && alpha < 241;
+                covered += alpha > 8;
+            }
+        return partial >= 48 && partial * 16 >= covered;
+    }
+
+    // 部分金属图只有 RGB 数据，即使容器是 BC3，透明通道也可能全为 254/255。
+    // 采样首层中分布均匀的块，无需解压整张图。均匀的中间值也属于有效光滑度。
+    bool UsesGlossAlpha(const GpuTextureData &map)
+    {
+        const int f = map.Format;
+        const bool blocks = f == 12 || f == 25;
+        if ((!blocks && f != 4 && f != 5 && f != 14) || map.Width <= 0 || map.Height <= 0 ||
+            map.Width > 8192 || map.Height > 8192 || map.Dimension != 2 || map.ImageCount != 1)
+            return false;
+        int nx = blocks ? (map.Width + 3) / 4 : map.Width, ny = blocks ? (map.Height + 3) / 4 : map.Height;
+        int step = blocks ? 16 : 4;
+        if (map.Bytes.size() < size_t(nx) * ny * step)
+            return false;
+        int w = std::min(32, nx), h = std::min(32, ny);
+        for (int j = 0; j < h; ++j)
+            for (int i = 0; i < w; ++i)
+            {
+                int x = (2 * i + 1) * nx / (2 * w), y = (2 * j + 1) * ny / (2 * h);
+                const auto *src = map.Bytes.data() + step * (y * nx + x);
+                if (!blocks)
+                {
+                    if (src[f == 5 ? 0 : 3] < 253)
+                        return true;
+                    continue;
+                }
+                int width = std::min(4, map.Width - 4 * x), height = std::min(4, map.Height - 4 * y);
+                std::array<Pixel, 16> pixels{};
+                DecodeBlock(src, f, pixels.front().data(), 16, width, height);
+                for (int v = 0; v < height; ++v)
+                    for (int u = 0; u < width; ++u)
+                        if (pixels[v * 4 + u][3] < 253)
+                            return true;
+            }
+        return false;
+    }
+
+    // 灰度织纹的亮度中点由图像决定。此类纹理的 RGB 通道高度相关，
+    // 直接把恒定的亮底加到金属度会让整件布料变成金属。
+    std::optional<float> GrayDetailCenter(const GpuTextureData &map)
+    {
+        int f = map.Format;
+        bool rgba = f == 4;
+        if ((!rgba && f != 10 && f != 12 && f != 25) || map.Width <= 0 || map.Height <= 0 ||
+            map.Width > 8192 || map.Height > 8192 || map.Dimension != 2 || map.ImageCount != 1)
+            return {};
+        int width = rgba ? map.Width : (map.Width + 3) / 4;
+        int height = rgba ? map.Height : (map.Height + 3) / 4;
+        int stride = rgba ? 4 : f == 10 ? 8 : 16;
+        if (map.Bytes.size() < size_t(width) * height * stride)
+            return {};
+        int samples = 0, gray = 0, sum = 0, lowest = 255, highest = 0;
+        // 质数间隔减少与重复的针脚周期重合的机会。
+        int w = std::min(width, 31), h = std::min(height, 29);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x)
+            {
+                auto index = (2*y + 1) * height / (2*h) * width + (2*x + 1) * width / (2*w);
+                auto src = map.Bytes.data() + index * stride;
+                Pixel p{};
+                if (rgba)
+                    std::memcpy(p.data(), src, 4);
+                else
+                    DecodeBlock(src, f, p.data(), 4, 1, 1);
+                ++samples;
+                if (std::max({p[0],p[1],p[2]}) - std::min({p[0],p[1],p[2]}) <= 8)
+                    ++gray;
+                sum += p[1];
+                lowest = std::min(lowest, int(p[1]));
+                highest = std::max(highest, int(p[1]));
+            }
+        if (gray * 10 < samples * 9 || highest - lowest < 10)
+            return {};
+        return float(sum) / (255.f * samples);
     }
 
     bool HasEncodedNormalY(const GpuTextureData &map)
@@ -777,7 +941,7 @@ namespace hs2::independent
     std::shared_ptr<const GpuTextureData>
     ApplyDyeMask(GpuTextureData &texture, const GpuTextureData &mask, GpuMaterialData &material,
                  const Parameter &colors, const CharacterDefinition &definition, const std::string &role, int slot,
-                 std::stop_token token)
+                 std::stop_token token, const FabricPatterns *patterns, Bytes *patternZones)
     {
         if (!HasRgbaPixels(texture) || !HasRgbaPixels(mask))
             throw std::runtime_error("服饰染色图尺寸或格式无效");
@@ -795,7 +959,17 @@ namespace hs2::independent
                 if (regions.Finish[i].z < .94f && std::min(color.x, color.y) - color.z > .23f)
                     material.Floats["IndependentGilt"] = 1;
             }
-        material.Colors["_Color"] = PaintMaterial(texture, mask, regions, token);
+        if (patternZones)
+            patternZones->clear();
+        if (role == "clothes" && patterns && patterns->Active())
+        {
+            FabricPrint print(*patterns, colors, texture.Width, texture.Height, token);
+            if (patternZones)
+                patternZones->resize(size_t(texture.Width) * texture.Height, 0);
+            material.Colors["_Color"] = PaintMaterial<true>(texture, mask, regions, token, &print, patternZones);
+        }
+        else
+            material.Colors["_Color"] = PaintMaterial<false>(texture, mask, regions, token);
         if (std::any_of(regions.Tint.begin(), regions.Tint.end(), [](Vector4 t) { return t.w < 1; }))
             material.Floats["IndependentDyeOpacity"] = 1;
         if (regions.Override)
@@ -814,13 +988,15 @@ namespace hs2::independent
                 edit.Kind != "texture" || edit.Property != "_MainTex" || !edit.Texture)
                 continue;
             CheckCancelled(token);
-            material.Floats["IndependentStrandTexture"] = 1;
             try
             {
                 auto source = ImageLayer(*edit.Texture, TextureLayout::Mod);
                 source.Name = target + edit.Property;
                 source.Srgb = true;
                 texture = std::move(source);
+                material.Floats["IndependentStrandTexture"] = 1;
+                if (edit.Scale.empty() && edit.Offset.empty())
+                    definition.UsedMaterialEdits.insert(size_t(&edit - definition.MaterialEdits.data()));
                 replaced = true;
             }
             catch (const Cancelled &)
@@ -971,11 +1147,18 @@ namespace hs2::independent
                 auto dst = pixels.data() + (y * size + x) * 4;
                 auto src = image.Bytes.data() + (y / 2 * image.Width + x / 2) * 4;
                 std::copy_n(src, 3, dst);
-                dst[3] = uint8_t(coverage);
+                // 横截面中心应形成不透明的发芯，原来的线性插值会把法线的灰度
+                // 当成整片的透光率。保留发片间真正的空洞，并在边缘保留抗锯齿。
+                float core = std::clamp((coverage - 7.f) / 196.f, 0.f, 1.f);
+                dst[3] = uint8_t(255.f * core * core * (3 - 2 * core) + .5f);
             }
         }
         image.Bytes = std::move(pixels);
         image.Width = image.Height = size;
+        image.WrapU = normal.WrapU;
+        image.WrapV = normal.WrapV;
+        image.Filter = normal.Filter;
+        image.Anisotropy = std::max(4, normal.Anisotropy);
         return true;
     }
 
@@ -1031,6 +1214,19 @@ namespace hs2::independent
         return true;
     }
 
+    void SetStrandSettings(GpuMaterialData &material, const NativeAssetEntry &entry, StrandSettings settings)
+    {
+        // 随卡明确关闭发环时不应由模型材质的默认开关重新打开。没有该字段时保留原材质。
+        auto ring = entry.Get("RingOff");
+        if (ring == "0" || ring == "1")
+            material.Floats["_Ringoff"] = ring == "1" ? 1.f : 0.f;
+        if (settings.Explicit)
+        {
+            material.Floats["IndependentTopDye"] = settings.Top ? 1.f : 0.f;
+            material.Floats["IndependentUnderDye"] = settings.Under ? 1.f : 0.f;
+        }
+    }
+
     void ApplyHairDye(GpuTextureData &texture, const GpuTextureData *gradient, GpuMaterialData &material,
                       const Parameter &parameters, const CharacterDefinition &definition, const std::string &role,
                       int slot, int ornament, std::stop_token token)
@@ -1045,7 +1241,21 @@ namespace hs2::independent
         bool main = !material.Floats.contains("IndependentStrandFallback");
         // 彩色发束图中的通道用作发根、发干和发梢遮罩。将染色烘入贴图，导出模型也使用同一发色。
         auto base = role == "hair" ? Color(parameters.Get("baseColor")) : Color(ItemAt(colors, 0).Get("color"));
-        auto dark = Color(parameters.Get("topColor"), base), light = Color(parameters.Get("underColor"), base);
+        auto zone = [&](const char *flag, const char *key, const char *property)
+        {
+            if (auto it = material.Floats.find(flag); it == material.Floats.end() || it->second != 0)
+                return Color(parameters.Get(key), base);
+            // 未启用的染色区维持原始材质值。材质没有默认色时沿用主色，不使用卡中停用的色槽。
+            auto saved = material.Colors.find(property);
+            if (saved == material.Colors.end())
+                return base;
+            auto value = saved->second;
+            if (!std::isfinite(value.x) || !std::isfinite(value.y) || !std::isfinite(value.z))
+                return base;
+            return value;
+        };
+        auto dark = zone("IndependentTopDye", "topColor", "_TopColor");
+        auto light = zone("IndependentUnderDye", "underColor", "_UnderColor");
         if (role == "accessory" && colors.Children.size() >= 3)
         {
             // 发饰复用配饰颜色槽。保留卡片里各束的挑染，避免主色覆盖根部和末梢。
@@ -1056,6 +1266,10 @@ namespace hs2::independent
             dark = light = base = Color(ItemAt(parameters.Get("acsColorInfo"), ornament).Get("color"), base);
         // 三色发丝材质在烘焙之前接收编辑值，普通发饰仍按表面材质着色。
         bool strands = material.Floats.contains("_HighLight") && !material.Floats.contains("_Mode");
+        // 发卡决定发丝的覆盖方式，切换 TexD / TexC 时同步更新。缺失图集的独立纤维、
+        // 配饰以及另有专用着色器的发片保持各自的透明策略。
+        if (main && strands && role == "hair" && ornament < 0)
+            material.Floats["IndependentHairCoverage"] = definition.Hair.Int("shaderType") == 0 ? 1.f : 2.f;
         if (strands && role == "hair" && ornament < 0 && !definition.MaterialEdits.empty())
         {
             auto name = MaterialName(material.Name);
@@ -1170,11 +1384,39 @@ namespace hs2::independent
         auto name = MaterialName(material.Name);
         if (name.empty())
             return;
-        for (auto &edit : definition.MaterialEdits)
+        for (size_t index = 0; index < definition.MaterialEdits.size(); ++index)
         {
+            const auto &edit = definition.MaterialEdits[index];
             if (edit.ObjectType != type || edit.Slot != slot || edit.Name != name)
                 continue;
             CheckCancelled(token);
+            auto used = [&] { definition.UsedMaterialEdits.insert(index); };
+            // 法线独立于底图平铺。MaterialEditor 允许仅覆盖 UV，也可以同时替换纹理与 UV。
+            bool normalMap = edit.Property == "_BumpMap" || edit.Property == "_NormalMap";
+            auto applyNormalUV = [&]
+            {
+                auto valid = [](const std::vector<float> &v)
+                {
+                    return v.empty() || (v.size() == 2 && std::all_of(v.begin(), v.end(),
+                        [](float value){ return std::isfinite(value) && std::abs(value) <= 1024; }));
+                };
+                if (!valid(edit.Scale) || !valid(edit.Offset) || !surface.Normal)
+                    return;
+                bool alias = material.Floats.contains("IndependentNormalAlias");
+                if (edit.Property != (alias ? "_NormalMap" : "_BumpMap"))
+                    return;
+                auto &binding = material.Textures[edit.Property];
+                if (!edit.Scale.empty())
+                    binding.Scale = {edit.Scale[0], edit.Scale[1]};
+                if (!edit.Offset.empty())
+                    binding.Offset = {edit.Offset[0], edit.Offset[1]};
+                used();
+            };
+            if (normalMap && edit.Kind == "texture" && !edit.Texture && (!edit.Scale.empty() || !edit.Offset.empty()))
+            {
+                applyNormalUV();
+                continue;
+            }
             // 仅识别卡中明确指定的材质语义。贴图和着色仍由独立管线完成。
             if (edit.Kind == "shader")
             {
@@ -1184,11 +1426,22 @@ namespace hs2::independent
                     material.Floats["IndependentCoatedFabric"] = 1;
                 else if (edit.Text == "AIT/main standard2 studio alpha")
                     material.Floats["IndependentStudioSurface"] = 1;
+                else
+                    continue;
+                used();
                 continue;
             }
-            if ((material.Floats.contains("IndependentStrandDye") && edit.Property == "_Color") ||
-                (material.Floats.contains("IndependentStrandTexture") && edit.Property == "_MainTex"))
+            if (material.Floats.contains("IndependentStrandTexture") && edit.Property == "_MainTex")
                 continue;
+            if (material.Floats.contains("IndependentStrandDye") && edit.Property == "_Color")
+            {
+                used();
+                continue;
+            }
+            if (role == "hair" && material.Floats.contains("IndependentStrandGradient") &&
+                ((edit.Kind == "color" && (edit.Property == "_TopColor" || edit.Property == "_UnderColor")) ||
+                 (edit.Kind == "float" && (edit.Property == "_TopGradation" || edit.Property == "_UnderGradation"))))
+                used();
             if (material.Floats.contains("IndependentHairMetal") && material.Colors.contains("IndependentHairSpecular"))
             {
                 auto &spec = material.Colors.at("IndependentHairSpecular");
@@ -1197,6 +1450,7 @@ namespace hs2::independent
                     auto color = EditedColor(edit);
                     color.w = spec.w;
                     spec = color;
+                    used();
                 }
                 if (edit.Kind == "float" && std::isfinite(edit.Number))
                 {
@@ -1206,41 +1460,85 @@ namespace hs2::independent
                         material.Floats["IndependentHairMetal"] = std::clamp(edit.Number, 0.f, 1.f);
                 }
             }
-            if (material.Floats.contains("IndependentDyeRegions") &&
-                (edit.Property == "_Color" || edit.Property == "_Metallic" || edit.Property == "_Glossiness"))
+            if (material.Floats.contains("IndependentDyeRegions"))
+            {
+                auto prefix = std::string_view(edit.Property);
+                if (!prefix.empty() && prefix.back() >= '2' && prefix.back() <= '4')
+                    prefix.remove_suffix(1);
+                if ((edit.Kind == "color" && prefix == "_Color") ||
+                    (edit.Kind == "float" && (prefix == "_Metallic" || prefix == "_Glossiness")))
+                {
+                    used();
+                    continue;
+                }
+            }
+            bool crystal = material.Floats.contains("_ReflectStrength") || material.Floats.contains("_ReflectInt");
+            if (crystal && edit.Kind == "color" && edit.Property == "_RimColor" && edit.Values.size() >= 3 &&
+                material.Colors.contains("_RimColor"))
+            {
+                material.Colors["_RimColor"] = EditedColor(edit);
+                used();
                 continue;
+            }
             if (edit.Kind == "queue" && std::isfinite(edit.Number) && edit.Number >= -1 && edit.Number <= 5000)
+            {
                 material.Queue = int(edit.Number);
+                used();
+            }
             if (edit.Kind == "color" &&
                 (edit.Property == "_Color" || edit.Property == "_BaseColor" || edit.Property == "_EmissionColor") &&
                 edit.Values.size() >= 3)
             {
+                used();
                 material.Colors[edit.Property == "_EmissionColor" ? "_EmissionColor" : "_Color"] = EditedColor(edit);
             }
             else if (edit.Kind == "float" && std::isfinite(edit.Number))
             {
+                auto set = [&](const std::string &key, float value)
+                {
+                    material.Floats[key] = value;
+                    used();
+                };
                 if (edit.Property == "_Glossiness" || edit.Property == "_Smoothness")
-                    material.Floats["IndependentGloss"] = std::clamp(edit.Number, 0.f, 1.f);
+                    set("IndependentGloss", std::clamp(edit.Number, 0.f, 1.f));
                 if (edit.Property == "_Metallic")
-                    material.Floats["IndependentMetal"] = std::clamp(edit.Number, 0.f, 1.f);
+                    set("IndependentMetal", std::clamp(edit.Number, 0.f, 1.f));
                 if (edit.Property == "_ExGloss")
-                    material.Floats["IndependentExtraGloss"] = std::clamp(edit.Number, 0.f, 1.f);
+                    set("IndependentExtraGloss", std::clamp(edit.Number, 0.f, 1.f));
                 if (edit.Property == "_Cutoff")
-                    material.Floats["IndependentCutoff"] = std::clamp(edit.Number, 0.f, 1.f);
+                    set("IndependentCutoff", std::clamp(edit.Number, 0.f, 1.f));
+                if (edit.Property == "_NormalStrength" && surface.Normal && surface.Properties &&
+                    material.Floats.contains("IndependentSurfaceChannels") &&
+                    material.Floats.at("IndependentSurfaceChannels") == 4)
+                    set(edit.Property, std::clamp(edit.Number, 0.f, 4.f));
                 if (edit.Property == "_NormalScale")
-                    material.Floats["_BumpScale"] = std::clamp(edit.Number, 0.f, 4.f);
+                    set("_BumpScale", std::clamp(edit.Number, 0.f, 4.f));
                 if (edit.Property == "_HighLight" && material.Floats.contains("IndependentHair"))
-                    material.Floats["_HighLight"] = std::clamp(edit.Number, 0.f, 64.f);
+                    set("_HighLight", std::clamp(edit.Number, 0.f, 64.f));
+                if (material.Floats.contains("IndependentHair"))
+                {
+                    auto &keys = material.Keywords;
+                    if ((edit.Property == "_DitherScale" || edit.Property == "_Anisotropy" ||
+                         edit.Property == "_AnisotropyContrast") &&
+                        ((material.Floats.contains("_SHADERTYPE_HAIRBAYER") &&
+                          material.Floats.at("_SHADERTYPE_HAIRBAYER") > .5f) ||
+                         std::find(keys.begin(), keys.end(), "_SHADERTYPE_HAIRBAYER") != keys.end()))
+                        set(edit.Property, std::clamp(edit.Number, 0.f, 1.f));
+                    if (edit.Property == "_Ringoff" || edit.Property == "_Ringcontrolr_onoff")
+                        set(edit.Property, edit.Number > .5f ? 1.f : 0.f);
+                    if (edit.Property == "_Rimpower")
+                        set(edit.Property, std::clamp(edit.Number, .1f, 64.f));
+                }
                 if (edit.Property == "_HairThickness" && material.Floats.contains("IndependentHair"))
-                    material.Floats["_HairThickness"] = std::clamp(edit.Number, 0.f, 1.f);
+                    set("_HairThickness", std::clamp(edit.Number, 0.f, 1.f));
                 if (edit.Property == "_Emission")
                 {
                     for (auto key : {"_Emission", "IndependentGlow"})
                         if (material.Floats.contains(key))
-                            material.Floats[key] = std::clamp(edit.Number, 0.f, 6.f);
+                            set(key, std::clamp(edit.Number, 0.f, 6.f));
                 }
                 if (edit.Property == "_EmissionStrength")
-                    material.Floats["IndependentEmission"] = std::clamp(edit.Number, 0.f, 4.f);
+                    set("IndependentEmission", std::clamp(edit.Number, 0.f, 4.f));
                 // 随卡的分层宝石可以分别编辑内外层法线、环境反射和折射。
                 if (material.Floats.contains(edit.Property))
                 {
@@ -1248,38 +1546,81 @@ namespace hs2::independent
                         edit.Property == "_RefractInt" || edit.Property == "_ReflectionIntensity" ||
                         edit.Property == "_ReflectStrenth" || edit.Property == "_Reflect2Strenth" ||
                         edit.Property == "_BumpScale")
-                        material.Floats[edit.Property] = std::clamp(edit.Number, 0.f, 4.f);
+                        set(edit.Property, std::clamp(edit.Number, 0.f, 4.f));
+                    if (crystal)
+                    {
+                        if (edit.Property == "_RimBias")
+                            set(edit.Property, std::clamp(edit.Number, -1.f, 1.f));
+                        if (edit.Property == "_RimPower")
+                            set(edit.Property, std::clamp(edit.Number, .05f, 64.f));
+                        if (edit.Property == "_RimScale" || edit.Property == "_RimStrength" ||
+                            edit.Property == "_ColorInt")
+                            set(edit.Property, std::clamp(edit.Number, 0.f, 4.f));
+                        if (edit.Property == "_RimEmissionSwitch")
+                            set(edit.Property, edit.Number > 0 ? 1.f : 0.f);
+                    }
                     if (edit.Property == "_IOR")
-                        material.Floats[edit.Property] = std::clamp(edit.Number, 1.f, 3.f);
+                        set(edit.Property, std::clamp(edit.Number, 1.f, 3.f));
                 }
                 if (edit.Property == "_OcclusionStrength" || edit.Property == "_OcculusionStrength" ||
                     edit.Property == "_Roughness" || edit.Property == "_Roughness1")
-                    material.Floats[edit.Property] = std::clamp(edit.Number, 0.f, 1.f);
+                    set(edit.Property, std::clamp(edit.Number, 0.f, 1.f));
                 if (edit.Property == "_Translucency" && role == "clothes")
-                    material.Floats[edit.Property] = std::clamp(edit.Number, 0.f, 16.f);
+                    set(edit.Property, std::clamp(edit.Number, 0.f, 16.f));
                 if ((edit.Property == "_TransDirect" || edit.Property == "_DitherSwitch") && role == "clothes")
-                    material.Floats[edit.Property] = std::clamp(edit.Number, 0.f, 1.f);
+                    set(edit.Property, std::clamp(edit.Number, 0.f, 1.f));
+                bool foil = role == "accessory" && material.Floats.contains("IndependentVeil") &&
+                            material.Floats.contains("IndependentDyeRegions") && material.Floats.contains("_Metallic") &&
+                            material.Floats.at("_Metallic") > .75f;
+                if (foil && material.Floats.contains(edit.Property))
+                {
+                    if (edit.Property == "_Translucency" || edit.Property == "_TransScattering")
+                        set(edit.Property, std::clamp(edit.Number, 0.f, 16.f));
+                    if (edit.Property == "_TransNormalDistortion" || edit.Property == "_TransDirect" ||
+                        edit.Property == "_TransAmbient" || edit.Property == "_TransShadow")
+                        set(edit.Property, std::clamp(edit.Number, 0.f, 1.f));
+                }
+                if (role == "accessory" && material.Floats.contains("_IriBrightness") &&
+                    (edit.Property == "_IriBrightness" || edit.Property == "_IriHue" ||
+                     edit.Property == "_IriContrast" || edit.Property == "_IriSaturation"))
+                    set(edit.Property, std::clamp(edit.Number, 0.f, 2.f));
                 if (edit.Property == "_TransmissionStrength")
-                    material.Floats["_TransmissionStrength"] = std::clamp(edit.Number, 0.f, 2.f);
+                    set("_TransmissionStrength", std::clamp(edit.Number, 0.f, foil ? 8.f : 2.f));
                 if (edit.Property == "_Mode" && edit.Number >= 0 && edit.Number <= 3)
-                    material.Floats["_Mode"] = edit.Number;
+                    set("_Mode", edit.Number);
             }
             else if (edit.Kind == "texture" && edit.Texture &&
                      (edit.Property == "_MainTex" || edit.Property == "_BumpMap" || edit.Property == "_NormalMap" ||
                       edit.Property == "_MetallicGlossMap" || edit.Property == "_MetalicGlossMap" ||
-                      SurfaceChannels(edit.Property) || edit.Property == "_OcclusionMap"))
+                      SurfaceChannels(edit.Property) || edit.Property == "_OcclusionMap" || edit.Property == "_EmissionMap"))
             {
                 try
                 {
                     auto image = std::make_shared<GpuTextureData>(ImageLayer(*edit.Texture, TextureLayout::Mod));
                     image->Name = name + edit.Property;
                     image->Srgb = edit.Property == "_MainTex";
-                    if (image->Srgb)
+                    if (edit.Property == "_EmissionMap")
+                        surface.Emissive = image;
+                    else if (image->Srgb)
+                    {
+                        material.Floats["IndependentMainOverride"] = 1;
                         surface.Texture = image;
-                    else if (edit.Property == "_BumpMap" || edit.Property == "_NormalMap")
+                    }
+                    else if (normalMap)
+                    {
                         surface.Normal = image;
+                        if (edit.Property == "_NormalMap")
+                            material.Floats["IndependentNormalAlias"] = 1;
+                        else
+                            material.Floats.erase("IndependentNormalAlias");
+                        applyNormalUV();
+                    }
                     else if (edit.Property == "_OcclusionMap")
+                    {
                         Occlusion(surface, *image, 1, token);
+                        surface.Material->Floats["IndependentOcclusionOverride"] = 1;
+                        surface.MissingOcclusion = false;
+                    }
                     else
                     {
                         surface.Properties = image;
@@ -1288,6 +1629,8 @@ namespace hs2::independent
                         else
                             material.Floats.erase("IndependentSurfaceChannels");
                     }
+                    if (edit.Scale.empty() && edit.Offset.empty())
+                        used();
                 }
                 catch (const Cancelled &)
                 {
@@ -1426,31 +1769,50 @@ namespace hs2::independent
     }
 
     std::optional<GpuTextureData> SharedMaterialMaps::Strands(const NativeAssetEntry &entry, std::string_view field,
-                                                                  std::stop_token token)
+                                                               std::stop_token token, std::string *provider,
+                                                               bool explicitHair, bool embedded)
     {
-        // 一条发型记录可引用该 MOD 其它预制件内的共享图集。限定同一归档、同一贴图声明，
-        // 不通过全局资源搜索补图。每个角色只查询同一图集一次，并限制额外读盘和解压量。
-        if (entry.Archive.empty() || entry.Guid.empty() || !UsesHairDye(entry))
+        // 按清单明确声明的路径查当前角色的发束图集。备用预制件限定同一归档、同一贴图声明。
+        // 每个角色只查询同一图集一次，并限制额外读盘和解压量。
+        if (entry.Archive.empty() || entry.Guid.empty() || (field != "TexD" && field != "TexC") ||
+            (!explicitHair && !UsesHairDye(entry) && (entry.Category < 300 || entry.Category > 303)))
             return {};
         auto name = entry.Get(field);
         auto group = entry.Get("TexAB");
         if (name.empty() || name == "0" || name == "-" || group.empty() || group == "0" || group == "-")
             return {};
-        auto [result, inserted] = strands_.try_emplace(StrandKey{entry.Archive, entry.Guid, std::string(field), group, name});
-        if (!inserted)
-            return result->second;
-        std::set<std::string> candidates;
-        candidates.insert(group);
-        for (const auto &other : catalog_.Entries())
+        auto [result, inserted] = strands_.try_emplace(
+            StrandKey{entry.Archive, entry.Guid, std::string(field), group, name, embedded});
+        auto cached = [&]()
         {
-            if (other.Archive != entry.Archive || other.Guid != entry.Guid || other.Bundle == entry.Bundle ||
-                other.Bundle.empty() || other.Get("TexAB") != group || other.Get(field) != name)
-                continue;
-            candidates.insert(other.Bundle);
-            if (candidates.size() == 32)
-                break;
+            if (provider)
+                *provider = result->second.Provider;
+            return result->second.Image;
+        };
+        if (!inserted)
+            return cached();
+        auto candidates = catalog_.AtlasSources(entry, field);
+        // 已有同名本地贴图时，只需查询本层或更高层的单图覆盖。避免重读整个预制件。
+        if (embedded)
+        {
+            if (candidates.empty() || !candidates.front().ends_with(".png"))
+                return {};
+            candidates.resize(1);
         }
-        candidates.erase(entry.Bundle);
+        else
+        {
+            // 精确路径始终先于同包中的备用图集，避免按字母顺序先取到另一版同名纹理。
+            for (const auto &other : catalog_.Entries())
+            {
+                if (other.Archive != entry.Archive || other.Guid != entry.Guid || other.Bundle == entry.Bundle ||
+                    other.Bundle.empty() || other.Get("TexAB") != group || other.Get(field) != name)
+                    continue;
+                if (other.Bundle != group && std::find(candidates.begin(), candidates.end(), other.Bundle) == candidates.end())
+                    candidates.push_back(other.Bundle);
+                if (candidates.size() >= 32)
+                    break;
+            }
+        }
         if (candidates.empty() || !remaining_)
             return {};
         for (const auto &relative : candidates)
@@ -1461,11 +1823,20 @@ namespace hs2::independent
                 auto path = catalog_.ArchivedBundle(entry, relative, remaining_);
                 if (!path)
                     continue;
-                NativeGpuAssetReader source(*path, catalog_.Database().get(), cache_, token);
-                auto id = source.TryFind(name, 28);
-                if (!id || !id->PathId || id->FileId)
-                    continue;
-                auto texture = source.Texture(id->PathId);
+                GpuTextureData texture;
+                if (relative.ends_with(".png"))
+                {
+                    texture = ImageLayer({*path}, TextureLayout::Mod);
+                    texture.Name = name;
+                }
+                else
+                {
+                    NativeGpuAssetReader source(*path, catalog_.Database().get(), cache_, token);
+                    auto id = source.TryFind(name, 28);
+                    if (!id || !id->PathId || id->FileId)
+                        continue;
+                    texture = source.Texture(id->PathId);
+                }
                 if (texture.Width < 64 || texture.Height < 64 || texture.Width > 4096 || texture.Height > 4096 ||
                     texture.Dimension != 2 || texture.ImageCount != 1 || texture.Bytes.size() > 64 * 1024 * 1024)
                     continue;
@@ -1473,7 +1844,8 @@ namespace hs2::independent
                 // 纯色占位图和没有透明通道的同名遮罩不能替换透空的发丝。
                 if (TextureOpacity(decoded) != OpacityRange::Cutout)
                     continue;
-                result->second = std::move(decoded);
+                result->second.Provider = Utf8(catalog_.Provider(*path));
+                result->second.Image = std::move(decoded);
                 break;
             }
             catch (const Cancelled &)
@@ -1485,7 +1857,7 @@ namespace hs2::independent
                 CheckCancelled(token);
             }
         }
-        return result->second;
+        return cached();
     }
 
     std::shared_ptr<const GpuTextureData> SharedMaterialMaps::Texture(NativeGpuAssetReader &reader,
@@ -1525,7 +1897,8 @@ namespace hs2::independent
     }
 
     void SharedMaterialMaps::Bind(NativeSceneRenderer &renderer, NativeGpuAssetReader &reader,
-                               const std::filesystem::path &bundle, std::stop_token token)
+                                  const std::filesystem::path &bundle, std::stop_token token,
+                                  ResourceResolution *resolution)
     {
         const auto &material = *renderer.Materials.front();
         auto load = [&](const char *name) -> std::shared_ptr<const GpuTextureData>
@@ -1564,6 +1937,20 @@ namespace hs2::independent
         };
         Vector4 uv{};
         float amplitude = 0;
+        // _Occlusion 的 RGB 保存发片遮蔽，A 保存细丝起伏。缺图后从法线重建的发束已使用同一张图。
+        if (StrandOcclusionBinding(material, uv))
+        {
+            auto shade = Texture(reader, bundle, material.Textures.at("_Occlusion").Texture, token);
+            if (shade)
+            {
+                renderer.StrandOcclusion = shade;
+                renderer.StrandOcclusionUV = uv;
+                if (resolution)
+                    resolution->Texture(shade->Name);
+            }
+            else if (resolution)
+                MissingMaterialChannel(*resolution, material, "_Occlusion");
+        }
         if (StrandDetailBinding(material, uv, amplitude))
         {
             auto detail = Texture(reader, bundle, material.Textures.at("_DetailMask").Texture, token);
@@ -1573,14 +1960,23 @@ namespace hs2::independent
                 renderer.StrandDetailUV = uv;
                 renderer.StrandRelief = {amplitude, HasEncodedNormalY(*detail) ? 1.f : 0.f, 0, 0};
             }
+            else if (!detail && resolution)
+                MissingMaterialChannel(*resolution, material, "_DetailMask");
         }
-        renderer.ReflectionCube = load("_ReflectCube");
+        auto reflection = [&](const char *key)
+        {
+            auto cube = load(key);
+            if (!cube && resolution)
+                MissingMaterialChannel(*resolution, material, key, "立方贴图缺失或不是可读取的六面纹理");
+            return cube;
+        };
+        renderer.ReflectionCube = reflection("_ReflectCube");
         if (!renderer.ReflectionCube && material.Floats.contains("_UseCubemap") &&
             material.Floats.at("_UseCubemap") > 0)
-            renderer.ReflectionCube = load("_CubeMap");
-        renderer.RefractionCube = load("_RefractCube");
+            renderer.ReflectionCube = reflection("_CubeMap");
+        renderer.RefractionCube = reflection("_RefractCube");
         if (!renderer.RefractionCube)
-            renderer.RefractionCube = load("_Reflect2Cube");
+            renderer.RefractionCube = reflection("_Reflect2Cube");
     }
 
     bool SheerLegwear(const GpuMaterialData &material, const GpuTextureData &image)
@@ -1612,41 +2008,140 @@ namespace hs2::independent
         return fabric >= 96 && sheer * 2 > fabric;
     }
 
+    void MissingMaterialChannel(ResourceResolution &report, const GpuMaterialData &material,
+                                const std::string &channel, std::string_view detail)
+    {
+        auto it = material.Textures.find(channel);
+        if (it == material.Textures.end() || !it->second.Texture.PathId)
+            return; // 只声明了槽位、未指定贴图时采用默认材质是正常情况。
+        const auto &ptr = it->second.Texture;
+        std::string message = material.Name + " " + channel + " #" + std::to_string(ptr.PathId) + " ";
+        if (ptr.FileId)
+            message += "引用了未解析的外部文件 " + std::to_string(ptr.FileId);
+        else
+            message += detail.empty() ? "缺少可用的贴图" : std::string(detail);
+        report.Fail(ResourceState::IncompleteMaterial, std::move(message));
+    }
+
     Surface LoadSurface(NativeGpuAssetReader &reader, const GpuAssetPointer &pointer, const NativeAssetEntry &entry,
                         CharacterDefinition &definition, const Parameter &parameters, const std::string &role, int slot,
                         int ornament, SharedMaterialMaps &images, const std::filesystem::path &bundle,
-                        std::stop_token token)
+                        std::stop_token token, ResourceResolution *resolution, StrandSettings settings,
+                        const FabricPatterns *patterns)
     {
+        Bytes patternZones;
+        const bool explicitHair = settings.Explicit;
         auto mat = std::make_shared<GpuMaterialData>();
         if (pointer.PathId && !pointer.FileId)
-            *mat = reader.Material(pointer.PathId);
+        {
+            try
+            {
+                *mat = reader.Material(pointer.PathId);
+            }
+            catch (const Cancelled &)
+            {
+                throw;
+            }
+            catch (const std::exception &e)
+            {
+                CheckCancelled(token);
+                if (resolution)
+                    resolution->Fail(ResourceState::IncompleteMaterial, "材质 #" + std::to_string(pointer.PathId) +
+                                             " 无法读取，已保留模型并使用独立材质。" + e.what());
+            }
+        }
         auto texture = [&](const std::string &name, int size = 0) -> std::optional<GpuTextureData>
         {
             if (auto it = mat->Textures.find(name); it != mat->Textures.end())
             {
                 auto ptr = it->second.Texture;
-                if (ptr.PathId && !ptr.FileId && reader.AssetClass(ptr.PathId) == 28)
-                    return Rgba(reader.Texture(ptr.PathId), size);
+                if (!ptr.PathId)
+                    return {};
+                try
+                {
+                    if (!ptr.FileId && reader.AssetClass(ptr.PathId) == 28)
+                    {
+                        auto decoded = Rgba(reader.Texture(ptr.PathId), size);
+                        if (resolution && name != "_MainTex")
+                            resolution->Texture(decoded.Name);
+                        return decoded;
+                    }
+                    if (resolution && name != "_MainTex")
+                        MissingMaterialChannel(*resolution, *mat, name, "包内没有对应的纹理对象");
+                }
+                catch (const Cancelled &)
+                {
+                    throw;
+                }
+                catch (const std::exception &e)
+                {
+                    CheckCancelled(token);
+                    if (resolution && name != "_MainTex")
+                        MissingMaterialChannel(*resolution, *mat, name, e.what());
+                }
             }
             return {};
         };
+        auto named = [&](const std::string &name, bool channel = false) -> std::optional<GpuTextureData>
+        {
+            try
+            {
+                auto image = NamedTexture(reader, name);
+                if (channel && image && resolution)
+                    resolution->Texture(image->Name);
+                return image;
+            }
+            catch (const Cancelled &)
+            {
+                throw;
+            }
+            catch (const std::exception &e)
+            {
+                CheckCancelled(token);
+                if (resolution)
+                    resolution->Fail(ResourceState::IncompleteMaterial, "贴图 " + name + " 无法读取。" + e.what());
+                return {};
+            }
+        };
         auto main = texture("_MainTex");
         if (!main)
-            main = NamedTexture(reader, entry.Get("MainTex"));
-        bool hair = role == "hair" || (role == "accessory" && UsesHairDye(entry));
-        if (!main && hair)
+            main = named(entry.Get("MainTex"));
+        bool hair = role == "hair" || (role == "accessory" && (explicitHair || UsesHairDye(entry)));
+        if (hair && ornament < 0)
         {
             auto field = definition.Hair.Int("shaderType") == 0 ? "TexD" : "TexC";
-            main = NamedTexture(reader, entry.Get(field));
-            if (!main)
+            auto requested = entry.Get(field);
+            if (resolution)
+                resolution->DeclareTexture(requested);
+            // 仅对 CmpHair.rendHair 或 CmpAccessory.typeHair 指定的发片应用图集切换。
+            // 未声明的挂件仍优先使用自己的材质。缺图时只恢复当前发束，保留其他子材质。
+            bool strandShader = mat->Floats.contains("_HighLight") && !mat->Floats.contains("_Mode");
+            if (!main || (explicitHair && (strandShader || main->Name == requested)))
             {
-                main = images.Strands(entry, field, token);
-                if (main)
+                if (!main || main->Name != requested)
+                    if (auto local = named(requested))
+                        main = std::move(local);
+                std::string provider;
+                bool embedded = main && main->Name == requested;
+                if (auto selected = images.Strands(entry, field, token, &provider, explicitHair, embedded))
+                {
+                    main = std::move(selected);
                     mat->Floats["IndependentSharedStrands"] = 1;
+                    if (resolution && !provider.empty())
+                        resolution->TextureProvider = std::move(provider);
+                }
             }
+            if (resolution && main && resolution->TextureProvider.empty())
+                resolution->TextureProvider = resolution->Provider;
         }
         if (!main && role == "accessory" && !hair)
-            main = NamedTexture(reader, entry.Get("TexD"));
+            main = named(entry.Get("TexD"));
+        if (resolution)
+        {
+            resolution->Material(mat->Name);
+            if (!pointer.PathId || pointer.FileId)
+                resolution->Fail(ResourceState::IncompleteMaterial, "网格没有可直接读取的材质，已用独立材质。");
+        }
         auto tex = std::make_shared<GpuTextureData>();
         if (main)
             *tex = std::move(*main);
@@ -1691,7 +2186,11 @@ namespace hs2::independent
                         return overlay;
                 }
                 if (ramp)
+                {
                     definition.Diagnostics.push_back("随卡渐变特效缺少可用遮罩或色带 " + mat->Name);
+                    if (resolution)
+                        resolution->Fail(ResourceState::IncompleteMaterial, definition.Diagnostics.back());
+                }
             }
             catch (const Cancelled &)
             {
@@ -1720,6 +2219,8 @@ namespace hs2::independent
             // 编辑器保存的发丝底图也需要参与染色。若替换图损坏，继续用随卡资源包的原始底图。
             const bool strands = role == "hair" && ornament < 0 && mat->Floats.contains("_HighLight") &&
                                  !mat->Floats.contains("_Mode");
+            if (strands)
+                SetStrandSettings(*mat, entry, settings);
             bool original = main.has_value();
             if (strands && ApplyStrandTexture(*tex, *mat, definition, slot, token))
                 original = true;
@@ -1797,15 +2298,19 @@ namespace hs2::independent
                             maskName.clear();
                             fixed = true;
                         }
-            auto mask = NamedTexture(reader, maskName);
+            auto mask = named(maskName, true);
             if (!mask && !fixed)
                 mask = texture("_ColorMask");
-            if (!mask && role == "accessory" && !tex->Name.empty() && tex->Name == entry.Get("TexD"))
-                mask = NamedTexture(reader, entry.Get("TexC"));
+            // 指定切面反射图的内外层使用各自的材质色。清单的 TexC 只给普通染色层，
+            // 否则同一底图会把两层的光滑度、法线和颜色全部烘成一个区域。
+            if (!mask && role == "accessory" && !mat->Textures.contains("_ReflectCube") &&
+                !tex->Name.empty() && tex->Name == entry.Get("TexD"))
+                mask = named(entry.Get("TexC"), true);
             if (fixed && !mask)
                 mat->Colors["_Color"] = {1, 1, 1, 1};
             else if (mask)
-                finish = ApplyDyeMask(*tex, *mask, *mat, colors, definition, role, slot, token);
+                finish = ApplyDyeMask(*tex, *mask, *mat, colors, definition, role, slot, token, patterns,
+                                      &patternZones);
             else if ((!mainName.empty() && (!main || tex->Name == mainName)) ||
                      (placeholder && role == "accessory" && !colors.Children.empty()))
             {
@@ -1839,7 +2344,11 @@ namespace hs2::independent
                     break;
                 }
         if (!normal)
+        {
             normal = map("_NormalMap");
+            if (normal)
+                mat->Floats["IndependentNormalAlias"] = 1;
+        }
         if (role == "accessory" && !hair && opacity == OpacityRange::Cutout && normal &&
             (parameters.String("parentKey") == "N_Back" || parameters.String("parentKey") == "N_Neck"))
         {
@@ -1871,7 +2380,16 @@ namespace hs2::independent
                 definition.Diagnostics.push_back("未能从随卡法线生成发束遮罩 " + mat->Name + " " + e.what());
             }
         }
-        Surface result{std::move(tex), std::move(mat), std::move(normal), std::move(properties), std::move(finish), {}};
+        // 普通材质的自发光贴图独立于染色区和 AO。仅使用随包显式启用的绑定。
+        auto active = [&](std::string_view flag)
+        {
+            return std::find(mat->Keywords.begin(), mat->Keywords.end(), flag) != mat->Keywords.end();
+        };
+        bool emissionEnabled = !hair && (active("_EMISSION_TEXTURED") || active("_EMISSION"));
+        auto emissive = emissionEnabled ? map("_EmissionMap") : nullptr;
+        Surface result{std::move(tex), std::move(mat), std::move(normal), std::move(properties), std::move(finish), {},
+                       std::move(emissive)};
+        std::string occlusionFailure;
         if (auto it = result.Material->Textures.find("_OcclusionMap"); it != result.Material->Textures.end())
         {
             auto ptr = it->second.Texture;
@@ -1880,6 +2398,8 @@ namespace hs2::independent
                 if (ptr.PathId && !ptr.FileId && reader.AssetClass(ptr.PathId) == 28)
                 {
                     auto image = reader.Texture(ptr.PathId);
+                    if (resolution)
+                        resolution->Texture(image.Name);
                     int channel = image.Format == 26 ? 0 : image.Format == 1 ? 3 : 1;
                     auto occlusion = Rgba(std::move(image), WovenSurface(result, channel) ? 1024 : 512);
                     if (role == "clothes" && result.Normal && result.Finish &&
@@ -1889,6 +2409,8 @@ namespace hs2::independent
                         !UnrelatedOcclusion(*result.Texture, occlusion))
                         Occlusion(result, occlusion, channel, token);
                 }
+                else if (ptr.PathId)
+                    occlusionFailure = "包内没有对应的纹理对象";
             }
             catch (const Cancelled &)
             {
@@ -1896,17 +2418,86 @@ namespace hs2::independent
             }
             catch (const std::exception &e)
             {
-                definition.Diagnostics.push_back("遮蔽贴图未应用 " + result.Material->Name + " " + e.what());
+                CheckCancelled(token);
+                occlusionFailure = e.what();
+                if (occlusionFailure.empty())
+                    occlusionFailure = "无法读取包内的遮蔽贴图";
             }
         }
+        result.MissingOcclusion = !occlusionFailure.empty();
         ApplyMaterialEdits(result, definition, role, slot, token);
+        if (!result.GlowLayer && (role == "clothes" || role == "accessory"))
+        {
+            auto load = [&](GpuAssetPointer id) { return images.Texture(reader, bundle, id, token); };
+            result.ClothDetail = ResolveClothDetail(*result.Material, definition, role, slot, load, resolution, token);
+        }
+        if (resolution)
+        {
+            auto &f = result.Material->Floats;
+            if (result.MissingOcclusion)
+                MissingMaterialChannel(*resolution, *result.Material, "_OcclusionMap", occlusionFailure);
+            else if (f.contains("IndependentOcclusionOverride"))
+                resolution->Texture(result.Material->Name + " · 卡内 _OcclusionMap");
+            if (f.contains("IndependentMainOverride") || main || f.contains("IndependentStrandTexture"))
+                resolution->Texture(result.Texture->Name);
+            else if (hair || (result.Material->Textures.contains("_MainTex") &&
+                              result.Material->Textures.at("_MainTex").Texture.PathId))
+            {
+                MissingMaterialChannel(*resolution, *result.Material, "_MainTex", "包内没有对应的主贴图");
+                auto fallback = f.contains("IndependentStrandRidges") ? "根据随卡法线和遮蔽图重建发丝遮罩" :
+                                f.contains("IndependentStrandFallback") ? "独立发束遮罩" : "保留材质颜色";
+                resolution->FallbackTexture(result.Material->Name + " · " + fallback);
+                resolution->Fail(ResourceState::IncompleteMaterial, "缺少主贴图，已使用替代材质。");
+            }
+            // 同义通道或卡内 MaterialEditor 替换图成功时，该通道已有数据。
+            auto check = [&](const char *name)
+            {
+                auto binding = result.Material->Textures.find(name);
+                if (binding == result.Material->Textures.end() || !binding->second.Texture.PathId)
+                    return;
+                auto &ptr = binding->second.Texture;
+                bool present = !ptr.FileId && reader.AssetClass(ptr.PathId) == 28;
+                MissingMaterialChannel(*resolution, *result.Material, name, present ?
+                                       "纹理无法解码或尺寸超过限制" : "包内没有对应的纹理对象");
+            };
+            if (!result.Normal)
+            {
+                check("_BumpMap");
+                check("_NormalMap");
+            }
+            if (!result.Properties)
+            {
+                check("_MetallicGlossMap");
+                check("_MetalicGlossMap");
+                if (!hair)
+                    for (auto key : PackedMaps)
+                        check(key);
+            }
+            if (!result.Emissive && emissionEnabled)
+                check("_EmissionMap");
+        }
+        if (result.Properties && (role == "clothes" || role == "accessory") &&
+            result.Material->Floats.contains("_GlossMin") && result.Material->Floats.contains("_Metallic") &&
+            !UsesGlossAlpha(*result.Properties))
+            result.Material->Floats["IndependentScalarGloss"] = 1;
         if (result.Normal && result.Finish && (role == "clothes" || role == "accessory") &&
             HasEncodedNormalY(*result.Normal))
             result.Material->Floats["IndependentEncodedNormalY"] = 1;
         if (role == "accessory" && result.Material->Floats.contains("IndependentHair") &&
             !result.Material->Floats.contains("IndependentStrandFallback"))
             DecodeStrandIds(*result.Texture, *result.Material, token);
-        ApplyLayers(*result.Texture, definition, role, slot, TextureLayout::Mod, token);
+        if (result.Material->Floats.contains("IndependentMainOverride"))
+            patternZones.clear();
+        ApplyLayers(*result.Texture, definition, role, slot, TextureLayout::Mod, token, nullptr, patternZones);
+        // 只有仍有可见染色像素的区域算作已应用。替换底图和全覆盖的印花会清空相应位。
+        if (!patternZones.empty())
+        {
+            int mask = 0;
+            for (auto zones : patternZones)
+                mask |= zones;
+            if (mask)
+                result.Material->Floats["IndependentPatternMask"] = float(mask);
+        }
         if (result.Material->Floats.contains("IndependentDyeOpacity"))
         {
             // 无遮罩时材质只有一个染色槽。烘入同一通道，使衣物遮挡检测和导出的贴图也能读取覆盖率。
@@ -1922,6 +2513,8 @@ namespace hs2::independent
                 coverage = 1;
             }
         }
+        if (role == "clothes" && UsesFabricBlend(*result.Material, *result.Texture))
+            result.Material->Floats["IndependentFabricBlend"] = 1;
         if (role == "clothes" && (slot == 5 || slot == 6) && SheerLegwear(*result.Material, *result.Texture))
             result.Material->Floats["IndependentSheerKnit"] = 1;
         return result;

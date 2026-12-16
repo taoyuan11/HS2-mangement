@@ -16,6 +16,37 @@ namespace hs2::independent
         std::array<BindAdjustment, Count> Values{};
         bool Active = false;
 
+        // 只有身高改变全部肢段。局部参数的残差限定在同一条骨链，
+        // 防止多个样本中经常一起调整的参数彼此驱动。编号按人物卡原始顺序。
+        static constexpr bool Affects(size_t slider, size_t bone)
+        {
+            const bool arm = bone == 5 || bone == 11;
+            const bool forearm = bone == 6 || bone == 12;
+            const bool hand = bone == 7 || bone == 13;
+            const bool thigh = bone == 8 || bone == 14;
+            const bool shin = bone == 9 || bone == 15;
+            const bool foot = bone == 10 || bone == 16;
+            switch (slider)
+            {
+            case 0: return true;
+            case 9: return bone == Rig::Head || bone == 19;
+            case 10: case 11: return bone == 3 || bone == 20;
+            case 12: return bone == 2 || arm || forearm || hand;
+            case 13: return bone == 2 || arm;
+            case 14: case 15: return bone == 2;
+            case 16: case 17: case 18: return bone == 1;
+            case 19: case 20: return bone <= 1;
+            case 21: case 22: case 23: case 24: return bone == 0 || thigh;
+            case 25: return thigh;
+            case 26: case 27: return thigh || shin;
+            case 28: return shin || foot;
+            case 29: return arm || bone == 2;
+            case 30: return arm || forearm;
+            case 31: return forearm || hand;
+            default: return bone == 2;
+            }
+        }
+
         void Configure(const Parameter &body)
         {
             using namespace sim;
@@ -442,6 +473,9 @@ namespace hs2::independent
                     auto *c = term.Coefficients + start;
                     return Vector3{float(c[0]), float(c[1]), float(c[2])} * .00001f;
                 };
+                // 系数 0 为中性偏移，其余系数从 1 开始编号。
+                if (term.Slider && !Affects(term.Slider - 1, term.Joint))
+                    continue;
                 Values[term.Joint].Add({vector(0), vector(3), vector(6)}, factors[term.Slider]);
             }
             // 滑杆可超出编辑器范围。限制多项叠加后的位移、各轴缩放与旋转，保留正向雅可比。

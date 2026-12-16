@@ -717,7 +717,7 @@ namespace hs2::ui
                             {
                                 for (auto &p : result.Cards)
                                     o->repository_->SaveScan(CardParser().Parse(p));
-                                o->mods_ = std::make_unique<ModDependencyService>(*o->repository_);
+                                o->mods_ = std::make_shared<ModDependencyService>(*o->repository_);
                                 o->Reload();
                             }
                         };
@@ -749,7 +749,7 @@ namespace hs2::ui
                         {
                             if (auto o = lifetime->owner_.lock())
                             {
-                                o->mods_ = std::make_unique<ModDependencyService>(*o->repository_);
+                                o->mods_ = std::make_shared<ModDependencyService>(*o->repository_);
                                 o->Reload();
                                 o->ShowReport(L"安装回退",
                                               to_hstring(result.Status + "\n" + Json(result.Messages).dump()));

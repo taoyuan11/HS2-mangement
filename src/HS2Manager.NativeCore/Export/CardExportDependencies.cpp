@@ -1,4 +1,6 @@
+#include "Mods/ModAssets.h"
 #include "Export/CardExport.h"
+#include "Library/StandaloneLibrary.h"
 #include "Serialization/CliMetadata.h"
 #include "Assets/AssetReader.h"
 #include "Archive/ZipArchive.h"
@@ -32,13 +34,6 @@ namespace hs2
         {
             auto first = text.find_first_not_of(" \t\r\n"), last = text.find_last_not_of(" \t\r\n");
             return first == std::string::npos ? std::string() : text.substr(first, last - first + 1);
-        }
-
-        std::optional<int> Integer(const std::string &text)
-        {
-            int value{};
-            auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
-            return error == std::errc() && end == text.data() + text.size() ? std::optional(value) : std::nullopt;
         }
 
         bool KnownExtension(const std::string &id)
@@ -299,78 +294,6 @@ namespace hs2
             return result;
         }
 
-        std::vector<std::vector<std::string>> Csv(std::span<const std::uint8_t> bytes)
-        {
-            std::string text(reinterpret_cast<const char *>(bytes.data()), bytes.size());
-            if (text.starts_with("\xef\xbb\xbf"))
-                text.erase(0, 3);
-            std::vector<std::vector<std::string>> rows;
-            std::vector<std::string> row;
-            std::string field;
-            bool quote = false, closed = false;
-            auto finishField = [&]
-            {
-                row.push_back(Trim(field));
-                field.clear();
-                closed = false;
-                if (row.size() > 4096)
-                    throw std::runtime_error("MOD 清单列数超限");
-            };
-            auto finishRow = [&]
-            {
-                finishField();
-                if (row.size() > 1 || !row.front().empty())
-                    rows.push_back(std::move(row));
-                row.clear();
-                if (rows.size() > 100010)
-                    throw std::runtime_error("MOD 清单行数超限");
-            };
-            for (std::size_t i = 0; i < text.size(); i++)
-            {
-                char c = text[i];
-                if (quote)
-                {
-                    if (c == '"')
-                    {
-                        if (i + 1 < text.size() && text[i + 1] == '"')
-                        {
-                            field += '"';
-                            i++;
-                        }
-                        else
-                        {
-                            quote = false;
-                            closed = true;
-                        }
-                    }
-                    else
-                        field += c;
-                }
-                else if (c == '"' && Trim(field).empty() && !closed)
-                {
-                    field.clear();
-                    quote = true;
-                }
-                else if (c == ',')
-                    finishField();
-                else if (c == '\n' || c == '\r')
-                {
-                    if (c == '\r' && i + 1 < text.size() && text[i + 1] == '\n')
-                        i++;
-                    finishRow();
-                }
-                else if (closed && c != ' ' && c != '\t')
-                    throw std::runtime_error("MOD CSV 引号后含无效字符");
-                else
-                    field += c;
-            }
-            if (quote)
-                throw std::runtime_error("MOD CSV 引号未结束");
-            if (!field.empty() || !row.empty() || closed)
-                finishRow();
-            return rows;
-        }
-
         bool ResourceFile(const fs::path &path)
         {
             auto name = Lower(Utf8(path.filename()));
@@ -426,39 +349,29 @@ namespace hs2
 
     struct CardExportDependencies::Impl
     {
-        struct ListEntry
-        {
-            int Category, Slot;
-            std::map<std::string, std::string> Fields;
-        };
-
         struct Plugin
         {
             const PluginFileInfo *File;
             const PluginDefinition *Definition;
         };
 
-        struct Resolution
-        {
-            bool Found = false;
-            std::vector<const ModFileInfo *> Mods;
-            std::optional<ModReference> Reference;
-        };
-
         fs::path Game;
+        bool Standalone;
         ModIndex Index;
         std::stop_token Cancellation;
         std::optional<fs::path> ClassDatabase;
         std::vector<ModFileInfo> Mods;
-        std::map<std::string, const ModFileInfo *> ByGuid, Bundles;
+        std::map<std::string, const ModFileInfo *> ByGuid;
+        std::map<std::string, std::vector<const ModFileInfo *>> Bundles;
         std::map<std::string, std::pair<const ModFileInfo *, const ExportShader *>> Shaders;
         std::map<std::string, std::vector<Plugin>> Plugins;
-        std::map<std::string, std::vector<ListEntry>> Lists;
+        std::map<std::string, std::vector<ModAssetRow>> Lists;
         std::optional<std::set<std::string>> Stock, Embedded;
         std::vector<std::string> StockWarnings;
 
         Impl(fs::path game, ModIndex index, std::stop_token token, std::optional<fs::path> database)
-            : Game(std::move(game)), Index(std::move(index)), Cancellation(token), ClassDatabase(std::move(database))
+            : Game(std::move(game)), Standalone(ResourceContext::Initialized(Game)), Index(std::move(index)),
+              Cancellation(token), ClassDatabase(std::move(database))
         {
             Mods = NativeModSelection::Select(Index.Files);
             std::sort(Mods.begin(), Mods.end(),
@@ -471,7 +384,8 @@ namespace hs2
                 ByGuid[Lower(mod.Guid)] = &mod;
                 if (mod.ArchiveEntries)
                     for (auto &entry : *mod.ArchiveEntries)
-                        Bundles[Lower(Normalize(entry.Name))] = &mod;
+                        if (entry.Length > 0)
+                            Bundles[Lower(Normalize(entry.Name))].push_back(&mod);
                 if (mod.ExportMetadata)
                     for (auto &shader : mod.ExportMetadata->Shaders)
                         Shaders[shader.Name] = {&mod, &shader};
@@ -489,91 +403,25 @@ namespace hs2
                           });
         }
 
-        Resolution Resolve(ModReference reference, std::set<std::string> visited)
-        {
-            CheckCancelled(Cancellation);
-            auto key =
-                Lower(reference.Guid) + ":" + std::to_string(reference.Category) + ":" + std::to_string(reference.Slot);
-            if (visited.size() > 32 || !visited.insert(key).second)
-                return {};
-            if (Index.MigrationEnabled)
-            {
-                std::vector<std::pair<const ModFileInfo *, const ModMigration *>> rules;
-                for (auto &mod : Mods)
-                    for (auto &rule : mod.Migrations)
-                        if (Lower(rule.OldGuid) == Lower(reference.Guid))
-                            rules.emplace_back(&mod, &rule);
-                std::stable_sort(rules.begin(), rules.end(),
-                                 [](auto &a, auto &b)
-                                 {
-                                     return Lower(a.second->Kind).ends_with("all") <
-                                            Lower(b.second->Kind).ends_with("all");
-                                 });
-                for (auto &[owner, rule] : rules)
-                {
-                    bool all = Lower(rule->Kind).ends_with("all");
-                    if (!all && (rule->OldSlot != reference.Slot ||
-                                 NativeModCategories::Parse(rule->Category) != reference.Category))
-                        continue;
-                    if (rule->Kind == "Strip" || rule->Kind == "StripAll")
-                        return {true, {owner}, {}};
-                    if (rule->Kind != "Migrate" && rule->Kind != "MigrateAll")
-                        continue;
-                    auto child = Resolve(
-                        {rule->NewGuid, all ? reference.Slot : rule->NewSlot, reference.Category, reference.Property},
-                        visited);
-                    if (child.Found)
-                    {
-                        if (std::find(child.Mods.begin(), child.Mods.end(), owner) == child.Mods.end())
-                            child.Mods.insert(child.Mods.begin(), owner);
-                        return child;
-                    }
-                }
-            }
-            auto found = ByGuid.find(Lower(reference.Guid));
-            return found == ByGuid.end() ? Resolution() : Resolution{true, {found->second}, reference};
-        }
-
-        const std::vector<ListEntry> &ReadLists(const ModFileInfo &mod)
+        const std::vector<ModAssetRow> &ReadLists(const ModFileInfo &mod)
         {
             auto cached = Lists.find(mod.Path);
             if (cached != Lists.end())
                 return cached->second;
-            std::vector<ListEntry> entries;
-            ZipArchive archive(Path(mod.Path));
-            for (auto &entry : archive.Entries())
-            {
-                auto name = Lower(Normalize(entry.Name));
-                if (!name.starts_with("abdata/list/characustom/") || !name.ends_with(".csv"))
-                    continue;
-                CheckCancelled(Cancellation);
-                auto rows = Csv(archive.Read(entry, 8 * 1024 * 1024));
-                if (rows.empty() || rows[0].empty())
-                    throw std::runtime_error("MOD 清单类别无效");
-                auto category = Integer(rows[0][0]);
-                if (!category)
-                    throw std::runtime_error("MOD 清单类别无效");
-                std::size_t header = 1;
-                while (header < rows.size() && header <= 8 && (rows[header].empty() || rows[header][0] != "ID"))
-                    header++;
-                if (header > 8 || header == rows.size())
-                    throw std::runtime_error("MOD 清单缺少 ID 表头");
-                for (std::size_t i = header + 1; i < rows.size(); i++)
-                {
-                    CheckCancelled(Cancellation);
-                    if (rows[i].empty())
-                        continue;
-                    auto slot = Integer(rows[i][0]);
-                    if (!slot)
-                        continue;
-                    ListEntry item{*category, *slot, {}};
-                    for (std::size_t column = 0; column < (std::min)(rows[header].size(), rows[i].size()); column++)
-                        if (!rows[header][column].empty())
-                            item.Fields[rows[header][column]] = rows[i][column];
-                    entries.push_back(std::move(item));
-                }
-            }
-            return Lists.emplace(mod.Path, std::move(entries)).first->second;
+            return Lists.emplace(mod.Path, ReadModAssetRows(mod, Cancellation)).first->second;
+        }
+
+        ModMatch Resolve(const ModReference &reference)
+        {
+            return MatchModReference(reference, Mods, Index.MigrationEnabled,
+                                     [&](const ModFileInfo &mod, const ModReference &ref)
+                                     {
+                                         auto &rows = ReadLists(mod);
+                                         return std::any_of(rows.begin(), rows.end(), [&](auto &entry)
+                                         {
+                                             return entry.Category == ref.Category && entry.Slot == ref.Slot;
+                                         });
+                                     }, Cancellation);
         }
 
         bool BaseAssembly(const std::string &name) const
@@ -696,10 +544,12 @@ namespace hs2
     CollectedDependencies CardExportDependencies::Collect(const CardRecord &card, CardExportLevel level)
     {
         auto &state = *impl_;
-        bool pluginsIncluded = level >= CardExportLevel::WithPlugins,
+        bool pluginsIncluded = !state.Standalone && level >= CardExportLevel::WithPlugins,
              resourcesIncluded = level == CardExportLevel::WithResources;
         CollectedDependencies result;
         std::set<std::string> issues, warnings, visitedMods, visitedAssemblies, visitedPlugins;
+        if (state.Standalone && level >= CardExportLevel::WithPlugins)
+            warnings.insert("独立库仅保留卡内扩展数据和配套素材，不读取或分发游戏插件 DLL");
         auto resources = ReadResources(card, level, state.Cancellation);
         auto add = [&](const fs::path &source, const std::string &relative, CardExportFileKind kind)
         {
@@ -986,36 +836,71 @@ namespace hs2
                                            return Lower(Normalize(entry.Name)) == Lower(name);
                                        });
                 };
+                auto providerFor = [&](const std::string &path) -> const ModFileInfo *
+                {
+                    auto candidates = state.Bundles.find(Lower(path));
+                    if (candidates == state.Bundles.end())
+                        return nullptr;
+                    if (!state.Standalone)
+                        return candidates->second.back();
+                    std::vector<fs::path> paths;
+                    for (auto it : candidates->second)
+                        paths.push_back(Path(it->Path));
+                    auto selected = ChooseBundleProvider(path.substr(7), Path(owner.Path), paths, nullptr, &state.Index);
+                    if (selected.Ambiguous)
+                        issues.insert("角色包内同层资源路径有冲突，未任选导出：" + path);
+                    for (auto it : candidates->second)
+                        if (selected.File == Path(it->Path))
+                            return it;
+                    return nullptr;
+                };
+                auto provider = state.Standalone ? providerFor(normalized) : nullptr;
+                auto bundleRank = [&]() -> size_t
+                {
+                    if (provider)
+                        return state.Index.Priority(Path(provider->Path));
+                    auto loose = state.Index.CardBundles.find(Lower(normalized));
+                    return loose != state.Index.CardBundles.end() ? state.Index.Priority(loose->second) : 0;
+                };
                 if (texture && !assets.empty())
                 {
                     bool allFound = true;
                     for (auto &asset : assets)
                     {
-                        auto png = normalized.substr(0, normalized.size() - Utf8(Path(normalized).extension()).size()) +
-                                   "/" + asset + ".png";
-                        auto loose = ExportPaths::Destination(state.Game, png);
-                        if (inOwner(png))
+                        auto png = AtlasPng(normalized, asset);
+                        if (png.empty())
+                        {
+                            allFound = false;
                             continue;
-                        if (fs::exists(loose))
+                        }
+                        auto loose = ExportPaths::Destination(state.Game, png);
+                        if (!state.Standalone && inOwner(png))
+                            continue;
+                        if (!state.Standalone && fs::exists(loose))
                         {
                             if (resourcesIncluded)
                                 add(loose, png, CardExportFileKind::Resource);
                         }
-                        else if (auto provider = state.Bundles.find(Lower(png)); provider != state.Bundles.end())
-                            addMod(*provider->second);
+                        else if (auto image = providerFor(png))
+                        {
+                            if (!state.Standalone || state.Index.Priority(Path(image->Path)) >= bundleRank())
+                                addMod(*image);
+                            else
+                                allFound = false;
+                        }
                         else
                             allFound = false;
                     }
                     if (allFound)
                         return;
                 }
-                if (inOwner(normalized))
+                if (!state.Standalone && inOwner(normalized))
                 {
                     if (!texture && !thumbnail)
                         checkScripts(&owner, {}, normalized);
                     return;
                 }
-                if (fs::exists(physical))
+                if (!state.Standalone && fs::exists(physical))
                 {
                     if (resourcesIncluded && !state.StockBundles().contains(Lower(normalized)))
                         add(physical, normalized, CardExportFileKind::Resource);
@@ -1023,14 +908,20 @@ namespace hs2
                         checkScripts(nullptr, physical, normalized);
                     return;
                 }
-                auto provider = state.Bundles.find(Lower(normalized));
-                if (provider != state.Bundles.end())
+                if (!state.Standalone)
+                    provider = providerFor(normalized);
+                if (state.Standalone && !provider && state.Index.CardBundles.contains(Lower(normalized)))
                 {
-                    addMod(*provider->second);
-                    if (!texture && !thumbnail)
-                        checkScripts(provider->second, {}, normalized);
+                    issues.insert("此资源由单卡本地散包提供，导出不包含该文件：" + normalized);
+                    return;
                 }
-                else if (resourcesIncluded)
+                if (provider)
+                {
+                    addMod(*provider);
+                    if (!texture && !thumbnail)
+                        checkScripts(provider, {}, normalized);
+                }
+                else if (resourcesIncluded || (state.Standalone && !thumbnail))
                 {
                     if (thumbnail)
                         warnings.insert("菜单缩略图缺失，不影响人物外观：" + normalized + "（" + owner.Guid + "）");
@@ -1053,12 +944,12 @@ namespace hs2
             try
             {
                 auto &entries = state.ReadLists(mod);
-                auto entry = std::find_if(entries.rbegin(), entries.rend(),
+                auto entry = std::find_if(entries.begin(), entries.end(),
                                           [&](auto &e)
                                           {
                                               return e.Category == reference.Category && e.Slot == reference.Slot;
                                           });
-                if (entry == entries.rend())
+                if (entry == entries.end())
                 {
                     issues.insert("MOD 清单项缺失：" + reference.Guid + "（类别 " + std::to_string(reference.Category) +
                                   " / Slot " + std::to_string(reference.Slot) + "）");
@@ -1084,12 +975,17 @@ namespace hs2
                                         field(std::string(name) + "AB", "0") == "0")
                                         assets.push_back(field(name));
                         }
+                        else if (column == "TexAB")
+                        {
+                            assets.push_back(field("TexD"));
+                            assets.push_back(field("TexC"));
+                        }
                         else
                             assets.push_back(field(thumbnail ? "ThumbTex" : column.substr(0, column.size() - 2)));
                         std::erase_if(assets,
                                       [](auto &a)
                                       {
-                                          return a.empty() || a == "0";
+                                          return a.empty() || a == "0" || a == "-";
                                       });
                         addBundle(mod, bundle, assets, texture, thumbnail);
                     }
@@ -1105,20 +1001,56 @@ namespace hs2
         };
         if (!state.Index.Complete)
             issues.insert("MOD 索引扫描不完整；未找到的资源仍需确认");
+        if (state.Standalone)
+            warnings.insert(state.Index.Warnings.begin(), state.Index.Warnings.end());
         if (pluginsIncluded)
             for (auto &warning : state.Index.Warnings)
                 if (warning.starts_with("插件"))
                     issues.insert(warning);
         for (auto &reference : card.Dependencies)
         {
-            auto resolution = state.Resolve(reference, {});
+            ModMatch resolution;
+            try
+            {
+                resolution = state.Resolve(reference);
+            }
+            catch (const Cancelled &)
+            {
+                throw;
+            }
+            catch (const std::exception &error)
+            {
+                issues.insert("无法读取 MOD 清单：" + reference.Guid + "：" + error.what());
+                continue;
+            }
             for (auto mod : resolution.Mods)
                 addMod(*mod);
-            if (!resolution.Found)
+            if (resolution.MissingTarget && resolution.Reference)
+                issues.insert("清单迁移目标缺失：" + reference.Guid + " → " + resolution.Reference->Guid);
+            else if (!resolution.Found && resolution.Mods.empty())
                 issues.insert("缺失或无法确认 MOD：" + reference.Guid + "（类别 " + std::to_string(reference.Category) +
                               " / Slot " + std::to_string(reference.Slot) + "）");
             else if (resolution.Reference)
                 checkList(*state.ByGuid.at(Lower(resolution.Reference->Guid)), *resolution.Reference);
+        }
+        if (state.Standalone && !card.AccessoryHints.empty())
+        {
+            auto hints = card;
+            hints.Dependencies.clear();
+            for (auto &item : InspectModReferences(hints, state.Index, state.Cancellation))
+            {
+                auto label = "配饰 " + std::to_string(item.Slot + 1);
+                auto it = state.ByGuid.find(Lower(item.ResolvedGuid));
+                if (item.ResolvedId < 0 || it == state.ByGuid.end())
+                {
+                    issues.insert(label + " · " + item.Detail());
+                    continue;
+                }
+                const auto &mod = *it->second;
+                addMod(mod);
+                checkList(mod, {item.ResolvedGuid, item.ResolvedId, item.Original.Category, item.Original.Property});
+                warnings.insert(label + " · 按卡内名称匹配 " + item.SavedName + "，导出保留原始卡片引用。");
+            }
         }
         if (!card.Dependencies.empty())
             addPlugin("com.bepis.bepinex.sideloader", {}, false);

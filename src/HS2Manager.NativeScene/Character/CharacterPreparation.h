@@ -12,6 +12,8 @@ namespace hs2
         std::shared_ptr<NativeCharacterScene> Scene;
         std::shared_ptr<NativeGpuAssetStore> Assets;
         std::optional<CharacterDocument> Document;
+        std::vector<ResourceResolution> Resources;
+        void RefreshResourceVisibility();
     };
 
     class NativeCharacterService

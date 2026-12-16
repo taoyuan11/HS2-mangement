@@ -83,6 +83,12 @@ namespace
                         "Invalid trial palette");
                 for (size_t i = 0; i < r->Bones.size(); ++i)
                 {
+                    // 每个网格可以在公用骨架后附加自己的发尾、裙摆和挂件骨骼。
+                    // 它们的本地槽号不能作为跨网格共享的试验输入。
+                    Require(r->Bones[i], "Missing trial bone");
+                    if (r->Bones[i]->Name.starts_with("Secondary_"))
+                        continue;
+                    Require(i <= Palette.size(), "Secondary joints must follow the shared trial palette");
                     if (i < Palette.size())
                     {
                         Require(Palette[i] == r->Bones[i], "Trial inputs require a common independent rig");
@@ -105,26 +111,31 @@ namespace
         {
             // Linear maps are measured on the independent scene. They let the solver move
             // vertices in bind space and project that motion through the current animation.
-            auto joints = Json::array();
+            auto joints = Json::array(), secondary = Json::array();
+            std::set<const NativeSceneNode *> seen;
             for (const auto &r : scene.Renderers)
             {
-                if (!r->Source.Skinned || !r->Mesh || r->Bones.size() != Palette.size())
+                if (!r->Source.Skinned || !r->Mesh || r->Bones.empty())
                     continue;
-                for (size_t i = 0; i < Palette.size(); ++i)
+                for (size_t i = 0; i < r->Bones.size(); ++i)
                 {
-                    const auto &p = Shape.Rest[i];
-                    const auto matrix = MultiplyMatrix(r->Mesh->BindPoses.at(i), Palette[i]->WorldMatrix());
+                    auto *bone = r->Bones[i];
+                    if (!seen.insert(bone).second)
+                        continue;
+                    const auto &bind = r->Mesh->BindPoses.at(i);
+                    auto p = TransformPoint({}, InverseMatrix(bind));
+                    const auto matrix = MultiplyMatrix(bind, bone->WorldMatrix());
                     auto x = TransformVector({1, 0, 0}, matrix);
                     auto y = TransformVector({0, 1, 0}, matrix);
                     auto z = TransformVector({0, 0, 1}, matrix);
-                    joints.push_back({{"name", Palette[i]->Name},
-                                      {"rest", {p.x, p.y, p.z}},
+                    auto &target = bone->Name.starts_with("Secondary_") ? secondary : joints;
+                    target.push_back({{"name", bone->Name}, {"rest", {p.x, p.y, p.z}},
                                       {"linear", {{x.x, y.x, z.x}, {x.y, y.y, z.y}, {x.z, y.z, z.z}}}});
                 }
-                break;
             }
+            Require(joints.size() == Palette.size(), "Inconsistent shared trial palette");
             Require(!joints.empty(), "No common independent rig for surface samples");
-            return {{"palette", joints}, {"body", Shape.Body}, {"face", Shape.Face}};
+            return {{"palette", joints}, {"secondary", secondary}, {"body", Shape.Body}, {"face", Shape.Face}};
         }
 
         Programs(GraphicsDevice &device, const Json &plan)
@@ -160,6 +171,8 @@ namespace
                           : name == "SoftPS"    ? std::addressof(Override.SoftPS)
                           : name == "LensPS"    ? std::addressof(Override.LensPS)
                           : name == "DepthPS"   ? std::addressof(Override.DepthPS)
+                          : name == "FiberFrontPS" ? std::addressof(Override.FiberFrontPS)
+                          : name == "FiberDensityPS" ? std::addressof(Override.FiberDensityPS)
                           : name == "ContactPS" ? std::addressof(Override.ContactPS)
                                                 : nullptr;
                 Require(dst != nullptr, "Unsupported trial shader stage");
@@ -183,6 +196,10 @@ namespace
                     shaders.PS = Override.PS;
                 if (Override.DepthPS)
                     shaders.DepthPS = Override.DepthPS;
+                if (Override.FiberFrontPS)
+                    shaders.FiberFrontPS = Override.FiberFrontPS;
+                if (Override.FiberDensityPS)
+                    shaders.FiberDensityPS = Override.FiberDensityPS;
                 if (Override.ContactPS)
                     shaders.ContactPS = Override.ContactPS;
                 if (Override.BackPS)

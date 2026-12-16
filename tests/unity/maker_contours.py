@@ -29,15 +29,13 @@ SLIDERS = {
     "spacing": (4, .43, 4., 1.5, .60),
     "tilt": (5, .60, 4., 1.5, .60),
     "width": (16, .35, 3., 1.5, .64),
-    "length": (18, .18, 3., 1.3, .70),
-    "hips": (22, .44, 2., 1.5, .65),
     "headSize": (9, .16, 6., 1.5, .73),
 }
 PROFILES = {
     "torso": (("height", "bust", "width"), (.052, .080, .094)),
     "bodice": (("rise", "spacing", "tilt"), (.052, .080, .094)),
-    "armhole": (("rise", "length", "height"), (.068, .078, .078)),
-    "legs": (("height", "length", "hips"), (.064, .092, .072)),
+    "armhole": (("rise", "height"), (.068, .078, .078)),
+    "legs": (("height",), (.064, .092, .072)),
     "sleeves": (("height", "width"), (.068, .078, .078)),
     "hair": (("height", "headSize"), (.046, .056, .052)),
 }

@@ -16,7 +16,10 @@ namespace hs2::independent
     void RefineSkin(GpuMeshData &mesh, std::stop_token token);
     void SmoothFace(std::vector<Vector3> &points, Vector3 eye, Vector3 head, std::span<const Corner> corners,
                     std::span<const unsigned> indices);
-    bool FitLashStrips(std::span<Corner> corners, std::span<const unsigned> indices, std::span<Vector3> points);
+    void FitEyelids(std::span<Vector3> points, std::span<const Corner> corners, std::span<Vector3> blink,
+                    bool female);
+    bool FitLashStrips(std::span<Corner> corners, std::span<const unsigned> indices, std::span<Vector3> points,
+                       std::span<Vector3> blink = {});
     void BuildBodyLayer(NativeSceneRenderer &renderer, const Rig &rig, const NativeSceneRenderer &model,
                         const Parameter &info, Vector4 skin, std::span<const unsigned> bodyIndices,
                         std::span<const Vector3> pattern = {});
@@ -37,8 +40,12 @@ namespace hs2::independent
     void FitExposedScalp(NativeSceneRenderer &head, Vector3 pivot, float size, std::stop_token token);
     void FitForeheadOrnament(GpuMeshData &mesh, const GpuMeshData &skull, Vector3 head, float scale);
     void FitCollar(const Rig &rig, GpuMeshData &mesh, std::stop_token token);
+    void SeatHeadbands(const NativeCharacterScene &scene, Vector3 head, float scale, std::stop_token token);
     void RelaxHands(const Rig &rig, const NativeCharacterScene &scene, std::span<Vector3> body);
-    void FitBodyProportions(const Rig &rig, const NativeCharacterScene &scene, std::stop_token token);
+    struct HandJoints;
+    void FitBodyProportions(const Rig &rig, const NativeCharacterScene &scene, std::stop_token token,
+                            HandJoints *hands = nullptr);
+    void FitShortDress(const Rig &rig, const NativeCharacterScene &scene, std::stop_token token);
     void FitLongSkirt(const Rig &rig, const NativeCharacterScene &scene, std::stop_token token);
     void FitLowerLegs(const Rig &rig, const NativeCharacterScene &scene, float heelHeight, std::stop_token token);
 

@@ -195,7 +195,13 @@ def make_material(folder, record, destination):
             ("Emission", "EMISSIVE_COLOR", "RGB"),
         ):
             if key in samples:
-                graph.output(samples[key], prop, channel)
+                if key == "Emission" and record.get("EmissionStrength", 1.0) != 1.0:
+                    light = graph.node("Multiply", "Emission gain")
+                    graph.link(samples[key], light, "A", channel)
+                    graph.link(graph.scalar("Emission strength", record["EmissionStrength"]), light, "B")
+                    graph.output(light, prop)
+                else:
+                    graph.output(samples[key], prop, channel)
         if "HairStreakMask" in samples:
             uv = graph.node("TextureCoordinate", "Hair streak UV", coordinate_index=record.get("HairStreakUv", 1))
             graph.link(uv, samples["HairStreakMask"], "UVs")

@@ -65,12 +65,12 @@ namespace hs2::independent
             float along = original.y - .237f;
             float radius = std::sqrt(square(4.3f * back) + square(3.9f * along) + square(4.1f * (original.z - .201f)));
             float taper = std::max(.0f, 1.f - radius);
-            float amount = mask * mask * (3 - 2 * mask) * (.19f + .81f * taper * taper);
+            float amount = mask * mask * (3 - 2 * mask) * (.12f + .88f * taper * taper * taper);
             float shortPoint = std::clamp((.51f - Spread) * 3, 0.f, 1.f) * std::clamp(Point * 6, 0.f, 1.f);
-            float length = .124f * Spread + .627f * Point + .082f * shortPoint;
+            float length = .108f * Spread + .593f * Point + .082f * shortPoint;
             float influence = std::clamp((Point + Spread) * 4, 0.f, 1.f);
             float rise = .193f * Point - .075f * Spread - .161f * Tilt + .374f * Size + .031f + .215f * shortPoint;
-            float y = (rise * amount - .19f * along * mask) * influence;
+            float y = ((rise + .086f * Spread) * amount - .19f * along * mask) * influence;
             float depth = std::clamp(-.619f + .823f * Tilt, -.84f, 0.f);
             return Vector3{std::copysign(length * amount, original.x), y, depth * length * amount} * scale;
         }
@@ -112,6 +112,31 @@ namespace hs2::independent
         }
     }
 
+    // 男头眼眶和嘴角与女头在不同高度。用同侧眼球作轴，眼睑、瞳孔与睫毛代理保持贴合。
+    inline void ShapeMaleFace(std::span<Vector3> points, Vector3 eye, Vector3 head, const Parameter &face)
+    {
+        auto band = [](float t)
+        {
+            t = std::clamp(1 - std::abs(t), 0.f, 1.f);
+            return t * t * (3 - 2 * t);
+        };
+        for (auto &v : points)
+        {
+            float y = v.y - eye.y;
+            if (y < -1.26f || y > .54f || v.z < head.z)
+                continue;
+            float front = std::clamp((v.z - head.z) * 1.77f, 0.f, 1.f);
+            float x = std::abs(v.x);
+            float dx = x - std::abs(eye.x);
+            float socket = band(dx * 2.92f) * band(y * 3.75f) * front;
+            float lip = band((y + .721f) * 4.4f) * band(x * 2.62f) * front;
+            float jaw = band((y + .89f) * 2.39f) * band((x - .32f) * 2.2f) * front;
+            v.y += socket * (.012f + .19f * y + dx * (.24f * Slider(face, 24) - .195f)) - .012f * lip;
+            v.x += std::copysign(1.f, v.x) * (socket * (.23f * dx + .018f) + x * (.147f * lip + .072f * jaw));
+            v.z += .025f * jaw - .01f * socket;
+        }
+    }
+
     // 躯干与肢体共用按关节分段的纵向映射。腿长滑块仅移动髋部，不再压缩脊柱并带动眼睛上下漂移。
     // 在计算服饰、头发、眼球等绑定之前统一变形，避免角色换装时关节位置发生变化。
     inline void ShapeFigure(std::span<Vector3> points, const Parameter &body, const Parameter &face, Vector3 hip,
@@ -119,13 +144,11 @@ namespace hs2::independent
     {
         using namespace sim;
         const float height = 1.f + HeightSlider(body) * .215f;
-        const float legs = Slider(body, 18) * .21f;
-        // 扩展髋部比例低于标准区间时，缩短髋部以下的支撑距离。胸廓和头部保持原始间距。
-        const float compression = std::min(0.f, Slider(body, 22) + .5f) * .29f;
-        const float hipY = 8.90f * height + legs + compression;
-        const float kneeY = 4.83f * height + (legs + compression) * .46f;
-        const float shoulderY = 13.12f * height + compression;
-        const float headY = 14.31f * height + compression;
+        // 腰高只移动腰椎，髋部厚度只改变截面，两者都不应改变腿长和站立高度。
+        const float hipY = 8.90f * height;
+        const float kneeY = 4.83f * height;
+        const float shoulderY = 13.12f * height;
+        const float headY = 14.31f * height;
         auto ramp = [](float t)
         {
             t = std::clamp(t, 0.f, 1.f);
@@ -193,29 +216,33 @@ namespace hs2::independent
             float eyeArea =
                 ramp((.29f - std::abs(local)) * 5.5f) * ramp((x - .055f) * 8.f) * ramp((.65f - x) * 5.f) * front;
             float eyeCenter = std::abs(eye.x);
-            float lid = -.014f + .26f * Slider(face, 24);
-            float lips = ramp((.18f - std::abs(local + .52f)) * 8) * ramp((.38f - x) * 6) * front;
+            float lid = .002f + .26f * Slider(face, 24);
+            float lips = ramp((.20f - std::abs(local + .566f)) * 8) * ramp((.395f - x) * 6) * front;
             float jaw = ramp((-local - .18f) * 2.4f) * ramp((x - .13f) * 4.5f);
-            p.x *= 1.f - (.068f + .024f * cheek + .058f * jaw) * front + .127f * lips;
+            p.x *= 1.f - (.068f + .024f * cheek + .058f * jaw) * front + .176f * lips;
             p.x += std::copysign(1.f, old.x) * ((x - eyeCenter) * .072f + .027f) * eyeArea;
             float middle = ramp((.17f - std::abs(x - eyeCenter)) * 7.5f);
             // 睑缘沿眼眶弧度上抬内眼角，保留眼球、睫毛和眼皮之间的接触。
             float inner = ramp((eyeCenter - x) * 6.f);
             // 保留眼睑高度滑块对眼裂的影响，内外眼角共用同一倾斜轴。
-            float opening = -.027f + .26f * Slider(face, 23);
+            float opening = .001f + .26f * Slider(face, 23);
             // 额面前后的调整也改变眼眶对眼球的包覆。上下睑一起移动，避免只移动睫毛。
-            float eyeLevel = .0056f + .016f * Slider(face, 1) - .044f * Slider(face, 22);
-            p.y += ((x - eyeCenter) * lid + .004f * inner + opening * local - .012f * middle - .004f + eyeLevel) *
+            float eyeLevel = -.0008f + .016f * Slider(face, 1);
+            p.y += ((x - eyeCenter) * lid - .003f * inner + opening * local - .012f * middle - .004f + eyeLevel) *
                    eyeArea;
             p.y += front * .055f * ramp((-local - .06f) * 2.4f);
             // 唇珠与嘴角处在不同高度。让唇缝随唇弓起伏，减少中央嘴唇内陷。
             float bow = ramp(1.f - std::abs(x - .065f) * 10.f);
             p.y += lips * (-.006f - .036f * x - (local + .51f) * .080f + .011f * bow);
-            p.z += lips * (.025f + .014f * bow);
+            // 下半脸沿人中延伸到下巴，不单独把嘴唇推到牙床前方。
+            // 缩短唇部的基础前突量，保留唇珠、两侧嘴角和滑块对唇形的相对调节。
+            float muzzle = ramp((-.325f - local) * 5.2f) * ramp((local + .97f) * 5.1f) *
+                           ramp((.54f - x) * 3.9f) * front;
+            p.z += lips * (.021f + .014f * bow) - muzzle * (.021f + .30f * lowerFaceDepth);
             float nose = ramp((.24f - x) * 9.f) * ramp((.21f - std::abs(local + .30f)) * 7.f) * front;
             // 鼻翼到人中采用同一段连续位移，避免鼻尖在鼻唇沟处形成折痕。
-            p.x *= 1 + .014f * nose;
-            p.y += .002f * nose;
+            p.x *= 1 + .045f * nose;
+            p.y -= .005f * nose;
             p.z += .044f * nose;
             // 颧骨至下颌要平滑收窄，避免眼角下方形成凹槽。
             float malar = ramp((.34f - std::abs(local + .26f)) * 3.8f) * ramp((x - .15f) * 4.5f) * front;

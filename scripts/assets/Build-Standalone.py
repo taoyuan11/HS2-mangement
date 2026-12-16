@@ -645,6 +645,7 @@ for sex, name in enumerate(["male", "female"]):
 files = {
     n: hashlib.sha256((out / n).read_bytes()).hexdigest().upper() for n in ["male.png", "female.png", "character.hsm"]
 }
+files["classdata.tpk"] = hashlib.sha256((out.parent / "classdata.tpk").read_bytes()).hexdigest().upper()
 (out / "manifest.json").write_text(
     json.dumps(dict(version=1, files=files), indent=2) + "\n",
     encoding="utf8",

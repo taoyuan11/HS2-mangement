@@ -1,4 +1,5 @@
 #include "Common/Core.h"
+#include "Serialization/AccessoryData.h"
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -108,6 +109,68 @@ namespace hs2
             else if (node.Type == MessagePack::Kind::Array)
                 for (auto &child : node.Children)
                     ExtractReferences(child, output, depth + 1);
+        }
+
+        // 只为没有通用解析器关联的占位编号建立线索，不把插件里的过期名称套给已编辑的槽位。
+        void ExtractAccessoryHints(CardRecord &card, std::span<const uint8_t> coordinate,
+                                   std::span<const uint8_t> controls, std::string_view extra,
+                                   std::stop_token token)
+        {
+            if (coordinate.empty())
+                return;
+            Reader sections(coordinate);
+            auto next = [&]()
+            {
+                auto length = sections.Int();
+                if (length <= 0 || length > 16 * 1024 * 1024)
+                    throw std::runtime_error("配饰数据长度越界");
+                return sections.Take(length);
+            };
+            next();
+            auto accessories = MessagePack::Parse(next());
+            auto parts = accessories.Find(std::string("parts"));
+            if (!parts || parts->Type != MessagePack::Kind::Array || parts->Children.size() > 256)
+                return;
+            auto add = [&](int slot, int64_t type, int64_t id)
+            {
+                if (type < 351 || type > 363 || id != 99999999)
+                    return;
+                auto field = ".accessory" + std::to_string(slot) + ".";
+                if (std::none_of(card.Dependencies.begin(), card.Dependencies.end(),
+                                 [&](const auto &ref)
+                                 {
+                                     return ref.Category == type && ("." + ref.Property).find(field) != std::string::npos;
+                                 }))
+                    card.AccessoryHints.push_back({slot, int(type), {}});
+            };
+            for (size_t slot = 0; slot < parts->Children.size(); ++slot)
+            {
+                const auto &part = parts->Children[slot];
+                add(int(slot), IntOr(part, "type"), IntOr(part, "id"));
+            }
+            int slot = 20;
+            for (const auto &attrs : ReadExtraAccessories(extra, token))
+            {
+                auto integer = [&](const char *name)
+                {
+                    auto it = attrs.find(name);
+                    if (it == attrs.end())
+                        return -1;
+                    const auto &v = it->second;
+                    int number = 0;
+                    auto [end, ec] = std::from_chars(v.data(), v.data() + v.size(), number);
+                    return ec == std::errc{} && end == v.data() + v.size() ? number : -1;
+                };
+                if (size_t(slot) >= parts->Children.size())
+                    add(slot, integer("type"), integer("id"));
+                ++slot;
+            }
+            if (card.AccessoryHints.empty() || controls.empty())
+                return;
+            auto names = AccessoryNames(MessagePack::Parse(controls));
+            for (auto &hint : card.AccessoryHints)
+                if (auto found = names.find(hint.Slot); found != names.end())
+                    hint.Name = found->second;
         }
 
         void WriteNumber(Bytes &output, std::uint64_t value, int bytes)
@@ -236,6 +299,9 @@ namespace hs2
             if (entries.Type != MessagePack::Kind::Array)
                 throw std::runtime_error("人物块目录无效");
             bool parameter = false;
+            std::span<const uint8_t> coordinate;
+            Bytes controls;
+            std::string extra;
             for (auto &block : entries.Children)
             {
                 CheckCancelled(token);
@@ -255,6 +321,8 @@ namespace hs2
                     card.Sex = static_cast<int>(IntOr(fields, "sex"));
                     parameter = true;
                 }
+                else if (name == "Coordinate")
+                    coordinate = blockBytes;
                 else if (name == "KKEx")
                 {
                     try
@@ -269,6 +337,23 @@ namespace hs2
                             if (key == "com.bepis.sideloader.universalautoresolver" ||
                                 key == "EC.Core.Sideloader.UniversalAutoResolver")
                                 ExtractReferences(extensions.Children[i + 1], card.Dependencies, 0);
+                            else if (key == "moreAccessories")
+                            {
+                                auto &plugin = extensions.Children[i + 1];
+                                if (plugin.Type == MessagePack::Kind::Array && plugin.Children.size() >= 2 &&
+                                    plugin.Children[1].Type == MessagePack::Kind::Map)
+                                    extra = TextOr(plugin.Children[1], "additionalAccessories");
+                            }
+                            else if (key == "orange.spork.additionalaccessorycontrolsplugin")
+                            {
+                                auto &plugin = extensions.Children[i + 1];
+                                if (plugin.Type == MessagePack::Kind::Array && plugin.Children.size() >= 2 &&
+                                    plugin.Children[1].Type == MessagePack::Kind::Map)
+                                    if (auto field = plugin.Children[1].Find(std::string("accessoryData"));
+                                        field && field->Type == MessagePack::Kind::Binary &&
+                                        field->Payload().size() <= 4 * 1024 * 1024)
+                                        controls.assign(field->Payload().begin(), field->Payload().end());
+                            }
                         }
                     }
                     catch (const std::exception &error)
@@ -280,6 +365,25 @@ namespace hs2
             }
             if (!parameter)
                 throw std::runtime_error("缺少 Parameter 数据块");
+            try
+            {
+                ExtractAccessoryHints(card, coordinate, controls, extra, token);
+            }
+            catch (const Cancelled &)
+            {
+                throw;
+            }
+            catch (const std::exception &)
+            {
+                // 线索读取失败不改变卡片有效性，也不能覆盖已成功解析的 GUID。
+                card.DependenciesComplete = false;
+                if (card.Error.empty())
+                    card.Error = "部分配饰信息读取失败，请检查卡内配饰数据。";
+            }
+            // 从文件直接重开、导出和重新索引时没有数据库 ID。绑定必须使用与本次解析完全相同的字节。
+            CheckCancelled(token);
+            card.Hash = Sha256(bytes);
+            card.AccessoryHintsIndexed = true;
             card.Status = CardStatus::Valid;
         }
         catch (const Cancelled &)

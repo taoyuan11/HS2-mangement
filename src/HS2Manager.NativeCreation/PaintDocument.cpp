@@ -114,7 +114,7 @@ namespace hs2::creation
                 "图层达到容量限制");
         PaintLayer layer;
         layer.Name = std::move(name);
-        layer.Pixels = std::make_shared<Bytes>(static_cast<std::size_t>(Width) * Height * 4, 0);
+        layer.Pixels = std::make_shared<Bytes>(static_cast<std::size_t>(Width) * Height * 4, std::uint8_t{0});
         Layers.push_back(std::move(layer));
     }
 

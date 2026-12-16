@@ -34,7 +34,7 @@ namespace hs2::ui
         card.Name = project_->State().Name;
         card.Sex = project_->State().Character->Sex();
         card.Path = Utf8(project_->State().Character->SourcePath());
-        card.Id = project_->Id();
+        card.Id = project_->State().ResourceSet.empty() ? project_->Id() : project_->State().ResourceSet;
         owner->editor_ = NativeEditor::Open(owner, card, *project_->State().Character);
         owner->editor_->BindProject(project_);
         auto editorRoot = owner->editor_->Root();

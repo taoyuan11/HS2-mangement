@@ -5,6 +5,11 @@
 #include <stop_token>
 #include <map>
 
+namespace hs2
+{
+    struct ResourceResolution;
+}
+
 namespace hs2::independent
 {
     const Parameter &ItemAt(const Parameter &list, size_t index);
@@ -28,7 +33,8 @@ namespace hs2::independent
     struct AppearanceMaps
     {
         std::map<std::string, GpuTextureData> Maps;
-        std::array<bool, 2> PointPaint{};
+        std::array<bool, 2> PointPaint{}, MissingPupil{};
+        void DescribeEyes(const Parameter &face, std::map<std::string, ResourceResolution> &records);
         static bool Supports(int category);
         bool UsePointPaint(const std::string &property, const std::string &mask);
         void Store(const std::string &property, GpuTextureData texture);
@@ -38,7 +44,8 @@ namespace hs2::independent
                                                    FaceDecalLayer *decals = nullptr) const;
         std::shared_ptr<const GpuTextureData> Body(GpuTextureData &texture, const Parameter &body,
                                                    std::span<const uint8_t> coverage, std::stop_token token) const;
-        void Eyes(GpuTextureData &texture, const Parameter &face) const;
+        void Eyes(GpuTextureData &texture, const Parameter &face,
+                  std::shared_ptr<GpuTextureData> *cornea = nullptr, std::stop_token token = {}) const;
         const GpuTextureData *LashMask() const;
         static void PaintLashStrips(GpuTextureData &texture, const Parameter &face, const GpuTextureData &map);
         void BrowsAndLashes(GpuTextureData &texture, const Parameter &face, bool brow) const;
@@ -51,5 +58,5 @@ namespace hs2::independent
                               int height = 0);
     void ApplyLayers(GpuTextureData &texture, CharacterDefinition &definition, const std::string &role, int slot,
                      TextureLayout layout, std::stop_token token,
-                     std::shared_ptr<GpuTextureData> *makeup = nullptr);
+                     std::shared_ptr<GpuTextureData> *makeup = nullptr, std::span<uint8_t> patternZones = {});
 }

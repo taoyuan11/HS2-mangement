@@ -6,10 +6,13 @@
 #include "Character/IndependentDress.h"
 #include "Character/IndependentDrapeBatch.h"
 #include "Character/IndependentMorph.h"
+#include "Character/IndependentChannels.h"
 #include "Character/IndependentTexture.h"
 #include "Character/IndependentWearable.h"
 #include "Character/IndependentFitting.h"
+#include "Character/IndependentHands.h"
 #include "Character/IndependentHair.h"
+#include "Character/IndependentDynamics.h"
 #include "Character/IndependentCostume.h"
 #include "ThirdParty/Miniz/miniz_tinfl.h"
 #include "Animation/SimulationMath.h"
@@ -88,7 +91,7 @@ namespace hs2
         float FaceWeight(const Parameter &face, size_t index, bool female)
         {
             float value = Slider(face, index) * (index >= 32 ? .38f : index >= 19 ? .52f : .48f);
-            // 两套形变的零位和方向并不完全一致。多个滑块共用同一局部形变时限制叠加幅度。
+            // 局部方向由 ShapeChannels 控制，这里保留男女网格的中性表情和幅度差异。
             switch (index)
             {
             case 1:
@@ -99,26 +102,36 @@ namespace hs2
             case 5:
                 return value * .75f - (female ? .20f : 0.f);
             case 6:
-                return -value * .5f;
+                return value * .73f + (female ? .102f : 0.f);
             case 9:
+                // 下颌底缘的独立方向向上。女性中性头模从较低的下颌转折开始。
+                return value * .44f - (female ? .35f : 0.f);
             case 11:
-                return -value * .44f - (female ? .13f : 0.f);
+                return value * .68f;
             case 19:
                 return value * .9f;
             case 22:
-                return value + (female ? .72f : .34f);
+                return value * 2.2f + (female ? .72f : .34f);
             case 23:
                 return value + (female ? .22f : .08f);
             case 27:
-                return value * .55f;
+                return value * .65f + (female ? .29f : .06f);
+            case 28:
+                return value - .22f;
+            case 29:
+                return value + .10f;
+            case 32:
+                return value * 2.35f + (female ? .09f : 0.f);
             case 33:
-                return value - (female ? .45f : 0.f);
+                return value * 2.6f - (female ? .45f : 0.f);
             case 35:
                 return value - (female ? .35f : 0.f);
             case 53:
                 return value + (female ? .36f : .24f);
             case 48:
+                return value * 1.75f - (female ? .26f : .10f);
             case 49:
+                return value * 1.50f - (female ? .39f : .10f);
             case 50:
                 return value * .8f - (female ? .32f : .10f);
             default:
@@ -136,6 +149,97 @@ namespace hs2
                 return std::clamp(std::abs(b - a) / row.at(2).get<float>(), .5f, 1.5f);
             };
             return {axis(0, &Vector3::x), axis(1, &Vector3::y), axis(2, &Vector3::z)};
+        }
+    }
+
+    void PreparedCharacter::RefreshResourceVisibility()
+    {
+        auto &visibility = Scene->Definition->Visibility;
+        for (auto &r : Resources)
+        {
+            if (r.Original.Category == 348)
+            {
+                auto pattern = ClothingPattern::Parse(r.Original.Property);
+                if (!pattern || (r.State == ResourceState::Decoded && r.Display == ResourceDisplay::Inactive))
+                    continue;
+                bool worn = false, applied = false, bound = false;
+                for (const auto &item : Scene->Renderers)
+                    if (item->Role == "clothes" && item->Slot == pattern->Slot)
+                    {
+                        worn |= item->Visible();
+                        for (auto &material : item->Materials)
+                        {
+                            if (!material || !material->Floats.contains("IndependentPatternMask"))
+                                continue;
+                            int mask = int(material->Floats.at("IndependentPatternMask"));
+                            if (!(mask & (1 << pattern->Zone)))
+                                continue;
+                            bound = true;
+                            r.Material(material->Name);
+                            applied |= item->Visible();
+                        }
+                    }
+                if (r.State == ResourceState::Available || r.State == ResourceState::Loaded ||
+                    r.State == ResourceState::Builtin)
+                {
+                    bool builtin = r.State == ResourceState::Builtin;
+                    if (!builtin && bound)
+                        r.State = ResourceState::Loaded;
+                    if (!worn || (bound && !applied))
+                        r.Display = visibility.ClothesVisible(pattern->Slot) ? ResourceDisplay::Covered
+                                                                           : ResourceDisplay::Hidden;
+                    else if (applied)
+                        r.Display = builtin ? ResourceDisplay::Substitute : ResourceDisplay::Applied;
+                    else
+                    {
+                        r.Display = ResourceDisplay::Inactive;
+                        if (r.Reason.empty())
+                            r.Reason = "衣片没有对应的可见染色区，或贴图已由其他图层替换。";
+                    }
+                }
+                else if (!visibility.ClothesVisible(pattern->Slot))
+                    r.Display = ResourceDisplay::Hidden;
+                else
+                    r.Display = ResourceDisplay::NotShown;
+                continue;
+            }
+            if (r.Role == "texture" || r.Role == "plugin")
+                continue;
+            bool hidden = (r.Role == "clothes" && !visibility.ClothesVisible(r.Slot)) ||
+                          (r.Role == "accessory" && !visibility.Accessories);
+            bool attached = false, visible = false, original = false;
+            for (auto &item : Scene->Renderers)
+            {
+                if (!item->Part || item->Role != r.Role || item->Slot != r.Slot)
+                    continue;
+                attached = true;
+                if (item->Role == "accessory" && item->Part->Parameters.Has("show") &&
+                    !item->Part->Parameters.Float("show"))
+                    hidden = true;
+                auto &prefab = item->Part->Prefab;
+                if (prefab.Bundle == "builtin" && r.Substitute.empty() && r.Role != "body" &&
+                    r.State != ResourceState::Loaded && r.State != ResourceState::IncompleteMaterial)
+                    r.Substitute = prefab.Asset;
+                if (item->Visible())
+                {
+                    visible = true;
+                    original |= prefab.Bundle != "builtin";
+                }
+            }
+            if (hidden)
+                r.Display = ResourceDisplay::Hidden;
+            else if (!visible)
+                r.Display = attached || r.State == ResourceState::Available ? ResourceDisplay::Covered
+                                                                          : ResourceDisplay::NotShown;
+            else if (original)
+                r.Display = ResourceDisplay::Original;
+            else
+            {
+                r.Source = "builtin";
+                r.Display = r.Role == "body" ? ResourceDisplay::Applied : ResourceDisplay::Substitute;
+            }
+            if (r.Role == "accessory" && !attached && r.State == ResourceState::Builtin)
+                r.Fail(ResourceState::Unmatched, "没有匹配部件的独立模型。");
         }
     }
 
@@ -167,9 +271,9 @@ namespace hs2
         {
             try
             {
-                extensions = ReadCharacterExtensions(document, *d, data_, game_, token, resources_);
                 for (auto &ref : CharacterAssetReferences::All(document))
                     references.emplace(ref.Property, ref);
+                extensions = ReadCharacterExtensions(document, *d, data_, game_, token, resources_);
             }
             catch (const Cancelled &)
             {
@@ -180,39 +284,111 @@ namespace hs2
                 d->Diagnostics.push_back(std::string("部分扩展无法读取，已保留原始数据。") + e.what());
             }
         }
+        std::map<std::string, ResourceResolution> resolved;
+        for (auto &[property, reference] : references)
+            resolved.emplace(property, ResourceResolution::For(reference));
         std::set<std::string> handled;
+        auto referenceFor = [&](const std::string &field) -> const ModReference *
+        {
+            if (!references.empty() && document.Contains(field))
+                if (auto binding = CharacterAssetReferences::Describe(document, field))
+                    if (auto it = references.find(binding->Property); it != references.end())
+                        return &it->second;
+            return nullptr;
+        };
+        // 外部服饰可以使用局部编号 0。没有外部引用时，未分配和导出器的空白占位都不应套上默认服饰。
+        auto assigned = [&](int slot)
+        {
+            auto id = ItemAt(d->Clothes.Get("parts"), slot).Int("id", 1);
+            return (id != 0 && id != 99999999) ||
+                   referenceFor("clothes.parts[" + std::to_string(slot) + "].id") != nullptr;
+        };
+        auto inactivePattern = [&](ClothingPattern pattern, ResourceResolution &record)
+        {
+            auto &garment = ItemAt(d->Clothes.Get("parts"), pattern.Slot);
+            if (assigned(pattern.Slot) && ItemAt(garment.Get("colorInfo"), pattern.Zone).Has("pattern"))
+                return false;
+            record.State = ResourceState::Decoded;
+            record.Display = ResourceDisplay::Inactive;
+            record.Reason = "服装槽或花纹区未启用，已保留原卡参数。";
+            return true;
+        };
+        // 读取器仅在这一次装配中复用。不同角色、目录和解压会话不会共享同名资源。
+        auto store = std::make_shared<NativeGpuAssetStore>(std::vector<fs::path>{}, fs::path{}, catalog_.Database(),
+                                                           token, blockCache_);
+        if (progress)
+            progress({320, 1000, "读取外观纹理和扩展数据"});
         AppearanceMaps maps;
         for (auto &[property, reference] : references)
         {
             if (!AppearanceMaps::Supports(reference.Category))
                 continue;
             CheckCancelled(token);
+            auto &record = resolved.at(property);
+            auto pattern = ClothingPattern::Parse(property);
+            if (reference.Category == 348 || pattern)
+            {
+                if (!pattern || reference.Category != 348)
+                {
+                    record.Fail(ResourceState::Unsupported, "花纹引用与染色区类别不匹配。");
+                    record.Display = ResourceDisplay::NotShown;
+                    handled.insert(property);
+                    continue;
+                }
+                if (inactivePattern(*pattern, record))
+                {
+                    handled.insert(property);
+                    continue;
+                }
+            }
             std::string paintMask;
             auto useIndependentPaint = [&]
             {
                 if (maps.UsePointPaint(property, paintMask))
                 {
                     handled.insert(property);
+                    record.Substitute = "point_paint";
+                    record.Display = ResourceDisplay::Substitute;
                     d->Diagnostics.push_back(property + " 使用独立圆点彩绘，保留原卡的颜色和布局");
                 }
             };
             try
             {
-                auto entry = catalog_.Resolve(reference);
-                auto name = entry.Get(reference.Category == 232 ? "NormalMapTex" : "AddTex");
-                if (name.empty() || name == "0")
-                    name = entry.Get("MainTex");
+                auto entry = catalog_.Resolve(reference, &record);
+                std::string field = reference.Category == 232 ? "NormalMapTex" :
+                                    reference.Category == 348 ? "MainTex" : "AddTex";
+                auto name = entry.Get(field);
                 if (name.empty() || name == "0" || name == "-")
+                {
+                    field = "MainTex";
+                    name = entry.Get(field);
+                }
+                auto textureBundle = [&](const std::string &key)
+                {
+                    auto path = entry.Get(key + "AB");
+                    return path.empty() || path == "0" || path == "-" ? entry.Bundle : path;
+                };
+                record.Bundle = textureBundle(field);
+                if (name.empty() || name == "0" || name == "-")
+                {
+                    record.Fail(ResourceState::IncompleteMaterial, "清单中没有可用的贴图名称。");
                     continue;
+                }
+                record.DeclareTexture(name);
                 if (reference.Category == 313)
                     paintMask = name;
-                auto asset = catalog_.Asset(entry.Bundle, name, entry.Archive);
+                record.State = ResourceState::MissingBundle;
+                auto asset = catalog_.Asset(record.Bundle, name, entry.Archive);
+                record.Provider = Utf8(catalog_.Provider(asset.Bundle));
+                record.Source = "MOD";
+                record.State = ResourceState::Unsupported;
                 std::optional<GpuTextureData> texture;
                 if (asset.Bundle.extension() == L".png")
                     texture = ImageLayer({asset.Bundle}, TextureLayout::Mod);
                 else
                 {
-                    NativeGpuAssetReader reader(asset.Bundle, catalog_.Database().get(), blockCache_, token);
+                    auto sourceReader = store->Reader(asset.Bundle);
+                    auto &reader = *sourceReader;
                     texture = NamedTexture(reader, name, 1024);
                     // 皮肤条目还可指定法线及遮蔽图。只查同一个随卡包内的明确引用，辅图失败不丢弃底色。
                     if (reference.Category == 211 && texture)
@@ -223,10 +399,31 @@ namespace hs2
                             auto extra = entry.Get(key);
                             if (extra.empty() || extra == "0" || extra == "-" || extra == name)
                                 continue;
+                            record.DeclareTexture(extra);
                             try
                             {
-                                if (auto image = NamedTexture(reader, extra, 1024))
+                                std::optional<GpuTextureData> image;
+                                auto bundle = textureBundle(key);
+                                if (bundle == record.Bundle)
+                                    image = NamedTexture(reader, extra, 1024);
+                                else
+                                {
+                                    auto aux = catalog_.Asset(bundle, extra, entry.Archive);
+                                    if (aux.Bundle.extension() == L".png")
+                                        image = ImageLayer({aux.Bundle}, TextureLayout::Mod);
+                                    else
+                                    {
+                                        auto auxReader = store->Reader(aux.Bundle);
+                                        image = NamedTexture(*auxReader, extra, 1024);
+                                    }
+                                }
+                                if (image)
+                                {
+                                    record.Texture(extra);
                                     maps.Store(property + "." + key, std::move(*image));
+                                }
+                                else
+                                    record.Fail(ResourceState::IncompleteMaterial, "缺少面部辅助贴图 " + extra);
                             }
                             catch (const Cancelled &)
                             {
@@ -235,6 +432,7 @@ namespace hs2
                             catch (const std::exception &error)
                             {
                                 CheckCancelled(token);
+                                record.Fail(ResourceState::IncompleteMaterial, error.what());
                                 d->Diagnostics.push_back("面部辅助贴图未加载 " + extra + " · " + error.what());
                             }
                         }
@@ -242,11 +440,28 @@ namespace hs2
                 }
                 if (texture)
                 {
+                    record.Texture(name);
                     maps.Store(property, std::move(*texture));
                     handled.insert(property);
+                    if (reference.Category == 348)
+                    {
+                        record.State = ResourceState::Available;
+                        record.Display = ResourceDisplay::Inactive;
+                        record.TextureBundle = record.Bundle;
+                        record.TextureProvider = record.Provider;
+                    }
+                    else
+                    {
+                        if (record.State != ResourceState::IncompleteMaterial)
+                            record.State = ResourceState::Loaded;
+                        record.Display = ResourceDisplay::Applied;
+                    }
                 }
                 else
+                {
+                    record.Fail(ResourceState::IncompleteMaterial, "包中缺少贴图 " + name);
                     useIndependentPaint();
+                }
             }
             catch (const Cancelled &)
             {
@@ -255,9 +470,50 @@ namespace hs2
             catch (const std::exception &error)
             {
                 CheckCancelled(token);
+                if (record.Display == ResourceDisplay::Covered)
+                {
+                    handled.insert(property);
+                    continue;
+                }
+                record.Reason = error.what();
                 d->Diagnostics.push_back("贴图未加载 " + property + " · " + error.what());
                 handled.insert(property);
                 useIndependentPaint();
+            }
+        }
+        maps.DescribeEyes(d->Face, resolved);
+        std::array<FabricPatterns, 8> patterns;
+        for (int slot = 0; slot < int(patterns.size()); ++slot)
+        {
+            const auto &colors = ItemAt(d->Clothes.Get("parts"), slot).Get("colorInfo");
+            for (int zone = 0; zone < 3; ++zone)
+            {
+                CheckCancelled(token);
+                auto property = ClothingPattern{slot, zone}.Property();
+                // 外部清单即使缺包，也不能与相同编号的内置图案混用。
+                if (!references.contains(property))
+                {
+                    auto id = ItemAt(colors, zone).Int("pattern");
+                    if (id <= 0 || id > INT_MAX)
+                        continue;
+                    auto &record = resolved[property] = ResourceResolution::For({"", int(id), 348, property});
+                    if (inactivePattern({slot, zone}, record))
+                        continue;
+                    if (auto mask = IndependentPattern(int(id)))
+                    {
+                        record.State = ResourceState::Builtin;
+                        record.Source = "builtin";
+                        record.Substitute = mask->Name;
+                        record.Texture(mask->Name);
+                        maps.Store(property, std::move(*mask));
+                    }
+                    else
+                    {
+                        record.Fail(ResourceState::Unsupported, "没有对应的独立纹样，保留原卡选择和底色。");
+                        continue;
+                    }
+                }
+                patterns[slot].Masks[zone] = maps.Get(property);
             }
         }
         auto accessories = ParameterOf(document.Node("accessory"));
@@ -266,24 +522,6 @@ namespace hs2
         auto &face = d->Face.Get("shapeValueFace");
         if (progress)
             progress({350, 1000, "应用独立角色形变"});
-        for (size_t i = 0; i < 94; ++i)
-        {
-            CheckCancelled(token);
-            float weight = i < 2    ? float(i == static_cast<size_t>(d->Sex))
-                           : i < 61 ? FaceWeight(face, i - 2, d->Sex != 0)
-                                    : Slider(body, i - 61);
-            if (i == 61 || i == 70)
-                continue;
-            if (i >= 62 && i <= 69 && !d->Sex)
-                continue;
-            if (i >= 63 && i <= 68)
-                weight *= .25f;
-            if (i >= 71)
-                weight *= .53f;
-            if (weight != 0)
-                for (auto &edit : Decode<Delta>(pack.at("shapes").at(i)))
-                    points.at(edit.Index) += edit.Offset * weight;
-        }
         auto joint = [&](std::string name)
         {
             Vector3 pos{};
@@ -292,6 +530,69 @@ namespace hs2
                 pos += points.at(idx.get<unsigned>());
             return pos / float(group.size());
         };
+        const auto &shapes = pack.at("shapes");
+        for (const auto &edit : Decode<Delta>(shapes.at(size_t(d->Sex))))
+            points.at(edit.Index) += edit.Offset;
+        auto &parts = pack.at("parts");
+        auto headCorners = Decode<Corner>(parts.at("head").at("vertices"));
+        auto headIndices = Decode<unsigned>(parts.at("head").at("indices"));
+        const auto neutral = points;
+        std::vector<Corner> lowerFace;
+        std::vector<bool> included(points.size());
+        for (auto &c : headCorners)
+        {
+            float u = c.UV.x * 1024, side = std::abs(c.UV.y * 1024 - 529.24f);
+            if (u > 917 && side < 151 && !included.at(c.Index))
+            {
+                included[c.Index] = true;
+                lowerFace.push_back(c);
+            }
+        }
+        const ShapeChannels channels{joint("l-eye"), joint("l-shoulder"), joint("pelvis"), joint("l-knee"),
+                                     joint("l-ankle"), d->Sex != 0};
+        auto faceDeltas = [&](size_t i)
+        {
+            if (ShapeChannels::ControlsJaw(i))
+            {
+                std::vector<Delta> result;
+                result.reserve(lowerFace.size());
+                for (auto &c : lowerFace)
+                {
+                    auto offset = channels.Jaw(i, neutral[c.Index], c.UV);
+                    if (LengthSquared(offset) > 1.e-15f)
+                        result.push_back({c.Index, offset});
+                }
+                return result;
+            }
+            auto edits = Decode<Delta>(shapes.at(2 + ShapeChannels::FaceSource(i)));
+            for (auto &edit : edits)
+                edit.Offset = channels.Face(i, neutral.at(edit.Index), edit.Offset);
+            return edits;
+        };
+        for (size_t i = 0; i < 59; ++i)
+        {
+            CheckCancelled(token);
+            float weight = FaceWeight(face, i, d->Sex != 0);
+            if (i == 57)
+                weight = std::min(weight, .38f * .45f);
+            if (weight != 0)
+                for (const auto &edit : faceDeltas(i))
+                    points.at(edit.Index) += edit.Offset * weight;
+        }
+        for (size_t i = 1; i < 33; ++i)
+        {
+            CheckCancelled(token);
+            if (i == 9 || (!d->Sex && (i <= 8 || i == 32)))
+                continue;
+            float weight = Slider(body, i);
+            if (i >= 2 && i <= 7)
+                weight *= .25f;
+            if (i >= 10)
+                weight *= .53f;
+            if (weight != 0)
+                for (const auto &edit : Decode<Delta>(shapes.at(61 + ShapeChannels::BodySource(i))))
+                    points.at(edit.Index) += channels.Body(i, neutral.at(edit.Index), edit.Offset) * weight;
+        }
         auto center = joint("head");
         float floor = joint("ground").y;
         float neck = joint("neck").y;
@@ -339,20 +640,37 @@ namespace hs2
             if (regions.Apply(change, points))
                 adapted.insert(change.Name);
         }
-        auto &parts = pack.at("parts");
-        auto headCorners = Decode<Corner>(parts.at("head").at("vertices"));
-        auto headIndices = Decode<unsigned>(parts.at("head").at("indices"));
         if (d->Sex)
         {
             ShapeFigure(points, body, face, joint("pelvis"), joint("l-knee"), joint("l-shoulder"), joint("head"),
                         joint("l-eye"), faceLength);
             SmoothFace(points, joint("l-eye"), joint("head"), headCorners, headIndices);
         }
+        else
+            ShapeMaleFace(points, joint("l-eye"), joint("head"), face);
+        std::vector<Vector3> blink(points.size());
+        auto closure = Decode<Delta>(shapes.at(94));
+        for (auto &edit : closure)
+            blink.at(edit.Index) = edit.Offset;
+        FitEyelids(points, headCorners, blink, d->Sex != 0);
+        for (auto &edit : closure)
+            edit.Offset = blink[edit.Index];
         EarShape ears(face);
-        std::vector<Vector3> scalpPoints;
+        // 使用未经扩展的头围贴合帽子和发束。耳廓从头侧过渡到耳轮逐渐向外，
+        // 让收紧的发髻保持在耳后，避免下半耳被下颌和耳后头发吞没。
+        auto scalpPoints = points;
+        const auto earCenter = joint("head");
+        for (const auto &edit : Decode<Delta>(shapes.at(2 + 56)))
+        {
+            auto &p = points.at(edit.Index);
+            float amount = ShapeChannels::Ramp(Length(edit.Offset) / .072f) * (1 + headSize);
+            float low = ShapeChannels::Ramp((.21f - (p.y - earCenter.y) / (1 + headSize)) * 3.6f);
+            float width = (d->Sex ? .098f : .016f) + .027f * low;
+            float raised = .022f * (1 - low);
+            p += Vector3{std::copysign(width, p.x - earCenter.x), raised - .046f * low, -.027f} * amount;
+        }
         if (ears.Extended())
         {
-            scalpPoints = points;
             auto base = Decode<Vector3>(pack.at("base"));
             Vector3 head{};
             const auto &joints = pack.at("joints").at("head");
@@ -383,6 +701,22 @@ namespace hs2
             return p;
         };
         Rig rig;
+        // 耳垂中心由局部形变权重确定，不使用耳尖或整张头模的极值。外部耳饰仍然保留
+        // 卡片中的两级局部变换，挂点只跟随本侧耳垂。
+        std::array<Vector3, 2> lobes{};
+        std::array<float, 2> influence{};
+        for (const auto &edit : Decode<Delta>(shapes.at(2 + 58)))
+        {
+            auto p = (points.at(edit.Index) - earCenter) / (1 + headSize);
+            auto side = p.x < 0 ? 0 : 1;
+            float weight = LengthSquared(edit.Offset);
+            lobes[side] += p * weight;
+            influence[side] += weight;
+        }
+        for (int side : {0, 1})
+            if (influence[side] > .00001f)
+                rig.Earlobes[side] = lobes[side] / influence[side] + Vector3{side ? .009f : -.009f, .016f, .011f};
+        HandJoints hands;
         rig.Weights = Decode<Skin>(pack.at("weights"));
         if (rig.Weights.size() != points.size())
             throw std::runtime_error("内置蒙皮权重数量无效");
@@ -422,8 +756,15 @@ namespace hs2
             {
                 auto wrist = rig.Rest[idx + 2];
                 bool left = idx == Rig::LeftArm;
-                rig.Palms[left ? 0 : 1] =
-                    PalmFrame::FromKnuckles(joint(index) - wrist, joint(little) - wrist, left ? 1.f : -1.f);
+                auto &palm = rig.Palms[left ? 0 : 1];
+                palm = PalmFrame::FromKnuckles(joint(index) - wrist, joint(little) - wrist, left ? 1.f : -1.f);
+                for (int digit = 0; digit < 5; ++digit)
+                    for (int link = 0; link < 4; ++link)
+                    {
+                        auto guide = side + "finger-" + std::to_string(digit + 1) + "-" + std::to_string(link + 1);
+                        if (joints.contains(guide))
+                            palm.Guides[digit][link] = joint(guide) - wrist;
+                    }
             }
             add(std::string("cf_J_LegUp00") + suffix, side + "upper-leg", 0);
             add(std::string("cf_J_LegLow01") + suffix, side + "knee", idx + 3);
@@ -449,6 +790,9 @@ namespace hs2
         // 挂点分别继承胸廓和骨盆。站姿的倾斜只作用于挂点，不会把肩部服装和下肢一起转动。
         rig.Back = attach("N_Back", rig.BackMount(), 2);
         rig.RearWaist = attach("N_Waist_b", rig.WaistMount(), 0);
+        // 以两侧眼窝随滑杆形变后的位置为球心。眉毛、睫毛和眼睑继续由头骨及眨眼形变控制。
+        const int leftEye = attach("EyeAim_L", joint("l-eye"), Rig::Head);
+        const int rightEye = attach("EyeAim_R", joint("r-eye"), Rig::Head);
         if (progress)
             progress({550, 1000, "装配网格、纹理和蒙皮"});
         std::string sex = d->Sex ? "female" : "male";
@@ -474,7 +818,7 @@ namespace hs2
             if (texture->Bytes.size() != size_t(texture->Width) * texture->Height * 4 || !texture->Width)
                 throw std::runtime_error("内置贴图大小不符");
             if (name == "high-poly")
-                maps.Eyes(*texture, d->Face);
+                maps.Eyes(*texture, d->Face, &lining, token);
             else if (role == "head")
                 skinDetail = maps.Skin(*texture, d->Face, token, &decals);
             else if (role == "body" && pack.at("textures").contains("lining"))
@@ -516,6 +860,12 @@ namespace hs2
                         float arch = band(local - .054f, .213f);
                         pos.y += .042f + .072f * Slider(brow, 1) + .030f * arch + .013f * tail +
                                  local * (.64f * (d->Face.Float("eyebrowTilt", .5f) - .5f) - .208f);
+                        if (!d->Sex)
+                        {
+                            pos.y -= .024f + .020f * arch - .097f * local;
+                            pos.x += side * local * .093f;
+                            pos.z += .02f * tail;
+                        }
                         pos.z += d->Sex ? .029f : .035f;
                     }
                     if (role == "clothes" && slot == 7 && longPants)
@@ -540,7 +890,7 @@ namespace hs2
                                                                });
                         float center = (low->y + high->y) * .5f;
                         for (auto &v : fitted)
-                            v.y += (v.y - center) * (.54f * Slider(brow, 3) + .019f);
+                            v.y += (v.y - center) * (.54f * Slider(brow, 3) + (d->Sex ? .019f : .132f));
                     }
                     for (auto &change : d->BoneModifiers)
                         if (AdjustBrow(change, fitted))
@@ -553,10 +903,18 @@ namespace hs2
             auto corners = role == "head" ? std::move(headCorners) : Decode<Corner>(source.at("vertices"));
             auto indices = role == "head" ? std::move(headIndices) : Decode<unsigned>(source.at("indices"));
             auto lashMap = name == "eyelashes02" ? maps.LashMask() : nullptr;
-            bool strips = lashMap && FitLashStrips(corners, indices, fitted);
+            std::vector<Vector3> lashBlink;
+            if (role == "face" && slot == 2)
+            {
+                lashBlink.resize(links.size());
+                for (size_t i = 0; i < links.size(); ++i)
+                    for (int j = 0; j < 3; ++j)
+                        lashBlink[i] += blink.at(links[i].Index[j]) * links[i].Weight[j];
+            }
+            bool strips = lashMap && FitLashStrips(corners, indices, fitted, lashBlink);
             if (strips)
                 AppearanceMaps::PaintLashStrips(*texture, d->Face, *lashMap);
-            else if (role == "face")
+            else if (role == "face" && slot > 0)
                 maps.BrowsAndLashes(*texture, d->Face, slot == 1);
             ApplyLayers(*texture, *d, role, slot, TextureLayout::Builtin, token, role == "head" ? &lining : nullptr);
             if (name == "eyelashes02" && !strips)
@@ -577,6 +935,15 @@ namespace hs2
             if (role == "body")
             {
                 RelaxHands(rig, *scene, points);
+                for (int side : {0, 1})
+                    for (int finger = 0; finger < 5; ++finger)
+                        for (int j = 0; j < 4; ++j)
+                        {
+                            auto guide = (side ? "r-finger-" : "l-finger-") + std::to_string(finger + 1) +
+                                        "-" + std::to_string(j + 1);
+                            if (pack.at("joints").contains(guide))
+                                hands.Points[side][finger][j] = joint(guide);
+                        }
                 barefoot = points;
                 legCover = FitClothes(rig, *scene, points, corners, indices, hidden, token, {headCorners, headIndices});
                 if (coveredTorso)
@@ -627,6 +994,12 @@ namespace hs2
             auto material = std::make_shared<GpuMaterialData>();
             material->Name = name;
             material->Colors["_Color"] = tint;
+            if (role == "face" && slot == 0 && lining)
+            {
+                auto highlight = Color(d->Face.Get("hlColor"));
+                highlight.w = maps.Get("ChaFileFace.hlId") ? 2.f : 1.f;
+                material->Colors["IndependentCornea"] = highlight;
+            }
             if (role == "body")
                 SetNailPolish(*material, d->Body);
             if (role == "head")
@@ -659,7 +1032,9 @@ namespace hs2
                 auto tangent = Unit(Cross({0, 1, 0}, v.Normal), {1, 0, 0});
                 v.Tangent = {tangent.x, tangent.y, tangent.z, 1};
                 v.UV = c.UV;
-                if (role == "face" || role == "hair" || role == "accessory")
+                if (role == "face" && slot == 0)
+                    v.Attach(v.Position.x > 0 ? leftEye : rightEye);
+                else if (role == "face" || role == "hair" || role == "accessory")
                     v.Attach(Rig::Head);
                 else
                     rig.Bind(v, c.Index, links);
@@ -707,7 +1082,7 @@ namespace hs2
                         continue;
                     GpuBlendFrame frame;
                     frame.Weight = 100;
-                    for (auto &edit : Decode<Delta>(pack.at("shapes").at(i)))
+                    for (const auto &edit : i == 94 ? closure : faceDeltas(i - 2))
                         for (auto idx : remap.at(edit.Index))
                         {
                             frame.Indices.push_back(idx);
@@ -727,17 +1102,21 @@ namespace hs2
             else if (role == "face" && slot == 2 && !links.empty())
             {
                 // 睫毛的代理网格与眼皮共享基础顶点，眨眼时按代理权重跟随。
-                std::vector<Vector3> offsets(points.size());
-                for (auto &edit : Decode<Delta>(pack.at("shapes").at(94)))
-                    offsets.at(edit.Index) = edit.Offset;
                 GpuBlendFrame frame;
                 frame.Weight = 100;
                 for (unsigned i = 0; i < corners.size(); ++i)
                 {
-                    auto &link = links.at(corners[i].Index);
-                    Vector3 offset{};
-                    for (int j = 0; j < 3; ++j)
-                        offset += offsets.at(link.Index[j]) * link.Weight[j];
+                    auto offset = lashBlink.at(corners[i].Index);
+                    if (name == "eyelashes02" && !strips)
+                    {
+                        auto lash = LashLayout(corners[i].UV.x, corners[i].UV.y);
+                        if (lash.Upper)
+                        {
+                            float closed = std::clamp(-offset.y * 12.f, 0.f, 1.f);
+                            offset.y -= .018f * closed * lash.Height;
+                            offset.z -= .022f * closed * lash.Height;
+                        }
+                    }
                     if (LengthSquared(offset) < 1.e-12f)
                         continue;
                     frame.Indices.push_back(i);
@@ -747,10 +1126,10 @@ namespace hs2
                 {
                     frame.Normals.resize(frame.Indices.size());
                     frame.Tangents.resize(frame.Indices.size());
-                    GpuBlendShape blink;
-                    blink.Name = "Blink";
-                    blink.Frames.push_back(std::move(frame));
-                    m->BlendShapes.push_back(std::move(blink));
+                    GpuBlendShape lashShape;
+                    lashShape.Name = "Blink";
+                    lashShape.Frames.push_back(std::move(frame));
+                    m->BlendShapes.push_back(std::move(lashShape));
                     renderer->BlendWeights.push_back(0);
                 }
             }
@@ -790,48 +1169,66 @@ namespace hs2
         // 包内素材优先。模型无法独立解析时，仅替代此槽，不回写原始引用。
         std::array<int, 8> coveredBy{};
         coveredBy.fill(-1);
-        auto referenceFor = [&](const std::string &field) -> const ModReference *
-        {
-            if (!references.empty() && document.Contains(field))
-                if (auto binding = CharacterAssetReferences::Describe(document, field))
-                    if (auto it = references.find(binding->Property); it != references.end())
-                        return &it->second;
-            return nullptr;
-        };
+        if (progress)
+            progress({610, 1000, "装配服装和鞋履"});
         MissingSetBundles missingSet;
         SharedMaterialMaps materialMaps(catalog_, blockCache_);
+        MeshOcclusion meshOcclusion;
         std::vector<DrapeBatch> drapes;
         auto mod = [&](std::string role, int slot, const ExtraCharacterAccessory *extra = nullptr)
         {
             auto field = role + ".parts[" + std::to_string(slot) + "].id";
             auto ref = extra ? (extra->Reference ? &*extra->Reference : nullptr) : referenceFor(field);
             const NativeAssetEntry *named = nullptr;
-            // 老卡的配饰可能只保留占位编号与联动插件保存的原名。只接受本卡独立包内唯一同类同名条目。
-            if (!ref && role == "accessory" && resources_ && resources_->PackageOnly &&
-                extensions.AccessoryControls.contains(slot))
+            // 原始 GUID 优先。没有 GUID 时，与详情页及导出共用相同的角色归属和匹配逻辑。
+            if (!ref && role == "accessory")
             {
                 auto &a = extra ? extra->Parameters : ItemAt(accessories.Get("parts"), slot);
-                auto &name = extensions.AccessoryControls.at(slot).Name;
-                if (a.Int("id") == 99999999 && !name.empty() && name != "Empty")
-                    for (auto &candidate : catalog_.Entries())
-                    {
-                        if (candidate.Archive.empty() || candidate.Guid.empty() || candidate.Category != a.Int("type") ||
-                            candidate.Get("Name") != name)
-                            continue;
-                        if (named)
-                            return false;
-                        named = &candidate;
-                    }
+                if (a.Int("id") != 99999999)
+                    return false;
+                const auto control = extensions.AccessoryControls.find(slot);
+                AccessoryLookup lookup({slot, int(a.Int("type")),
+                                        control == extensions.AccessoryControls.end() ? "" : control->second.Name});
+                if (resources_ && resources_->PackageOnly && !lookup.Record.SavedName.empty())
+                    for (const auto &candidate : catalog_.Entries())
+                        if (candidate.Category == lookup.Record.Original.Category && !candidate.Archive.empty() &&
+                            lookup.Consider(candidate.Category, candidate.Id, candidate.Get("Name"), candidate.Guid,
+                                            resources_->Index.Priority(candidate.Archive)))
+                            named = &candidate;
+                bool found = lookup.Finish();
+                auto property = lookup.Record.Original.Property;
+                resolved.insert_or_assign(property, std::move(lookup.Record));
+                if (!found)
+                    return false;
             }
             if (!ref && !named)
                 return false;
+            auto property = ref ? ref->Property
+                                : "outfit.accessory" + std::to_string(slot) + ".ChaFileAccessory.PartsInfo.id";
+            auto &record = ref ? resolved.try_emplace(property, ResourceResolution::For(*ref)).first->second
+                               : resolved.at(property);
+            record.Role = role;
+            record.Slot = slot;
             if (ref)
                 handled.insert(ref->Property);
             auto previous = scene->Renderers.size();
             auto previousParts = scene->Parts.size(), previousNodes = scene->Nodes.size();
             try
             {
-                auto entry = ref ? catalog_.Resolve(*ref) : *named;
+                auto entry = ref ? catalog_.Resolve(*ref, &record) : *named;
+                if (named)
+                {
+                    for (auto &provider : catalog_.SelectedMods())
+                        if (Path(provider.Path) == named->Archive)
+                            record.Identify(provider);
+                }
+                record.ResolvedId = entry.Id;
+                record.Bundle = entry.Bundle;
+                if (auto name = entry.Get("TexAB"); name.ends_with(".unity3d"))
+                    record.TextureBundle = name;
+                record.Model = d->Sex == 0 && !entry.MaleAsset.empty() && entry.MaleAsset != "0"
+                               ? entry.MaleAsset : entry.Asset;
+                record.State = ResourceState::MissingBundle;
                 if (role == "clothes" && slot == 7)
                 {
                     auto heels = ReadCharacterHeels(&entry, d->Diagnostics);
@@ -847,11 +1244,15 @@ namespace hs2
                 if (bundle)
                     *bundle = {entry.Archive, entry.Bundle};
                 auto path = catalog_.Bundle(entry.Bundle, entry.Archive);
+                record.Provider = Utf8(catalog_.Provider(path));
+                record.State = ResourceState::Unsupported;
                 if (bundle)
                     *bundle = {};
-                NativeGpuAssetReader reader(path, catalog_.Database().get(), blockCache_, token);
-                auto prefab = reader.Prefab(
-                    d->Sex == 0 && !entry.MaleAsset.empty() && entry.MaleAsset != "0" ? entry.MaleAsset : entry.Asset);
+                auto sourceReader = store->Reader(path);
+                auto &reader = *sourceReader;
+                record.State = ResourceState::MissingModel;
+                auto prefab = reader.Prefab(record.Model);
+                record.State = ResourceState::Unsupported;
                 auto &parameters = extra ? extra->Parameters
                                          : ItemAt((role == "hair"      ? d->Hair
                                                    : role == "clothes" ? d->Clothes
@@ -865,7 +1266,7 @@ namespace hs2
                     parent = entry.Get("Parent");
                 auto strength = DrapeBatch::Strength(role, slot, parent);
                 std::optional<DrapeBatch> drape;
-                if (KeepDrapeShapes || strength > 0)
+                if (KeepDrapeShapes || strength > 0 || (role == "hair" && !wearable.Spring().Fixed))
                     drape.emplace(prefab, parameters.Get("dictBundle"), strength, role == "hair");
                 const BoneAdjustment *mount = nullptr;
                 std::string mountName;
@@ -879,6 +1280,12 @@ namespace hs2
                 const int type = role == "hair" ? 3 : role == "clothes" ? 1 : 2;
                 // 发饰可能和主发束共用同一份材质。通过预制件本身记录的渲染器引用区分染色用途。
                 std::map<int64_t, int> ornaments;
+                std::map<int64_t, StrandSettings> strandNodes;
+                bool accessoryHair = role == "accessory" &&
+                    std::any_of(prefab.Components.begin(), prefab.Components.end(), [](const auto &component)
+                    {
+                        return component.ClassId == 114 && component.Data.Float("typeHair") != 0;
+                    });
                 if (role == "hair")
                 {
                     std::map<int64_t, int64_t> nodes;
@@ -887,7 +1294,14 @@ namespace hs2
                             nodes[c.PathId] = c.NodeId;
                     for (auto &c : prefab.Components)
                     {
-                        if (c.ClassId != 114 || !c.Data.Has("rendAccessory"))
+                        if (c.ClassId != 114)
+                            continue;
+                        if (c.Data.Has("rendHair"))
+                            for (const auto &p : c.Data.Get("rendHair").Array())
+                                if (auto it = nodes.find(p.Int("m_PathID")); p.Int("m_FileID") == 0 && it != nodes.end())
+                                    strandNodes[it->second] = {true, c.Data.Float("useTopColor", 1) != 0,
+                                                               c.Data.Float("useUnderColor", 1) != 0};
+                        if (!c.Data.Has("rendAccessory"))
                             continue;
                         int dye = -1;
                         for (int i = 0; i < 3; ++i)
@@ -904,7 +1318,20 @@ namespace hs2
                                 ornaments[it->second] = dye;
                     }
                 }
-                std::map<std::pair<int64_t, int>, Surface> surfaces;
+                const FabricPatterns *print = nullptr;
+                if (role == "clothes" && slot >= 0 && slot < int(patterns.size()) && patterns[slot].Active())
+                {
+                    auto &pattern = patterns[slot];
+                    for (auto &c : prefab.Components)
+                        if (c.ClassId == 114 && c.Data.Has("uvScalePattern"))
+                        {
+                            auto &uv = c.Data.Get("uvScalePattern");
+                            pattern.Scale = {uv.Float("x", 1), uv.Float("y", 1)};
+                            break;
+                        }
+                    print = &pattern;
+                }
+                std::map<std::tuple<int, int64_t, int, StrandSettings>, Surface> surfaces;
                 bool suppressed = false, bodySpace = false;
                 for (auto &r : prefab.Renderers)
                 {
@@ -931,6 +1358,7 @@ namespace hs2
                         if (edit.Kind == "renderer" && edit.ObjectType == type && edit.Slot == slot &&
                             edit.Name == source->Name)
                         {
+                            d->UsedMaterialEdits.insert(size_t(&edit - d->MaterialEdits.data()));
                             if (edit.Property == "shadowCasting")
                                 casting = int(edit.Number);
                             else if (edit.Property == "receiveShadows")
@@ -956,15 +1384,21 @@ namespace hs2
                     base->Slot = slot;
                     if (drape)
                         drape->Capture(r, *m);
+                    auto springWeights = wearable.SpringWeights(r, *m);
+                    std::vector<Vector3> pivots;
                     if (wearable.Fit(*base, mount, role == "clothes" && slot == 7 ? &d->Heels : nullptr,
-                                     d->BoneModifiers))
+                                     d->BoneModifiers, drape && role == "hair" && !drape->Empty() ? &pivots : nullptr))
                         bodySpace = true;
+                    if (drape)
+                        drape->CapturePivots(r, pivots);
                     base->Node = node(source->Name, scene->Root.get());
                     auto group = part(role, slot, base->Node);
                     group->Nodes.push_back(base->Node);
                     base->Part = group->Definition;
-                    base->Part->Prefab = {path, entry.Asset};
+                    base->Part->Prefab = {path, record.Model};
                     base->Part->Parameters = parameters;
+                    base->Part->Spring = wearable.Spring();
+                    base->Part->SpringWeights = std::move(springWeights);
                     if (role == "clothes")
                         base->Part->CoveredBySlot = coveredBy.at(slot);
                     // 支持同一个网格的多个材质，保留每段索引和对应贴图。
@@ -983,17 +1417,31 @@ namespace hs2
                         }
                         auto ptr = r.Materials.empty() ? GpuAssetPointer{} : r.Materials[j];
                         int dye = ornaments.contains(r.NodeId) ? ornaments.at(r.NodeId) : -1;
-                        auto [surface, inserted] = surfaces.try_emplace(std::pair{ptr.PathId, dye});
+                        StrandSettings strands{accessoryHair};
+                        if (auto binding = strandNodes.find(r.NodeId); dye < 0 && binding != strandNodes.end())
+                            strands = binding->second;
+                        auto [surface, inserted] = surfaces.try_emplace(std::tuple{ptr.FileId, ptr.PathId, dye, strands});
                         if (inserted)
                             surface->second = LoadSurface(reader, ptr, entry, *d, parameters, role, slot, dye,
-                                                          materialMaps, path, token);
+                                                          materialMaps, path, token, &record, strands, print);
+                        for (auto &image : {surface->second.Normal, surface->second.Properties, surface->second.Finish,
+                                            surface->second.Emissive})
+                            if (image)
+                                record.Texture(image->Name);
                         renderer->Diffuse = surface->second.Texture;
                         renderer->NormalMap = surface->second.Normal;
                         renderer->SurfaceMap = surface->second.Properties;
                         renderer->FinishMap = surface->second.Finish;
                         renderer->GlowLayer = surface->second.GlowLayer;
+                        renderer->ClothDetail = surface->second.ClothDetail;
+                        renderer->EmissiveMap = surface->second.Emissive;
                         renderer->Materials.push_back(surface->second.Material);
-                        materialMaps.Bind(*renderer, reader, path, token);
+                        if (surface->second.MissingOcclusion && !meshOcclusion.Apply(*renderer, record, token))
+                            record.FallbackTexture(surface->second.Material->Name + " · 缺少遮蔽图，沿用默认环境光");
+                        materialMaps.Bind(*renderer, reader, path, token, &record);
+                        for (const auto &map : {renderer->StrandDetail, renderer->ReflectionCube, renderer->RefractionCube})
+                            if (map)
+                                record.Texture(map->Name);
                         if (drape)
                             drape->Track(renderer);
                         collar |= surface->second.Material->Floats.contains("IndependentPile");
@@ -1004,9 +1452,20 @@ namespace hs2
                             FitCollar(rig, *scene->Renderers[i]->Mesh, token);
                 }
                 if (previous == scene->Renderers.size() && suppressed)
+                {
+                    record.State = ResourceState::Available;
+                    record.Display = ResourceDisplay::Covered;
+                    record.Reason = "重复网格或卡内材质可见性设置已隐藏此部件。";
                     return true;
+                }
                 if (previous == scene->Renderers.size())
+                {
+                    record.State = ResourceState::MissingModel;
                     throw std::runtime_error("未找到可显示的网格");
+                }
+                record.Source = named ? "MOD · 卡内名称" : "MOD";
+                if (record.State != ResourceState::IncompleteMaterial)
+                    record.State = ResourceState::Loaded;
                 if (mount)
                     adapted.insert(mountName);
                 if (bodySpace)
@@ -1053,6 +1512,10 @@ namespace hs2
                 d->Parts.resize(previousParts);
                 scene->Nodes.resize(previousNodes);
                 CheckCancelled(token);
+                if (record.Display == ResourceDisplay::Covered)
+                    return true;
+                record.Reason = error.what();
+                record.Source.clear();
                 // 同一 GUID 下可能只有鞋履而没有上衣。保留目录解析器的类别和条目号，避免误报整包缺失。
                 d->Diagnostics.push_back(field + " 未能加载 · " + error.what());
                 return false;
@@ -1073,13 +1536,6 @@ namespace hs2
             r->Part->Prefab = {"builtin", name};
             r->Part->Parameters = parameters;
             return r;
-        };
-        // 外部服饰可以使用局部编号 0。没有外部引用时，未分配和导出器的空白占位都不应套上默认服饰。
-        auto assigned = [&](int slot)
-        {
-            auto id = ItemAt(d->Clothes.Get("parts"), slot).Int("id", 1);
-            return (id != 0 && id != 99999999) ||
-                   referenceFor("clothes.parts[" + std::to_string(slot) + "].id") != nullptr;
         };
         std::vector<int> layers;
         // 上下装都无法读取，且原本使用同一个套装包时，给两个槽位各自保留独立的替代网格。
@@ -1104,6 +1560,8 @@ namespace hs2
                     try
                     {
                         auto pattern = std::make_shared<GpuTextureData>(ImageLayer(*edit.Texture, TextureLayout::Builtin));
+                        if (edit.Scale.empty() && edit.Offset.empty())
+                            d->UsedMaterialEdits.insert(size_t(&edit - d->MaterialEdits.data()));
                         if (type == 2)
                             return CutPatch(*pattern);
                         pattern->Name = name;
@@ -1392,6 +1850,8 @@ namespace hs2
         int lashBase = maps.Get("ChaFileFace.eyelashesId") ? 1 : 0;
         mesh(Lash(lash >= 0 && lash < Lashes ? int(lash) : lashBase), "face", 2, Color(d->Face.Get("eyelashesColor")));
         auto style = hair.Int("id");
+        if (progress)
+            progress({730, 1000, "装配发型和发饰"});
         bool backHair = mod("hair", 0);
         bool frontHair = mod("hair", 1);
         const auto &front = ItemAt(d->Hair.Get("parts"), 1);
@@ -1408,11 +1868,20 @@ namespace hs2
         auto headRenderer = *headEntry;
         auto earMesh = headRenderer->Mesh;
         std::shared_ptr<NativeSceneRenderer> fittedCap;
+        if (progress)
+            progress({810, 1000, "装配挂件和扩展配饰"});
         auto accessory = [&](int i, const Parameter &a, const ExtraCharacterAccessory *extra = nullptr)
         {
             if (a.Int("type") <= 350 || mod("accessory", i, extra))
                 return;
             auto key = "outfit.accessory" + std::to_string(i) + ".ChaFileAccessory.PartsInfo.id";
+            if (!resolved.contains(key) && !(extra && extra->Reference))
+            {
+                auto &missing = resolved[key];
+                missing = ResourceResolution::For({"", int(a.Int("id")), int(a.Int("type")), key});
+                missing.Slot = i;
+                missing.State = ResourceState::Builtin;
+            }
             bool matchingCrest = sleeveSet && references.contains(key) && references.at(key).Guid == top->Guid;
             if (!hat && outfit && references.contains(key) && references.at(key).Guid == top->Guid &&
                 handled.contains(key) && a.Int("type") == 351 && a.String("parentKey") == "N_Head_top" &&
@@ -1437,6 +1906,16 @@ namespace hs2
             }
             if (handled.contains(key) || (extra && extra->Reference))
             {
+                // 缺失的手饰仅在明确指定某根手指时提供近节指环，手背和手腕挂点仍保留诊断。
+                if (a.Int("type") == 361 && HandJoints::Mount(a.String("parentKey")) >= 0)
+                {
+                    constexpr Ornament substitute{361, 2, "镶珠指环", "bead_ring", "N_Middle_R"};
+                    auto ring = generated(substitute.Mesh, "accessory", i, a);
+                    BuildOrnament(*ring, rig, a, substitute, 1 + headSize);
+                    scene->Renderers.push_back(ring);
+                    d->Diagnostics.push_back("配饰 " + std::to_string(i + 1) + " 缺失，按指节挂点使用独立镶珠指环");
+                    return;
+                }
                 // 有的包只保留左右耳饰的两个清单项。挂到其他部位的同类配件不能作为耳坠。
                 auto parent = a.String("parentKey");
                 if (a.Int("type") == 352 && (parent == "N_Earring_L" || parent == "N_Earring_R"))
@@ -1458,6 +1937,14 @@ namespace hs2
             }
             auto parent = a.String("parentKey");
             auto id = a.Int("id");
+            if (auto model = MatchOrnament(a))
+            {
+                auto ornament = generated(model->Mesh, "accessory", i, a);
+                BuildOrnament(*ornament, rig, a, *model, 1 + headSize);
+                scene->Renderers.push_back(ornament);
+                d->Diagnostics.push_back("配饰 " + std::to_string(i + 1) + " 使用独立" + model->Name + "近似显示");
+                return;
+            }
             if (a.Int("type") == 351 &&
                 ((parent == "N_Head" && id == 4) || (parent == "N_Head_top" && (id == 17 || id == 39)) ||
                  (parent == "N_Hitai" && (id == 17 || id == 106)) || (parent == "N_Nose" && (id == 17 || id == 20)) ||
@@ -1499,6 +1986,7 @@ namespace hs2
             {
                 auto cap = generated("sports_visor", "accessory", i, a);
                 BuildVisor(*cap, rig, a, 1 + headSize);
+                cap->Brim = true;
                 scene->Renderers.push_back(cap);
                 fittedCap = cap;
                 hat = true;
@@ -1563,7 +2051,8 @@ namespace hs2
             }
             if (strands)
             {
-                FitHairCrown(*scene, *strands->Mesh, rig.Rest[Rig::Head], 1 + headSize, token);
+                FitHairCrown(*scene, *strands->Mesh, rig.Rest[Rig::Head], 1 + headSize, token,
+                             fringeStyle == FrontStyle::None ? nullptr : headMesh.get());
                 auto roots = generated("hairline", "hair", 0, hair);
                 BuildHairline(*roots, rig, *headMesh, hair, *strands->Diffuse);
                 auto &colors = strands->Materials.front()->Colors;
@@ -1579,6 +2068,13 @@ namespace hs2
         {
             bool builtin = !referenceFor("hair.parts[0].id") && style >= 0 && style < std::size(independent::Hair);
             auto coverage = builtin ? HairCoverage::None : CheckHairCoverage(*scene, token, scalpMesh.get());
+            const auto &variants = independent::Hair;
+            auto preferred = std::find_if(std::begin(variants), std::end(variants), [&](auto &variant)
+            {
+                return resources_ && resources_->Index.HairSubstitute == variant.Mesh;
+            });
+            auto alternative = resources_ ? AlternativeHairShape(resources_->Index.HairSubstitute) : HairShape::Natural;
+            bool manualShape = alternative != HairShape::Natural;
             if (coverage == HairCoverage::Full)
             {
                 d->Diagnostics.push_back("已使用其他槽位的完整发型");
@@ -1602,15 +2098,14 @@ namespace hs2
                     d->Diagnostics.push_back("配饰与前发共用发顶，已用独立发束衔接发根");
                 }
             }
-            else if (coverage == HairCoverage::None && !frontHair && fringeStyle == FrontStyle::None &&
-                     missingSet.MissingIntegratedHair())
+            else if (preferred != std::end(variants))
             {
-                FitExposedScalp(*headRenderer, rig.Rest.at(Rig::Head), 1 + headSize, token);
-                d->Diagnostics.push_back("后发与上下装共用的 MOD 文件缺失，已保留空发槽与卡片引用");
+                mesh(preferred->Mesh, "hair", 0, Color(hair.Get("baseColor"), {.22f, .17f, .15f, 1}));
+                d->Diagnostics.push_back(std::string("原始后发不可用，使用已选的独立替代发型 · ") + preferred->Name);
             }
-            else if (!builtin && (d->Sex || coverage == HairCoverage::Sparse))
+            else if (manualShape || (!builtin && (d->Sex || coverage == HairCoverage::Sparse)))
             {
-                bool rootsOnly = coverage == HairCoverage::Sparse;
+                bool rootsOnly = coverage == HairCoverage::Sparse && !manualShape;
                 // 后发挂在发根下方。发帽仍贴合头骨，以免卡片只有大幅后发缩放时露出头皮。
                 if (!rootsOnly && std::any_of(d->BoneModifiers.begin(), d->BoneModifiers.end(),
                                               [](const auto &change)
@@ -1622,19 +2117,21 @@ namespace hs2
                     add("ct_hairB", "head", Rig::HairRoot);
                 }
                 auto r = generated(rootsOnly ? "hair_roots" : "layered_hair", "hair", 0, hair);
-                bool fringe = !frontHair && fringeStyle == FrontStyle::None &&
+                // 前发另有独立引用时，保留中央的开口给分缝刘海，不叠加一层通用长发。
+                bool fringe = !frontHair && !referenceFor("hair.parts[1].id") && fringeStyle == FrontStyle::None &&
                               std::none_of(scene->Renderers.begin(), scene->Renderers.end(),
                                            [](const auto &other)
                                            {
                                                return other->Role == "accessory" && other->Mesh &&
                                                       other->Mesh->Name.find("hairfront") != std::string::npos;
                                            });
-                auto shape = HairShape::Natural;
+                auto shape = alternative;
                 float fullness = 0;
-                if (!rootsOnly && hair.Get("dictBundle").Children.size() == 3)
+                const size_t groups = hair.Get("dictBundle").Children.size();
+                if (!rootsOnly && !manualShape && (groups == 3 || missingSet.MissingIntegratedHair()))
                 {
                     auto framing = outfit || matchingSleeves ? hints : ReadCostumeHints(document.Cover());
-                    if (frontHair && framing.SeparateLocks)
+                    if ((frontHair || referenceFor("hair.parts[1].id")) && framing.SeparateLocks)
                         shape = HairShape::TwinCurls;
                     else if (framing.PortraitFill >= 0)
                     {
@@ -1642,15 +2139,32 @@ namespace hs2
                         fullness = std::clamp((framing.PortraitFill - .5f) * 4, 0.f, 1.f);
                     }
                 }
+                // 单束后发与三束分缝前发通常是梳起的组合。仅缺少两者时使用盘发补齐轮廓。
+                if (!manualShape && !rootsOnly && groups == 1 && !frontHair &&
+                    front.Get("dictBundle").Children.size() == 3 && referenceFor("hair.parts[1].id"))
+                    shape = HairShape::Bun;
+                if (!manualShape && !rootsOnly && groups >= 4 && shape == HairShape::Natural)
+                    shape = HairShape::Waves;
                 BuildLayeredHair(*r, rig, *headMesh, hair, fringe, rootsOnly, shape, fullness);
                 scene->Renderers.push_back(r);
-                d->Diagnostics.push_back(rootsOnly ? "配套发束后部覆盖不完整，已按发色补齐发根"
-                                                   : "发型模型缺失，按卡片发色与分束设置生成独立分层发型");
+                if (manualShape)
+                    d->Diagnostics.push_back("原始后发不可用，已采用所选的独立分束发型。");
+                else
+                    d->Diagnostics.push_back(rootsOnly ? "配套发束后部覆盖不完整，已按发色补齐发根"
+                                                       : "发型模型缺失，按卡片发色与分束设置生成独立分层发型");
+                if (const auto *back = referenceFor("hair.parts[0].id"); back && !rootsOnly)
+                    for (const auto &variant : ProceduralHair)
+                        if (AlternativeHairShape(variant.Mesh) == shape)
+                            resolved.at(back->Property).Substitute = variant.Name;
             }
             else
             {
-                auto &variant = independent::Hair[builtin ? style : 5];
-                if (!builtin)
+                // 独立库的发型编号代表整套网格。原版男卡将后发和前发分开编号，
+                // 直接套入独立表会将短后发匹配到遮住眼睛的齐颌长发。
+                bool separateMale = !d->Sex && builtin && !frontHair && front.Int("id") > 0 &&
+                                    !front.Get("dictBundle").Children.empty();
+                auto &variant = independent::Hair[separateMale ? 7 : builtin ? style : 5];
+                if (!builtin || separateMale)
                     d->Diagnostics.push_back(std::string("发型使用内置") + variant.Name + "预览");
                 mesh(variant.Mesh, "hair", 0, Color(hair.Get("baseColor"), {.22f, .17f, .15f, 1}));
             }
@@ -1665,9 +2179,8 @@ namespace hs2
         if (!frontHair && referenceFor("hair.parts[1].id") &&
             std::none_of(scene->Renderers.begin(), scene->Renderers.end(), [](const auto &r)
                          {
-                             return (r->Role == "hair" && r->Part->Prefab.Asset == "layered_hair") ||
-                                    (r->Role == "accessory" && r->Mesh &&
-                                     r->Mesh->Name.find("hairfront") != std::string::npos);
+                             return r->Role == "accessory" && r->Mesh &&
+                                    r->Mesh->Name.find("hairfront") != std::string::npos;
                          }))
         {
             bool covered = HasFrontLocks(*scene, rig.Rest[Rig::Head], 1 + headSize);
@@ -1685,6 +2198,8 @@ namespace hs2
                                                  : "前发模型缺失，按发色与分缝位置生成独立刘海");
             }
         }
+        if (progress)
+            progress({910, 1000, "校正服装、头发和动作骨骼"});
         FitStrandProfile(*scene, rig.Rest[Rig::Head], 1 + headSize, token);
         if (fittedCap)
             TuckHairUnderCap(rig, *scene, fittedCap->Part->Parameters, 1 + headSize, token);
@@ -1694,15 +2209,20 @@ namespace hs2
         if (!adapted.empty())
             d->Diagnostics.push_back("已按内置模型的对应部位适配 " + std::to_string(adapted.size()) +
                                      " 项局部骨骼调整");
-        for (const auto &change : d->BoneModifiers)
+        size_t missingBones = 0;
+        auto applyBone = [&](const BoneAdjustment &change)
         {
             if (adapted.contains(change.Name))
-                continue;
-            auto match = scene->Bones.find(change.Name);
+                return;
+            auto key = change.Name;
+            if (key.starts_with("cm_J_Hand_"))
+                key[1] = 'f';
+            auto match = scene->Bones.find(key);
             if (match == scene->Bones.end())
             {
+                ++missingBones;
                 d->Diagnostics.push_back("独立骨架没有对应骨骼 " + change.Name);
-                continue;
+                return;
             }
             auto bone = match->second;
             auto limit = [](float f)
@@ -1715,7 +2235,14 @@ namespace hs2
                 offset = Unit(offset) * 2.f;
             bone->LocalPosition(bone->LocalPosition() * limit(change.Length) + offset);
             bone->LocalRotation(EulerRotation(change.Rotation));
-        }
+        };
+        auto digit = [](std::string_view name)
+        {
+            return name.starts_with("cf_J_Hand_") || name.starts_with("cm_J_Hand_");
+        };
+        for (const auto &change : d->BoneModifiers)
+            if (!digit(change.Name))
+                applyBone(change);
         if (backHair)
             for (auto &r : scene->Renderers)
                 if (r->Role == "hair" && r->Slot == 0 && r->Mesh && r->Part->Prefab.Bundle != "builtin")
@@ -1723,20 +2250,93 @@ namespace hs2
         if (d->Sex)
         {
             AlignHairline(*scene, rig.Rest[Rig::Head], 1 + headSize, token);
+            FitTempleLocks(*scene, rig.Rest[leftEye], rig.Rest[rightEye], 1 + headSize, token);
             FitLowerLegs(rig, *scene, d->Heels.Height, token);
-            FitBodyProportions(rig, *scene, token);
+            FitBodyProportions(rig, *scene, token, &hands);
+            SeatHeadbands(*scene, rig.Rest.at(Rig::Head), 1 + headSize, token);
+            FitShortDress(rig, *scene, token);
             FitLongSkirt(rig, *scene, token);
             FitHeadToStature(*rig.Bones[Rig::Head], height);
         }
+        PrepareIndependentAccessoryVisibility(*d, extensions);
+        bool fittedGarments = PrepareGarmentFit(*scene, rig, extensions.PushUp, token);
         scene->Diagnostics = d->Diagnostics;
         ApplyCharacterVisibility(*scene);
         for (auto &drape : drapes)
             drape.Apply(KeepDrapeShapes, token);
-        auto store = std::make_shared<NativeGpuAssetStore>(std::vector<fs::path>{}, fs::path{}, catalog_.Database(),
-                                                           token, blockCache_);
+        if (backHair)
+            FitCombinedFringe(*scene, rig.Rest[leftEye], rig.Rest[rightEye], 1 + headSize, token);
+        BindHands(rig, hands, *scene, *skeleton, token);
+        for (const auto &change : d->BoneModifiers)
+            if (digit(change.Name))
+                applyBone(change);
+        PrepareIndependentDynamics(*scene, rig, *skeleton, token, drapes);
+        for (auto &springPart : scene->Parts)
+            if (springPart->Definition && !springPart->Definition->SpringWeights.empty())
+                std::vector<float>().swap(springPart->Definition->SpringWeights);
         store->ReleaseLoadingCache();
         if (progress)
             progress({1000, 1000, "独立人物场景已就绪"});
-        return {scene, store, std::move(document)};
+        // 替代模型只有实际进入场景后才计入显示状态。没有外部 GUID 的原版槽位也逐一记录。
+        for (auto &renderer : scene->Renderers)
+        {
+            auto &role = renderer->Role;
+            auto slot = renderer->Slot;
+            if (!renderer->Part || renderer->Part->Prefab.Bundle != "builtin" ||
+                (role != "hair" && role != "clothes" && role != "body" && role != "head") ||
+                (role == "body" && slot != 0))
+                continue;
+            if (std::any_of(resolved.begin(), resolved.end(), [&](auto &pair)
+                { return pair.second.Role == role && (pair.second.Slot == slot || role == "head"); }))
+                continue;
+            auto property = role == "body" || role == "head" ? role : role + ".parts[" + std::to_string(slot) + "].id";
+            auto &r = resolved[property];
+            r.Original.Property = property;
+            r.Role = role;
+            r.Slot = slot;
+            r.State = ResourceState::Builtin;
+            if (role == "hair" || role == "clothes")
+            {
+                if (auto binding = CharacterAssetReferences::Describe(document, property))
+                    r.Original.Category = binding->Category;
+                r.Original.Slot = int(ItemAt((role == "hair" ? d->Hair : d->Clothes).Get("parts"), slot).Int("id"));
+            }
+            else
+                r.Model = renderer->Part->Prefab.Asset;
+        }
+        PreparedCharacter prepared{scene, store, std::move(document), {}};
+        for (auto &[property, r] : resolved)
+        {
+            if (r.Role == "head")
+                r.Slot = 0;
+            if (r.State == ResourceState::Unchecked)
+            {
+                // 尚不支持的类别仍核对原始清单，不能当成已经渲染。
+                try
+                {
+                    auto entry = catalog_.Resolve(r.Original, &r);
+                    r.Bundle = entry.Bundle;
+                    r.Model = entry.Asset;
+                    r.Fail(ResourceState::Unsupported, "此类外部素材暂未适配独立装配。");
+                }
+                catch (const Cancelled &)
+                {
+                    throw;
+                }
+                catch (const std::exception &error)
+                {
+                    if (r.Reason.empty())
+                        r.Reason = error.what();
+                }
+            }
+            if (r.Display == ResourceDisplay::Pending)
+                r.Display = ResourceDisplay::NotShown;
+            prepared.Resources.push_back(std::move(r));
+        }
+        DescribeIndependentEffects(*d, extensions, missingBones, fittedGarments, references.size());
+        for (auto &record : extensions.PluginRecords)
+            prepared.Resources.push_back(std::move(record));
+        prepared.RefreshResourceVisibility();
+        return prepared;
     }
 }

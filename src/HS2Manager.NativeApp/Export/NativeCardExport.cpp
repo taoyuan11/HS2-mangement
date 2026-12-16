@@ -22,25 +22,32 @@ namespace hs2::ui
             panel.Children().Append(info);
             ComboBox level;
             level.HorizontalAlignment(HorizontalAlignment::Stretch);
-            for (int i = 1; i <= 4; ++i)
-                level.Items().Append(box_value(to_hstring(ExportLevelLabel(static_cast<CardExportLevel>(i)))));
-            level.SelectedIndex(static_cast<int>(settings_.LastCardExportLevel) - 1);
+            static constexpr CardExportLevel levels[] = {
+                CardExportLevel::CardOnly, CardExportLevel::WithMods, CardExportLevel::WithResources};
+            int initial = 1;
+            for (auto value : levels)
+            {
+                level.Items().Append(box_value(to_hstring(ExportLevelLabel(value))));
+                if (value == settings_.LastCardExportLevel)
+                    initial = int(level.Items().Size()) - 1;
+            }
+            level.SelectedIndex(initial);
             panel.Children().Append(level);
             TextBlock scope;
             scope.TextWrapping(TextWrapping::Wrap);
-            scope.Text(to_hstring(ExportLevelContents(settings_.LastCardExportLevel) + "\n" +
-                                  ExportLevelScope(settings_.LastCardExportLevel)));
+            scope.Text(to_hstring(ExportLevelContents(levels[initial]) + "\n" +
+                                  ExportLevelScope(levels[initial])));
             panel.Children().Append(scope);
             auto weakScope = make_weak(scope);
             level.SelectionChanged(
                 [weakScope](auto const &sender, auto &&)
                 {
-                    auto choice = sender.template as<ComboBox>().SelectedIndex() + 1;
-                    if (choice < 1 || choice > 4)
+                    auto choice = sender.template as<ComboBox>().SelectedIndex();
+                    if (choice < 0 || choice >= int(std::size(levels)))
                         return;
                     if (auto text = weakScope.get())
-                        text.Text(to_hstring(ExportLevelContents(static_cast<CardExportLevel>(choice)) + "\n" +
-                                             ExportLevelScope(static_cast<CardExportLevel>(choice))));
+                        text.Text(to_hstring(ExportLevelContents(levels[choice]) + "\n" +
+                                             ExportLevelScope(levels[choice])));
                 });
             ComboBox mode;
             mode.HorizontalAlignment(HorizontalAlignment::Stretch);
@@ -65,7 +72,7 @@ namespace hs2::ui
                 co_return;
             CardExportOptions options;
             options.Mode = mode.SelectedIndex() ? CardExportMode::Merged : CardExportMode::PerCard;
-            options.Level = static_cast<CardExportLevel>(level.SelectedIndex() + 1);
+            options.Level = levels[level.SelectedIndex()];
             auto game = Path(settings_.GamePath), output = fs::path(folder.c_str());
             CardExportService::ValidateOutput(game, output);
             settings_.LastCardExportLevel = options.Level;

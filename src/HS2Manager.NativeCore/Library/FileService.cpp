@@ -1,5 +1,6 @@
 #include "Common/Core.h"
 #include "Library/CardPackages.h"
+#include "Library/StandaloneLibrary.h"
 #include "Preview/TemporaryPreviewSession.h"
 #include <windows.h>
 #include <algorithm>
@@ -192,6 +193,7 @@ namespace hs2
 
     void CardFileService::CopyVerified(FileOperationRecord &op, std::stop_token token)
     {
+        bool committed = false;
         try
         {
             auto source = Path(op.Source), destination = Path(op.Destination), staging = Path(op.Staging);
@@ -214,13 +216,17 @@ namespace hs2
                 throw std::runtime_error("文件校验不一致，原文件已保留");
             CheckCancelled(token);
             WinCheck(MoveFileExW(staging.c_str(), destination.c_str(), MOVEFILE_WRITE_THROUGH), "提交副本");
+            committed = true;
             op.Phase = "Committed";
             Save(op);
         }
         catch (const std::exception &e)
         {
             op.Error = e.what();
-            op.Phase = dynamic_cast<const Cancelled *>(&e) ? "Interrupted" : "NeedsAttention";
+            // 复制失败且尚未提交的导入不参与重新索引。即便以后目标路径出现相同 PNG，
+            // 也不得把这一次未提交的版本附到它上面。
+            op.Phase = committed ? "Committed" : op.Kind == "Import" ? "RolledBack"
+                                               : dynamic_cast<const Cancelled *>(&e) ? "Interrupted" : "NeedsAttention";
             try
             {
                 Save(op);
@@ -262,12 +268,39 @@ namespace hs2
         auto stale = repository_.FindByPath(Path(card.Path));
         if (stale && stale->Id != card.Id && stale->Availability == FileAvailability::Missing)
             repository_.Remove(stale->Id);
+        if (op.Kind == "Import")
+        {
+            card.CoverFile = Utf8(fs::path(L"Covers") / Path(card.Id + ".png"));
+            CardParser::CopyCover(Path(card.Path), card.PngLength, repository_.DataPath() / Path(card.CoverFile));
+        }
+        auto library = library_.empty() ? CardPackageRoot(Path(op.Destination)) : library_;
+        if (library.empty() && op.Kind != "Import")
+            library = CardPackageRoot(Path(op.Source));
+        CommitCardPackage(library, op, card);
         repository_.Save(card);
     }
 
     std::vector<FileOperationResult> CardFileService::Import(const std::vector<fs::path> &sources, const fs::path &game,
                                                              std::optional<fs::path> destination, Progress progress,
                                                              std::stop_token token, bool includeCompanions)
+    {
+        return ImportFiles(sources, game, std::move(destination), std::move(progress), token, includeCompanions, nullptr);
+    }
+
+    FileOperationResult CardFileService::ImportPreview(const TemporaryPreviewCard &item, const fs::path &library,
+                                                       Progress progress, std::stop_token token)
+    {
+        CheckCancelled(token);
+        if (!item.Resources || !item.Resources->Storage || !ResourceContext::Initialized(library) ||
+            !SamePath(item.Resources->Game, library))
+            throw std::runtime_error("临时人物卡不属于当前独立库。");
+        auto results = ImportFiles({Path(item.Card.Path)}, library, {}, std::move(progress), token, true, &item);
+        return std::move(results.at(0));
+    }
+
+    std::vector<FileOperationResult> CardFileService::ImportFiles(
+        const std::vector<fs::path> &sources, const fs::path &game, std::optional<fs::path> destination,
+        Progress progress, std::stop_token token, bool includeCompanions, const TemporaryPreviewCard *preview)
     {
         std::vector<FileOperationResult> result;
         std::vector<fs::path> seen;
@@ -292,32 +325,58 @@ namespace hs2
                     throw std::runtime_error("仅导入可识别的人物卡。" + card.Error);
                 if (card.Sex != 0 && card.Sex != 1)
                     throw std::runtime_error("人物性别未知，请检查卡片数据");
+                auto folder =
+                    destination.value_or(game / L"UserData" / L"chara" / (card.Sex == 0 ? L"male" : L"female"));
+                fs::create_directories(folder);
+                auto target = UniqueDestination(folder, source.filename());
+                Json package = Json::object();
                 size_t companionCount = 0;
                 std::string warning;
-                if (includeCompanions && TemporaryPreviewSession::CompanionRoot(source))
+                if (preview)
+                {
+                    auto mods = TemporaryPreviewSession::Companions(*preview, token);
+                    if (!preview->Card.Hash.empty() && preview->Card.Hash != card.Hash)
+                        throw std::runtime_error("临时人物卡已变更，请重新打开预览。");
+                    for (const auto &file : mods.Files)
+                    {
+                        CheckCancelled(token);
+                        auto path = Path(file.Path);
+                        if (!fs::is_regular_file(path) || static_cast<std::int64_t>(fs::file_size(path)) != file.Size ||
+                            ModifiedTicks(path) != file.ModifiedUtcTicks)
+                            throw std::runtime_error("预览素材已变更，请重新打开预览：" + Utf8(path.filename()));
+                    }
+                    auto bound = card;
+                    bound.Path = Utf8(target);
+                    companionCount = StoreCardPackage(game, bound, mods, token, &package);
+                    if (!mods.Warnings.empty())
+                        warning = mods.Warnings.front();
+                }
+                else if (includeCompanions && TemporaryPreviewSession::CompanionRoot(source))
                 {
                     auto session =
                         TemporaryPreviewSession::Open(source, game, repository_.DataPath(), {}, {}, {}, {}, token);
                     auto &item = session->Cards.at(0);
                     if (item.Resources->PackageOnly)
                     {
-                        card.Hash = HashFile(Path(item.Card.Path), token);
+                        if (item.Card.Hash != card.Hash)
+                            throw std::runtime_error("识别配套资源时原人物卡发生更改，请重新导入。");
                         auto &mods = item.Resources->Index;
-                        companionCount = StoreCardPackage(game, card, mods, token);
+                        auto bound = card;
+                        bound.Path = Utf8(target);
+                        companionCount = StoreCardPackage(game, bound, mods, token, &package);
                     }
                     if (!session->Warnings.empty())
                         warning = session->Warnings.front();
                     else if (!companionCount)
                         warning = "未找到可独立使用的配套 MOD";
                 }
-                auto folder =
-                    destination.value_or(game / L"UserData" / L"chara" / (card.Sex == 0 ? L"male" : L"female"));
-                fs::create_directories(folder);
-                auto op = NewOperation("Import", source, UniqueDestination(folder, source.filename()), card);
+                card.Root = Utf8(folder);
+                auto op = NewOperation("Import", source, target, card);
+                op.Package = std::move(package);
                 CopyVerified(op, token);
                 card.Path = op.Destination;
-                card.Root = Utf8(folder);
                 card.Hash = op.Hash;
+                CommitCardPackage(game, op, card);
                 card.Size = fs::file_size(Path(card.Path));
                 card.ModifiedUtcTicks = ModifiedTicks(Path(card.Path));
                 card.CoverFile = Utf8(fs::path(L"Covers") / Path(card.Id + ".png"));
@@ -398,6 +457,16 @@ namespace hs2
             CheckCancelled(token);
             fs::create_directories(destination.parent_path());
             op.Hash = HashFile(Path(op.Source), token);
+            auto library = library_.empty() ? CardPackageRoot(Path(op.Source)) : library_;
+            if (library.empty())
+                library = CardPackageRoot(destination);
+            if (ResourceContext::Initialized(library))
+            {
+                auto previous = *op.Card;
+                previous.Path = op.Source;
+                previous.Hash = op.Hash;
+                op.Package = SnapshotCardPackage(library, previous);
+            }
             Save(op);
             CheckCancelled(token);
             if (!MoveFileExW(Path(op.Source).c_str(), destination.c_str(), MOVEFILE_WRITE_THROUGH))
@@ -510,6 +579,7 @@ namespace hs2
         if (!op.Card)
             return;
         auto &card = *op.Card;
+        DetachCardPackage(library_.empty() ? CardPackageRoot(Path(card.Path)) : library_, card);
         if (Path(card.Id) == Path(card.Id).filename() && !card.CoverFile.empty())
         {
             auto owned = repository_.DataPath() / L"Covers" / Path(card.Id + ".png");
@@ -717,9 +787,13 @@ namespace hs2
                         card.PngLength = parsed.PngLength;
                         card.Status = parsed.Status;
                         card.Dependencies = parsed.Dependencies;
+                        card.AccessoryHints = parsed.AccessoryHints;
+                        card.AccessoryHintsIndexed = parsed.AccessoryHintsIndexed;
                         card.PluginDataIds = parsed.PluginDataIds;
                         card.DependenciesComplete = parsed.DependenciesComplete;
                         card.Hash = op.Hash;
+                        auto library = library_.empty() ? CardPackageRoot(Path(card.Path)) : library_;
+                        CommitCardPackage(library, op, card);
                         CardParser::CopyCover(Path(card.Path), card.PngLength,
                                               repository_.DataPath() / Path(card.CoverFile));
                         repository_.Save(card);
@@ -739,6 +813,16 @@ namespace hs2
                     }
                     else
                         messages.push_back("编辑保存待检查；不会自动覆盖任何文件：" + op.Destination);
+                    continue;
+                }
+                if (op.Kind == "Import" && op.Phase == "Copied" && !op.Staging.empty() &&
+                    fs::is_regular_file(Path(op.Staging)))
+                {
+                    // 临时文件仍在说明原子重命名尚未发生。此时同名目标由其它操作创建。
+                    RemoveOwnedTemporary(op, op.Staging);
+                    op.Phase = "RolledBack";
+                    Save(op);
+                    messages.push_back("已撤销未提交的导入：" + op.Source);
                     continue;
                 }
                 auto deletion = std::find_if(operations.begin(), operations.end(),

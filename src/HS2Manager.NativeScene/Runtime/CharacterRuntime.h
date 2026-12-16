@@ -18,6 +18,8 @@ namespace hs2
         // 显式步进支持固定动画姿态下的物理收敛；
         // 即使动画时间重复，物理仍按 deltaSeconds 推进。
         void AdvanceFrame(float deltaSeconds, float animationTime);
+        // 当前为转头动作时，两眼在可视范围内跟随相机。暂停画面不自动更新注视点。
+        void FollowCamera(Vector3 position);
         void Visibility(CharacterPreviewVisibility value);
         void RefreshRestPose(const NativeCharacterScene &next);
         void ResetFixturePhysics();

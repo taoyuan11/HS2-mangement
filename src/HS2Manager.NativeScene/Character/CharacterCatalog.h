@@ -2,6 +2,7 @@
 #include "Assets/AssetStore.h"
 #include "Character/CharacterDefinition.h"
 #include "Common/Core.h"
+#include "Mods/ModAssets.h"
 #include "Preview/PreviewResourceContext.h"
 
 namespace hs2
@@ -36,8 +37,10 @@ namespace hs2
         const std::vector<std::string> &Warnings() const;
         std::vector<NativeAssetEntry> Query(int category, std::string_view text = {}, int source = 0) const;
         std::optional<NativeAssetEntry> Selected(const CharacterDocument &document, std::string_view path) const;
-        NativeAssetEntry Resolve(const ModReference &reference) const;
+        NativeAssetEntry Resolve(const ModReference &reference, ResourceResolution *result = nullptr) const;
+        std::filesystem::path Provider(const std::filesystem::path &extracted) const;
         std::filesystem::path Bundle(std::string relative, const std::filesystem::path &archive = {});
+        std::vector<std::string> AtlasSources(const NativeAssetEntry &owner, std::string_view field) const;
         std::optional<std::filesystem::path> ArchivedBundle(const NativeAssetEntry &owner, std::string relative,
                                                              std::uint64_t &remaining);
         AssetReference Asset(std::string relative, std::string name, const std::filesystem::path &archive = {});

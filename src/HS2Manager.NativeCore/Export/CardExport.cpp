@@ -148,13 +148,13 @@ namespace hs2
         switch (level)
         {
         case CardExportLevel::CardOnly:
-            return "一级：仅原始 PNG";
+            return "仅原始 PNG";
         case CardExportLevel::WithMods:
-            return "二级：包含 MOD";
+            return "PNG 与关联 MOD";
         case CardExportLevel::WithPlugins:
             return "三级：包含插件";
         case CardExportLevel::WithResources:
-            return "四级：包含配套资源";
+            return "PNG、MOD 与配套资源";
         default:
             throw std::invalid_argument("导出级别无效");
         }
@@ -171,7 +171,7 @@ namespace hs2
         case CardExportLevel::WithPlugins:
             return "原始人物卡、关联 MOD、依赖插件及递归依赖 DLL。";
         case CardExportLevel::WithResources:
-            return "原始人物卡、关联 MOD、依赖插件，以及可识别的外部贴图、独立资源和插件配套文件。";
+            return "包含原始人物卡、关联 MOD 和可识别的独立配套资源。";
         default:
             throw std::invalid_argument("导出级别无效");
         }
@@ -182,13 +182,13 @@ namespace hs2
         switch (level)
         {
         case CardExportLevel::CardOnly:
-            return "未包含 MOD、插件及配套资源，需要目标游戏已有这些依赖。";
+            return "在独立预览中，缺少的外部模型将使用替代素材或标为未显示。";
         case CardExportLevel::WithMods:
-            return "未包含插件及配套资源，需要目标游戏已有这些依赖。";
+            return "独立库不导出插件 DLL 或本地补充的散包，缺失项会写入报告。";
         case CardExportLevel::WithPlugins:
             return "未包含外部贴图、独立资源及插件配套文件，需要目标游戏已有这些资源。";
         case CardExportLevel::WithResources:
-            return "不包含插件配置、基础加载器或游戏本体；目标游戏需已安装 BepInEx，插件沿用目标游戏设置。";
+            return "独立库保留卡内扩展数据，不导出游戏基础文件、插件 DLL 和本地单卡散包。";
         default:
             throw std::invalid_argument("导出级别无效");
         }

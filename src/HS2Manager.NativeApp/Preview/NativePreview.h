@@ -48,7 +48,7 @@ namespace hs2::ui
         void Attach(xaml::FrameworkElement view, bool editor);
         void Resize();
         void Camera();
-        void Frame(bool face = false);
+        void Frame(bool face = false, double yaw = 0);
         void Motions(PreviewReady const &ready);
         winrt::fire_and_forget Screenshot();
         std::weak_ptr<NativeWindow> owner_;
@@ -69,7 +69,8 @@ namespace hs2::ui
         NativeRenderCamera camera_;
         Vector3 center_{};
         double yaw_ = 0, pitch_ = 5, distance_ = 5, aspect_ = 1, width_ = 640;
-        bool editor_ = false, playing_ = true, frame_ = true, first_ = true, dragging_ = false, pan_ = false;
+        bool editor_ = false, playing_ = true, frame_ = true, frameFace_ = false;
+        bool first_ = true, dragging_ = false, pan_ = false;
         winrt::Windows::Foundation::Point pointer_{};
     };
 } // 命名空间 hs2::ui

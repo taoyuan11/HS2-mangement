@@ -98,6 +98,16 @@ namespace hs2
         std::string Detail;
     };
 
+    // 旧卡缺少解析器 GUID 时保存的线索，不能当作本身具有 GUID 的原始引用。
+    struct AccessoryHint
+    {
+        int Slot = -1, Category = -1;
+        std::string Name;
+        bool operator==(const AccessoryHint &) const = default;
+    };
+    void to_json(Json &, const AccessoryHint &);
+    void from_json(const Json &, AccessoryHint &);
+
     struct CardRecord
     {
         std::string Id = NewId(), Path, Root, Name;
@@ -111,6 +121,8 @@ namespace hs2
         std::vector<std::string> Tags;
         std::string Collection, Notes;
         std::vector<ModReference> Dependencies;
+        std::vector<AccessoryHint> AccessoryHints;
+        bool AccessoryHintsIndexed = false;
         std::vector<std::string> PluginDataIds;
         bool DependenciesComplete = true;
         FileAvailability Availability = FileAvailability::Available;
@@ -240,7 +252,8 @@ namespace hs2
     class CardLibraryService
     {
     public:
-        explicit CardLibraryService(CardRepository &repository) : repository_(repository)
+        explicit CardLibraryService(CardRepository &repository, bool standalone = false)
+            : repository_(repository), standalone_(standalone)
         {
         }
 
@@ -248,10 +261,11 @@ namespace hs2
                         bool recursive = false);
         void ComputeHashes(Progress progress = {}, std::stop_token cancellation = {});
         static std::vector<fs::path> EnumerateCards(const fs::path &root, bool recursive = false,
-                                                    std::stop_token cancellation = {});
+                                                    std::stop_token cancellation = {}, bool standalone = false);
 
     private:
         CardRepository &repository_;
+        bool standalone_;
         std::mutex scanGate_;
     };
 
@@ -261,6 +275,8 @@ namespace hs2
         std::string ExpectedSourceHash, BackupPath, SwapBackup, CreatedUtc = UtcNow();
         std::optional<std::int64_t> ExpectedSize, ExpectedModifiedUtcTicks;
         std::optional<CardRecord> Card;
+        // 只在提交前后保存关联清单。不含模型、压缩包或外部路径。null 表示旧日志。
+        Json Package;
     };
 
     void to_json(Json &, const FileOperationRecord &);
@@ -282,16 +298,20 @@ namespace hs2
         static CardDeleteRequest FromCard(const CardRecord &card);
     };
 
+    struct TemporaryPreviewCard;
     class CardFileService
     {
     public:
-        explicit CardFileService(CardRepository &repository) : repository_(repository)
+        explicit CardFileService(CardRepository &repository, fs::path library = {})
+            : repository_(repository), library_(std::move(library))
         {
         }
 
         std::vector<FileOperationResult> Import(const std::vector<fs::path> &sources, const fs::path &gamePath,
                                                 std::optional<fs::path> destination = {}, Progress progress = {},
                                                 std::stop_token cancellation = {}, bool includeCompanions = false);
+        FileOperationResult ImportPreview(const TemporaryPreviewCard &item, const fs::path &library,
+                                          Progress progress = {}, std::stop_token cancellation = {});
         std::vector<FileOperationResult> Export(const std::vector<CardRecord> &cards, const fs::path &folder,
                                                 Progress progress = {}, std::stop_token cancellation = {});
         void Move(const CardRecord &card, const fs::path &folder, std::stop_token cancellation = {});
@@ -308,6 +328,11 @@ namespace hs2
 
     private:
         CardRepository &repository_;
+        fs::path library_;
+        std::vector<FileOperationResult> ImportFiles(const std::vector<fs::path> &sources, const fs::path &game,
+                                                    std::optional<fs::path> destination, Progress progress,
+                                                    std::stop_token token, bool includeCompanions,
+                                                    const TemporaryPreviewCard *preview);
         void Save(const FileOperationRecord &operation) const;
         FileOperationRecord NewOperation(std::string kind, const fs::path &source, const fs::path &destination,
                                          std::optional<CardRecord> card = {});

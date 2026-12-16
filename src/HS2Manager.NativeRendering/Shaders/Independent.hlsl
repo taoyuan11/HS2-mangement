@@ -6,7 +6,7 @@ cbuffer View : register(b0)
     float4 settings;
     row_major float4x4 lightVP;
     float4 surface; // 法线强度、通道排列、光泽、金属度
-    float4 roughness; // 粗糙度及第二层粗糙度
+    float4 roughness; // 粗糙度范围、法线绿通道编码、表面反射模式
     float4 finish;
     float4 emission;
     float4 head;
@@ -27,7 +27,20 @@ cbuffer View : register(b0)
     float4 scalpSpace;
     float4 layers; // MOD 明确指定的剔除方式、混合模式和深度写入。缺省为 -1。
     float4 bindMin, bindMax; // 试验程序的同槽绑定范围，w 分别记录槽位、是否有有效范围。
-    float4 strandDetailUV, strandRelief; // 发丝细节法线的平铺偏移、强度和编码方式。
+    float4 strandDetailUV, strandRelief; // 细节法线坐标、强度、编码、遮蔽图和覆盖模式。
+    float4 emissiveUV, emissiveColor;
+    row_major float4x4 skylightVP;
+    float4 clothUV[2], clothRelief[2], clothMaskUV, clothChannels;
+    float4 strandOcclusionUV;
+    float4 facetColor, facetRim; // 切面边缘色和强度、偏置、指数、色彩倍率
+    float4 keyDirection, backDirection;
+    row_major float4x4 fiberVP;
+    float4 fiberGrid; // 投影分辨率、深度范围、像素宽度
+    float4 cornea; // 高光颜色、类型（0 已烘焙，1 独立反光，2 作者贴图）
+    float4 hairReflection; // 发环开关、材质控制、边缘反射指数、原始发片材质
+    float4 normalUV;
+    float4 hairBayer; // 有序覆盖开关、抖动强度、各向异性强度、对比度
+    float4 clothResponse[2]; // 细节层的金属度、遮蔽强度和对比度
 };
 
 cbuffer Skin : register(b1)
@@ -43,6 +56,7 @@ struct Input
     float4 weights : BLENDWEIGHT;
     uint4 indices : BLENDINDICES;
     float drape : TEXCOORD1;
+    float4 tangent : TANGENT;
 };
 
 struct Fragment
@@ -53,6 +67,7 @@ struct Fragment
     float2 uv : TEXCOORD2;
     float drape : TEXCOORD3;
     float3 bindPosition : TEXCOORD4;
+    float4 tangent : TEXCOORD5;
 };
 
 Fragment VS(Input v)
@@ -62,10 +77,29 @@ Fragment VS(Input v)
                     bones[v.indices.z] * v.weights.z + bones[v.indices.w] * v.weights.w;
     f.world = mul(float4(v.p, 1), skin).xyz;
     f.normal = mul(float4(v.normal, 0), skin).xyz;
+    f.tangent = float4(mul(float4(v.tangent.xyz, 0), skin).xyz, v.tangent.w);
+    if (v.tangent.w != 0 && (roughness.w > 0 || surface.y == 4))
+    {
+        // 蒙皮矩阵含非均匀缩放，用余子式变换法线，切线随镜像变号。
+        float3 x = skin[0].xyz, y = skin[1].xyz, z = skin[2].xyz;
+        float3 yz = cross(y, z);
+        float det = dot(x, yz);
+        if (abs(det) > 1.e-6)
+        {
+            f.normal = normalize(v.normal.x * yz + v.normal.y * cross(z, x) + v.normal.z * cross(x, y)) * sign(det);
+            f.tangent.w *= sign(det);
+        }
+    }
     f.p = mul(float4(f.world, 1), vp);
     f.uv = v.uv;
     f.drape = v.drape;
     f.bindPosition = v.p;
+    if (settings.y == 2 && cornea.w > 0)
+    {
+        // 每个眼球刚性绑定一条视线骨骼。切换到眼睛自身的坐标系，转头和眼球注视都改变反光。
+        f.bindPosition = normalize(skin[2].xyz);
+        f.tangent.xyz = normalize(skin[0].xyz);
+    }
     return f;
 }
 
@@ -80,6 +114,19 @@ Texture2D flowImage : register(t9);
 Texture2D glowRamp : register(t10);
 Texture2D<float> headwearDepth : register(t11);
 Texture2D strandDetail : register(t12);
+Texture2D<float> skylightDepth : register(t13);
+Texture2D clothFirst : register(t14);
+Texture2D clothSecond : register(t15);
+Texture2D clothMask : register(t16);
+Texture2D strandOcclusion : register(t17);
+Texture2D<float> fiberFront : register(t18);
+Texture2D<float4> fiberDensity : register(t19);
+Texture2D<float> ornamentDepth : register(t20);
+Texture2D<float4> fiberAbsorption : register(t21);
+SamplerState normalSampler : register(s6);
+SamplerState strandOcclusionSampler : register(s5);
+SamplerState clothFirstSampler : register(s3);
+SamplerState clothSecondSampler : register(s4);
 SamplerState strandSampler : register(s2);
 SamplerState texSampler : register(s0);
 SamplerComparisonState shadowSampler : register(s1);
@@ -97,8 +144,63 @@ float StrandAlpha(float opacity, float2 uv)
     return opacity;
 }
 
+// 发束光密度在网格的切线空间中定义。镜像 UV 和横放的发片仍使用原图的发轴方向。
+// 沿发束法线与透明度同时采样。根据纹理足迹逐步减少会产生闪烁的细纹。
+float FiberSample(float2 uv, float2 strandUV)
+{
+    float across = strandUV.x;
+    float along = strandUV.y;
+    float width = fwidth(across);
+    float longWave = (1 - smoothstep(.003, .014, width)) * sin(302*across + 1.1*sin(23*across+along));
+    float fineWave = (1 - smoothstep(.0005, .0035, width)) * cos(1055*across + .38*sin(37*along));
+    float phase = .052 * longWave + .043 * fineWave;
+    if (surface.x > 0)
+    {
+        float4 ridge = normalImage.SampleBias(normalSampler, uv * normalUV.xy + normalUV.zw, -.38);
+        float4 mean = normalImage.SampleBias(normalSampler, uv * normalUV.xy + normalUV.zw, 2.17);
+        float2 slope = float2(ridge.x * ridge.a - mean.x * mean.a, ridge.y - mean.y);
+        float crossSlope = strandMap.x > 0 ? slope.y : slope.x;
+        phase += .95 * clamp(crossSlope, -.37, .29);
+    }
+    return clamp(phase, -.39, .32);
+}
+
+// 每个输出像素覆盖多根小于一像素的纤维。有序子采样同时用于覆盖度和穿过缝隙的次级反射。
+// 透射量随覆盖度、发轴方向和法线细节变化，完全透明的 UV 岛不参与。
+float StrandSample(float2 pixel)
+{
+    uint2 cell = uint2(pixel * sampling.x) & 1;
+    return cell.y == 0 ? (cell.x == 0 ? .375 : .625) : (cell.x == 0 ? .875 : .125);
+}
+
+float FiberTransmission(Fragment f, float variation)
+{
+    float fine = diffuse.SampleBias(texSampler, f.uv, -.44).a;
+    float wide = diffuse.SampleBias(texSampler, f.uv, 2.25).a;
+    // 密度间隙越宽，来自后层的反射越多。以双层吸收近似估计穿过发丝的光量。
+    float sampleDepth = StrandSample(f.p.xy);
+    float optical = exp2(2.8 * sampleDepth);
+    // 覆盖测试只保留本层最靠近观察者的发丝。厚束内层仍然有透射，
+    // 稀疏区域的间隙已由后层参与着色，不对空白部分重复补光。
+    float through = strandRelief.w > 1 ? 0 : strandRelief.w > 0 ? .87 * smoothstep(.13, .78, wide) : 1;
+    float transmitted = (2.98 - optical) * (.147 * through);
+    float density = saturate(wide * 6);
+    float slope = variation * .22 + (fine - wide) * .088;
+    return clamp(transmitted * density + slope, -.53, .42);
+}
+
 float StrandCoverage(float opacity)
 {
+    if (strandRelief.w > 0)
+        return opacity;
+    if (hairBayer.x > 0)
+    {
+        // 厚度改变纤维的光程，保留原图里的细孔和独立发梢。
+        float density = saturate((opacity - .28 * strandResponse.z) / max(.01, 1 - .28 * strandResponse.z));
+        float fiber = 1 - pow(1 - density, 1 + 1.65 * strandResponse.y);
+        float sheet = smoothstep(.022, .193, opacity);
+        return lerp(fiber, sheet, .86 * strandResponse.y);
+    }
     if (strandResponse.x > 0)
         opacity = pow(saturate(opacity), .83);
     float thick = strandResponse.y;
@@ -121,16 +223,17 @@ float GarmentBias()
 {
     if (settings.y == 1 && strandMap.y > 0 && sampling.w == 0)
         return .26;
-    if (settings.w == 37)
-        return -.74;
-    if (settings.w == 39)
-        return .59;
-    if (surface.y == 2)
-        return settings.y == 0 ? .88 : 2.28;
-    if (settings.y == 6)
-        return lerp(.51,.69,saturate(2*(1-sampling.x)));
-    if (settings.y == 0)
-        return .31;
+    if (settings.y == 4 && settings.w == 2)
+        return -1.22;
+    // 用投影纹素的大小选择颜色层级。对不透明服装和装饰保留纹理原有的刺绣、
+    // 拼缝和色区，避免将粗糙度或金属度贴图当成降低颜色分辨率的理由。
+    if (settings.y == 6 || settings.y == 0)
+    {
+        float detail = settings.y == 6 ? -.59 : -.38;
+        if (settings.w == 37)
+            detail = -.74;
+        return lerp(detail, 0, saturate(2 * (1 - sampling.x)));
+    }
     return settings.y == 1 ? .1 : -.32;
 }
 
@@ -200,7 +303,7 @@ float3 ToDisplay(float3 x)
 
 float3 FromDisplay(float3 x)
 {
-    return lerp(x / 12.92, pow((x + .055) / 1.055, 2.4), step(.04045, x));
+    return lerp(x / 12.92, pow(max(0, (x + .055) / 1.055), 2.4), step(.04045, x));
 }
 
 float3 PixelRing(float2 uv, float radius)
@@ -300,7 +403,7 @@ float PierLight(float2 xy, float2 center, float2 spread, float slope)
 float3 SkyLight(float3 code)
 {
     float3 x = saturate(code * (1.0 / 255.0));
-    return lerp(x / 12.92, pow((x + .055) / 1.055, 2.4), step(.04045, x));
+    return lerp(x / 12.92, pow(max(0, (x + .055) / 1.055), 2.4), step(.04045, x));
 }
 
 float3 BankHaze(float2 xy, float3 twilight, float3 mist, float3 water, float3 sunset, float4 shape,
@@ -551,6 +654,26 @@ float Visibility(float3 p, float3 n, float cosL)
 }
 
 
+// 直接光与局部环境光分开。根据遮挡物到接收面的距离扩展半影，缩小耳后和鬓角的间隙。
+float OverheadShade(float3 world, float3 normal)
+{
+    float4 p = mul(float4(world + .012 * normal, 1), skylightVP);
+    float2 uv = p.xy * float2(.5, -.5) + .5;
+    float edge = max(abs(p.x),abs(p.y));
+    if (edge >= .998)
+        return 0;
+    float frontDepth = skylightDepth.Load(int3(int2(uv * 768),0));
+    float distance = max(0, (frontDepth - p.z) * 11.9);
+    float radius = clamp(.009 + .048 * distance, .013, .075) * .2;
+    float occ = 0;
+    static const float2 ring[12] = {float2(.15,.08),float2(-.13,-.31),float2(.34,-.23),float2(-.38,.25),
+                                    float2(.16,.55),float2(-.58,-.27),float2(.62,.22),float2(.07,-.76),
+                                    float2(-.42,.72),float2(.84,-.4),float2(-.94,.01),float2(.58,.78)};
+    [unroll] for(int i=0;i<12;++i)
+        occ += 1 - skylightDepth.SampleCmpLevelZero(shadowSampler, uv + ring[i]*radius, p.z + .0016);
+    return (1 - smoothstep(.82,.998,edge)) * occ / 12;
+}
+
 float HeadwearVisibility(float3 p)
 {
     float4 local = mul(float4(p, 1), headwearVP);
@@ -564,21 +687,80 @@ float HeadwearVisibility(float3 p)
     return light / 9.;
 }
 
-float3 PerturbNormal(Fragment f, float3 n)
+float2 ClothRotate(float2 v, float angle)
 {
+    float si, co;
+    sincos(angle, si, co);
+    return float2(co*v.x - si*v.y, si*v.x + co*v.y);
+}
+
+// 同一函数用于预览和 UV 烘焙。只在确认高度通道后沿纹理轴取差分，
+// 均匀的灰色不改变法线，镜像和旋转在还原斜率时逆变换。
+void ClothGrain(Texture2D image, SamplerState filterMode, float2 uv, float4 transform,
+                float4 profile, float4 weights, float mask, inout float2 slope, inout float3 change)
+{
+    float2 st = (ClothRotate(uv - .5, profile.w) + .5) * transform.xy + transform.zw;
+    float4 texel = image.Sample(filterMode, st);
+    if (profile.z == 3)
+    {
+        change.x += mask * profile.y * (texel.g - .5);
+        return;
+    }
+    if (profile.z >= 4)
+    {
+        float sheen = profile.z == 4 ? texel.b : texel.r;
+        float conductor = profile.z == 4 ? texel.r : texel.b;
+        float center = weights.w > 0 ? weights.w : .5;
+        change.x += mask * profile.y * (sheen - center);
+        change.y += mask * weights.x * (conductor - center);
+        float cavities = saturate((center - texel.g) * (1 + weights.z));
+        change.z += mask * weights.y * cavities;
+        if (profile.x > 0)
+        {
+            uint w, h;
+            image.GetDimensions(w, h);
+            float2 dx = float2(1. / max(w, 1u), 0);
+            float2 dy = float2(0, 1. / max(h, 1u));
+            float2 diff = float2(image.Sample(filterMode, st - dx).g - image.Sample(filterMode, st + dx).g,
+                                 image.Sample(filterMode, st - dy).g - image.Sample(filterMode, st + dy).g);
+            float2 grain = ClothRotate(diff * sign(transform.xy), -profile.w);
+            slope += grain * (.5 * mask * profile.x);
+        }
+        return;
+    }
+    float y = profile.z == 2 ? pow(saturate(texel.g), 2.2) : texel.g;
+    float2 grain = float2(texel.r * texel.a, y) * 2 - 1;
+    grain = ClothRotate(grain, -profile.w) * sign(transform.xy);
+    // 同一细节图铺满整件衣物时的物理起伏梯度小于高密度平铺。
+    float density = sqrt(abs(transform.x * transform.y));
+    float scale = clamp(.089 * density, .035, 1);
+    slope += mask * min(1.6, profile.x) * grain * scale;
+}
+
+float2 MaterialSlope(Fragment f, out float3 clothEffect)
+{
+    clothEffect = 0;
     bool polished = settings.y == 6 && (settings.w == 18 || settings.w == 19 || settings.w == 34);
-    float bias = polished ? -.29 : settings.y == 6 ? .54 : settings.y == 0 ? .2 : 0;
-    if (surface.y == 2)
-        bias = .25;
+    float bias = polished ? -.41 : settings.y == 6 ? -.37 : settings.y == 0 ? -.27 : 0;
     if (settings.w == 35 && (settings.y == 6 || settings.y == 0))
         bias = settings.y == 6 ? -1.61 : -1.18;
     if (settings.w == 36 || settings.w == 37 || settings.w == 38)
         bias = settings.w == 37 ? -.32 : .22;
     if (settings.w == 39 || settings.w == 40)
         bias = settings.w == 39 ? -.16 : -.19;
-    float4 bump = normalImage.SampleBias(texSampler, f.uv, bias);
+    if (settings.y == 6 && settings.w == 36)
+        bias = -.22;
+    if (roughness.w > 0)
+        bias = 0;
+    float4 bump = normalImage.SampleBias(normalSampler, f.uv * normalUV.xy + normalUV.zw, bias);
     // Unity DXT5nm 的 X 位于透明通道，普通法线图的 A 为 1。
     float2 slope = float2(bump.x * bump.a, bump.y) * 2 - 1;
+    if (roughness.z > 0 && settings.w != 36 && settings.w != 37 && settings.w != 38 && settings.w != 5)
+        slope.y = 2 * pow(saturate(bump.g), 2.2) - 1;
+    // 丝织物需要先解码绿色斜率，再对两个分量一起还原法线。
+    if (roughness.w > 0 && !(settings.y == 6 && settings.w == 5 && bump.r > .96))
+        slope *= (roughness.w == 2 ? .88 : roughness.w == 3 ? .96 : .57) *
+                 rsqrt(max(.17, 1 - dot(slope, slope)));
     if (surface.y == 2)
         slope *= settings.y == 0 ? .63 : .81;
     if (polished)
@@ -601,24 +783,83 @@ float3 PerturbNormal(Fragment f, float3 n)
         slope *= settings.y == 6 ? 1.16 : .92;
     if (settings.w == 40)
         slope.y *= .93;
+    slope = surface.x > 0 ? slope * sign(normalUV.xy) : 0;
     if (settings.y == 1 && strandRelief.x > 0)
     {
         float2 uv = f.uv * strandDetailUV.xy + strandDetailUV.zw;
         float4 grain = strandDetail.Sample(strandSampler, uv);
         float g = strandRelief.y > 0 ? pow(saturate(grain.g), 2.2) : grain.g;
         float2 detail = 2 * float2(grain.a * grain.r, g) - 1;
-        slope += detail * sign(strandDetailUV.xy) * (.34 * strandRelief.x);
+        if (strandRelief.w > 0)
+            slope = lerp(slope, detail * sign(strandDetailUV.xy), saturate(strandRelief.x));
+        else
+            slope += detail * sign(strandDetailUV.xy) * (.34 * strandRelief.x);
     }
+    if (clothChannels.x + clothChannels.y > 0)
+    {
+        float2 mask = float2(1, 1);
+        if (clothChannels.z > 0)
+            mask = clothMask.Sample(texSampler, f.uv * clothMaskUV.xy + clothMaskUV.zw).rg;
+        if (clothChannels.x > 0)
+        {
+            ClothGrain(clothFirst, clothFirstSampler, f.uv, clothUV[0], clothRelief[0], clothResponse[0],
+                       mask.r, slope, clothEffect);
+        }
+        if (clothChannels.y > 0)
+        {
+            ClothGrain(clothSecond, clothSecondSampler, f.uv, clothUV[1], clothRelief[1], clothResponse[1],
+                       mask.g, slope, clothEffect);
+        }
+    }
+    return slope;
+}
+
+float3 PerturbNormal(Fragment f, float3 n, out float3 clothEffect)
+{
+    float2 slope = MaterialSlope(f, clothEffect);
+    float amplitude = surface.x > 0 ? surface.x : 1;
     float3 dp1 = ddx(f.world), dp2 = ddy(f.world);
     float2 duv1 = ddx(f.uv), duv2 = ddy(f.uv);
+    if ((roughness.w > 0 || surface.y == 4 || settings.w == 45 || settings.w == 22 ||
+         (settings.y == 6 && (settings.w == 35 || settings.w >= 42))) &&
+        abs(f.tangent.w) > .995)
+    {
+        float3 u = f.tangent.xyz - n * dot(n, f.tangent.xyz);
+        float mag2 = dot(u, u);
+        if (mag2 > 1.e-10)
+        {
+            u *= rsqrt(mag2);
+            float side = dot(n, f.normal) < 0 ? -1 : 1;
+            float3 v = cross(n, u) * sign(f.tangent.w) * side;
+            return normalize(n + (slope.x * u + slope.y * v) * amplitude);
+        }
+    }
+    if (roughness.w > 0 || surface.y == 4 || settings.y == 1 || environment.z == 1 || settings.w == 45 ||
+        (settings.y == 6 && (settings.w == 5 || settings.w == 36 || settings.w == 39)))
+    {
+        // 织物贴图的两个分量分别表示沿 U/V 的斜率。先消除 UV 岛拉伸带来的
+        // 非正交和尺度差，并保留镜像 UV，避免长袖、窄饰条有一个方向的褶皱消失。
+        float det = duv1.x * duv2.y - duv1.y * duv2.x;
+        float3 warp = (dp1 * duv2.y - dp2 * duv1.y) * sign(det);
+        float3 weft = (dp2 * duv1.x - dp1 * duv2.x) * sign(det);
+        warp -= n * dot(n,warp);
+        float len2 = dot(warp,warp);
+        if (abs(det) > 1.e-14 && len2 > 1.e-24)
+        {
+            warp *= rsqrt(len2);
+            float3 perp = cross(n,warp);
+            perp *= dot(perp,weft) < 0 ? -1 : 1;
+            return normalize(n + (warp * slope.x + perp * slope.y) * amplitude);
+        }
+    }
     float3 a = cross(dp2, n), b = cross(n, dp1);
     float3 t = a * duv1.x + b * duv2.x;
     float3 u = a * duv1.y + b * duv2.y;
     float factor = rsqrt(max(1e-12, max(dot(t, t), dot(u, u))));
-    return normalize(n + (t * slope.x + u * slope.y) * factor * surface.x);
+    return normalize(n + (t * slope.x + u * slope.y) * factor * amplitude);
 }
 
-float MaterialAlpha(float opacity)
+float CoverageDensity(float opacity)
 {
     if (fabricResponse.w > 0)
         return opacity;
@@ -635,7 +876,14 @@ float MaterialAlpha(float opacity)
         opacity = saturate(pow(saturate(opacity), .48) * 1.54);
     if (settings.w == 33)
         opacity = saturate(opacity * 1.31);
-    opacity = ClothCoverage(opacity);
+    return ClothCoverage(opacity);
+}
+
+float MaterialAlpha(float opacity)
+{
+    if (fabricResponse.w > 0)
+        return opacity;
+    opacity = CoverageDensity(opacity);
     // 发丝、睫毛和网眼织物先写入不透明部分，余下部分按连续透明度混合。
     // 硬件的 alpha-to-coverage 在多层发片上会重复同一组覆盖掩码，产生规则网点。
     float alpha = settings.z > 1 ? saturate((opacity - .06) * 1.13) : step(.36, opacity);
@@ -666,7 +914,9 @@ bool FilterStrands()
 
 float StrandBias(bool filtered)
 {
-    return filtered ? 4.08 : GarmentBias();
+    // 多层窄发片按实际投影足迹取样，保留发线间透明缝隙。
+    // 原来统一偏移四级 mip，眉间和鬓角的发束会扩散为一片半透明的灰色。
+    return filtered ? -.24 : GarmentBias();
 }
 
 // 细纱用贴图的连续密度控制透光，不能先裁掉袜面再给背后的皮肤补色。
@@ -684,6 +934,8 @@ float KnitOpacity(float density, Fragment f)
 
 float StrandOpacity(float density, Fragment f)
 {
+    if (strandRelief.w > 0)
+        return density;
     density = StrandAlpha(density,f.uv);
     if (settings.y == 1 && strandMap.y > 0 && sampling.w == 0)
     {
@@ -695,21 +947,18 @@ float StrandOpacity(float density, Fragment f)
     }
     if (settings.y == 1 && sampling.z > 0)
     {
-        // 重建的细丝在额前重叠较多，向下逐渐收细。后发保留更多覆盖率以免露出发根。
-        float3 offset = f.world-head.xyz;
-        float front = smoothstep(-.15,.62,offset.z)*(.67+.33*smoothstep(-.62,.19,offset.y));
-        float end = smoothstep(.55,.95,frac(f.uv.y));
-        float broad = diffuse.SampleBias(texSampler,f.uv,1.32).a;
-        float wisps = lerp(density,broad,.55)*(.29-.139*end);
-        density = lerp(density,wisps,lerp(.28,1,front));
+        // 法线和阴影已恢复了发片上的透空区域。只对亚像素边缘做过渡，
+        // 不在正面再次乘上很低的透明度，额前主发束与侧发使用相同厚度。
+        float feather = clamp(.64 * fwidth(density), .06, .36);
+        float core = smoothstep(.44 - feather, .44 + feather, density);
+        density = lerp(density, core, .47);
     }
     if (FilterStrands())
     {
-        float thick = smoothstep(8.1, 13, sampling.y);
-        float raw = diffuse.SampleBias(texSampler, f.uv, -.29).a;
-        float slope = lerp(density, raw, .047);
-        float edge = smoothstep(.15, .7, slope);
-        density = saturate(lerp(slope, edge, .075) * (1.056 + .391 * thick));
+        float width = clamp(fwidth(density) * .74, .06, .43);
+        float cut = clamp(.71 * strandResponse.z, .12, .68);
+        float core = smoothstep(cut - width, cut + width, density);
+        density = lerp(density, core, .48) * smoothstep(0, .032, density);
     }
     return density;
 }
@@ -759,6 +1008,8 @@ float ShellOpacity(float alpha, bool front)
     }
     if (settings.y == 0 && settings.w == 0)
         return settings.z > 0 ? 0 : .28 * alpha;
+    if (settings.y == 0 && settings.w == 45)
+        return settings.z == 0 ? 0 : .42 * alpha;
     return alpha;
 }
 
@@ -767,6 +1018,20 @@ float ShellOpacity(float alpha, bool front)
 float ShellCutoff(float cut)
 {
     return max(.001, max(.012 * cut, (cut - .53) / .47));
+}
+
+float GarmentDensity(float4 tex, Fragment f)
+{
+    float densityCloth = KnitOpacity(tex.a, f);
+    if (settings.y == 6 && settings.w == 42)
+    {
+        // 薄纱纹理中低密度的纱线仍有颜色，零密度孔洞保持透明。
+        float dye = max(tex.r,max(tex.g,tex.b));
+        float color = saturate((dye-min(tex.r,min(tex.g,tex.b)))/max(.005,dye));
+        float thickness = tex.a * lerp(.69,2.80,smoothstep(.06,.28,tex.a)) + .22 * pow(saturate(tex.a),.86);
+        densityCloth = saturate(thickness * (.91 + .09 * color));
+    }
+    return densityCloth;
 }
 
 // 深色发片的合成顺序会影响发束间的可见性。把高密度区域分散写入深度，
@@ -782,20 +1047,155 @@ float SurfaceOpacity(float4 tex, Fragment f, bool filtered, bool front)
         float edge = settings.z > 1 ? saturate((tex.a - cut) / width + .5) : step(cut, tex.a);
         return front ? edge * step(.001, tex.a) : 0;
     }
-    float alpha = ShellOpacity(MaterialAlpha(KnitOpacity(tex.a, f)), front);
-    if (!filtered || settings.z > 0)
+    if (settings.y == 1 && strandRelief.w > 0)
+    {
+        // 输出像素的 2 × 2 覆盖格。将四个等级放在开区间内，
+        // 高分辨率通道使用相同的输出像素坐标，不混入下一格的颜色。
+        uint2 ij = uint2(f.p.xy * sampling.x) & 1;
+        uint rank = ij.y == 0 ? 2 + ij.x : 4 - 3 * ij.x;
+        float threshold = strandRelief.w > 1 ? max(.001, strandResponse.z) : float(rank) / 5;
+        float density = saturate(tex.a);
+        if (strandRelief.w == 1)
+        {
+            // 压缩后的透明发片在缩小时会丢失细发。只在原有纤维内部补偿覆盖率。
+            float projected = diffuse.SampleBias(texSampler, f.uv, 1.47).a;
+            float amount = .52 + .31 * smoothstep(.22, .77, projected);
+            // 贴近脸部的发梢已经由透射层衰减。对分辨率足够的深色细丝保留原始空隙。
+            float3 local = f.world - head.xyz;
+            float fine = 1 - smoothstep(.0025,.012,max(fwidth(f.uv.x),fwidth(f.uv.y)));
+            float tips = smoothstep(.55,.84,local.z) * (1 - smoothstep(.16,.48,local.y));
+            float dark = 1 - smoothstep(.02,.14,dot(tex.rgb,float3(.23,.66,.11)));
+            amount *= 1 - .82 * fine * tips * dark;
+            density += amount * density * (1 - density);
+        }
+        return step(threshold, density);
+    }
+    float densityCloth = GarmentDensity(tex, f);
+    float alpha = ShellOpacity(MaterialAlpha(densityCloth), front);
+    if (hairBayer.x > 0 && settings.y == 1 && settings.z <= 0)
+    {
+        // 发束本身带有有序抖动标记。深度层使用同一像素的覆盖阈值，余下的透射由透明层混合。
+        static const float bayer[16] = {0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5};
+        uint2 pixel = uint2(f.p.xy) & 3;
+        float ordered = (bayer[pixel.x + pixel.y * 4] + .5) / 16;
+        float threshold = .85 + (ordered - .5) * (.23 * hairBayer.y);
+        float density = StrandCoverage(tex.a);
+        float solid = step(threshold, density);
+        float transmit = 1 - pow(saturate(1 - density), .75 + .25 * hairBayer.y);
+        return settings.z == 0 ? solid : (1 - solid) * transmit;
+    }
+    bool reconstructed = settings.y == 1 && sampling.z > 0;
+    if ((!filtered && !reconstructed) || settings.z > 0)
         return alpha;
 
-    float dye = sqrt(saturate(dot(tex.rgb * tint.rgb * tint.rgb, float3(.23, .66, .11))));
-    float strength = 1 - smoothstep(.19, .67, dye);
     float density = StrandCoverage(tex.a);
-    int2 cell = int2(f.p.xy * sampling.x) & 1;
-    float order = cell.y == 0 ? (cell.x == 0 ? -.125 : .125) : (cell.x == 0 ? .375 : -.375);
-    float cutoff = lerp(.93, .53 + .53 * order, strength);
-    float transmission = saturate((density - .035) / .91);
-    transmission *= 1 - strength * .47 * (1 - smoothstep(.15, .87, density));
+    float dye = sqrt(saturate(dot(tex.rgb * tint.rgb * tint.rgb, float3(.23, .66, .11))));
+    float dark = 1 - smoothstep(.19, .67, dye);
+    // 多层同色发片的半透明边缘会重复叠加。按像素的子采样位置决定哪一层盖住背景，
+    // 透明通道只透过小部分散射光，避免发梢锯齿和发片叠成实心色块。
+    float subpixel = StrandSample(f.p.xy);
+    float occlusion = reconstructed ? .8 : .79 * dark * dark;
+    float cutoff = lerp(.94 - .06 * dark, subpixel, occlusion);
     float solid = step(cutoff, density);
+    float transmission = saturate((density - .035) / .91);
+    transmission *= 1 - dark * lerp(.47 * (1 - smoothstep(.15,.87, density)), .64, occlusion);
+    if (reconstructed)
+        transmission *= .38;
     return settings.z == 0 ? solid : transmission * (1 - solid);
+}
+
+// 发束投影与颜色使用同一发丝密度。小面积的透明边缘也能投影，无需把整片头发当实心遮挡物。
+float OpticalCoverage(Fragment f)
+{
+    float4 tex = diffuse.SampleBias(texSampler, f.uv, -.23);
+    return StrandCoverage(StrandOpacity(TaperBundle(tex, f), f));
+}
+
+void FiberFrontPS(Fragment f)
+{
+    clip(OpticalCoverage(f) - .07);
+}
+
+// 相机和主光一起旋转。各像素从光线碰到的第一根发丝算起，近处多分配深度精度。
+// 以负对数累积独立部分的透射率，绘制次序不影响层间明暗。
+struct FiberLayers
+{
+    float4 density : SV_TARGET0;
+    float4 absorption : SV_TARGET1;
+};
+
+FiberLayers FiberDensityPS(Fragment f)
+{
+    float4 tex = diffuse.SampleBias(texSampler, f.uv, -.23);
+    float a = StrandCoverage(StrandOpacity(TaperBundle(tex, f), f));
+    clip(a - .07);
+    float z = fiberFront.Load(int3(int2(f.p.xy), 0));
+    float distance = max(0, (z - f.p.z) * fiberGrid.y);
+    float3 split = smoothstep(float3(.025,.115,.37), float3(.064,.21,.64), distance);
+    float4 weights = float4(1 - split.x, split.x - split.y, split.y - split.z, split.z);
+    FiberLayers result;
+    result.density = weights * -log2(max(.12, 1 - .88 * saturate(a)));
+    // 抖动发片的缝隙透出真实皮肤。分别积累覆盖层与染料的吸光厚度，
+    // 让发根、发尾和叠在一起的异色发束按各自的颜色投影。
+    float value = dot(saturate(tex.rgb * tint.rgb * tint.rgb), float3(.23, .66, .11));
+    float absorb = 1 - smoothstep(.015, .61, value);
+    result.absorption = strandRelief.w > 0 ? result.density * absorb : 0;
+    return result;
+}
+
+// 不透明头饰和半透明发丝共用光空间。接触处保留硬边，间隔增大时半影随之扩大。
+// 遮挡物的投影只落在接近它的接收面上，远处的发簪不应把整个侧脸压黑。
+float OrnamentShade(float3 world)
+{
+    float3 p = mul(float4(world,1),fiberVP).xyz;
+    float edge = max(abs(p.x),abs(p.y));
+    if (edge >= .992)
+        return 0;
+    float2 uv = p.xy * float2(.5,-.5) + .5;
+    float distance = (ornamentDepth.Load(int3(int2(uv * fiberGrid.x),0)) - p.z) * fiberGrid.y;
+    float radius = (1.08 + 5.7 * saturate(distance * 2.5)) / fiberGrid.x;
+    float occlusion = 0;
+    static const float2 taps[12] = {float2(.09,.04),float2(-.33,.12),float2(.17,-.32),float2(.29,.36),
+                                    float2(-.49,-.28),float2(.57,-.17),float2(-.07,.63),float2(-.21,-.65),
+                                    float2(-.81,.22),float2(.44,-.73),float2(.73,.54),float2(-.46,.80)};
+    [unroll] for (int i=0; i<12; ++i)
+        occlusion += 1 - ornamentDepth.SampleCmpLevelZero(shadowSampler,uv + radius * taps[i],p.z + .00051);
+    return (occlusion / 12) * (1 - smoothstep(.09,.62,distance)) * (1 - smoothstep(.85,.99,edge));
+}
+
+float FiberOpticalDepth(float3 pos, bool receiver, out float absorption)
+{
+    absorption = 0;
+    float3 p = mul(float4(pos,1),fiberVP).xyz;
+    float edge = max(abs(p.x), abs(p.y));
+    if (edge >= .995)
+        return 0;
+    float2 at = (p.xy * float2(.5,-.5) + .5) * fiberGrid.x - .5;
+    int2 cell = int2(floor(at));
+    float2 uv = frac(at);
+    float result = 0;
+    [unroll] for (int i=0; i<4; ++i)
+    {
+        int2 off = int2(i&1,i>>1);
+        int3 key = int3(cell+off,0);
+        float z = fiberFront.Load(key);
+        float distance = (z - p.z) * fiberGrid.y - 2.25 * fiberGrid.z;
+        float4 layers = fiberDensity.Load(key);
+        float4 span = smoothstep(float4(.0,.058,.196,.55),float4(.057,.196,.55,1.45),distance);
+        float2 weight = lerp(1 - uv,uv,float2(off));
+        result += weight.x * weight.y * min(18, dot(layers,span));
+        if (receiver)
+            absorption += weight.x * weight.y * min(18, dot(fiberAbsorption.Load(key),span));
+    }
+    float inside = 1 - smoothstep(.84,.99,edge);
+    absorption *= inside;
+    return result * inside;
+}
+
+float FiberOpticalDepth(float3 pos)
+{
+    float unused;
+    return FiberOpticalDepth(pos, false, unused);
 }
 
 float4 CoveragePS(Fragment f, bool front : SV_IsFrontFace) : SV_TARGET
@@ -836,7 +1236,7 @@ float3 FaceDiffuse(float3 c, Fragment f, float3 n, float3 v, float3 albedo, floa
     float2 uv = f.uv * 1024;
     float x = abs(uv.y - 529);
     // 面部的线性法线贴图蓝通道保存遮挡量。遮蔽保留部分暖色散射。
-    float cavity = surface.x > 0 ? normalImage.Sample(texSampler, f.uv).b : 0;
+    float cavity = surface.x > 0 ? normalImage.Sample(normalSampler, f.uv * normalUV.xy + normalUV.zw).b : 0;
     c *= 1 - float3(.49, .67, .61) * cavity;
     // 耳廓内侧的透光偏暖，保留耳轮上缘亮线。沿原始表面的 UV 着色以跟随耳形变化。
     float ear = smoothstep(139, 150, x) * (1 - smoothstep(168, 181, x)) *
@@ -961,14 +1361,20 @@ float3 LidDetail(float3 c, float2 uv, float x)
     float tear = exp2(-.0085 * (x - 30) * (x - 30) - .088 * (uv.x - 865) * (uv.x - 865));
     float lid = exp2(-.0044 * (x - 44) * (x - 44) - .019 * (uv.x - 868) * (uv.x - 868));
     float cornerShade = exp2(-.04 * (x - 16) * (x - 16) - .11 * (uv.x - 866) * (uv.x - 866));
-    float edgeY = uv.x - 862.6 + .012 * (x - 35) * (x - 35);
+    float edgeY = uv.x - 863.34 + .012 * (x - 34) * (x - 34);
     float lashShadow = exp2(-.012 * (x - 41) * (x - 41) - 1.3 * edgeY * edgeY);
     float glint = exp2(-.021 * (x - 32) * (x - 32) - .98 * (edgeY - 1.2) * (edgeY - 1.2));
     float orbit = exp2(-.01 * (x - 37) * (x - 37) - .009 * (uv.x - 839) * (uv.x - 839));
     c = c * (1 - .136 * lid) + tearDuct * float3(.162, .14, .119);
     c *= 1 - .096 * outerRim - .48 * lashShadow - .139 * cornerShade;
     c *= 1 - tear * float3(.085, .123, .176) - .098 * crease;
-    c += .03 * glint + float3(.038, .024, .016) * lid;
+    float canthus = smoothstep(20,28,x) * (1 - smoothstep(42,50,x));
+    float lashLine = exp2(-3.7 * (edgeY - .55) * (edgeY - .55)) * canthus;
+    float wet = exp2(-1.65 * (edgeY + .84) * (edgeY + .84)) * canthus;
+    float creaseLine = exp2(-1.9 * (uv.x - 855.3) * (uv.x - 855.3)) * canthus;
+    float edgeOcclusion = exp2(-.80 * (edgeY + .1) * (edgeY + .1)) * canthus;
+    c *= 1 - edgeOcclusion * float3(.08,.31,.26) - lashLine * float3(.41,.58,.52) - .47 * creaseLine;
+    c += wet * float3(.042,.008,.008) + .064 * glint + float3(.041, .023, .019) * lid;
     c *= 1 + .093 * orbit;
     // 眉峰的投影与睫毛根的阴影沿眼眶展开，外眼角反射从下睑延伸至鬓侧。
     float browShade = exp2(-.003 * (x - 31) * (x - 31) - .17 * (uv.x - 839) * (uv.x - 839));
@@ -1231,7 +1637,7 @@ float3 Satin(float3 c, float3 pigment, float3 n, float3 v, Fragment f, float vis
     float outer = smoothstep(-.17, .36, dot(normalize(f.normal), v));
     float band = exp2(-141 * (abs(r.x)-.074) * (abs(r.x)-.074) - 4 * r.y * r.y);
     float scatter = pow(facing, 16);
-    float4 bump = normalImage.SampleBias(texSampler, f.uv, -1.15);
+    float4 bump = normalImage.SampleBias(normalSampler, f.uv * normalUV.xy + normalUV.zw, -1.15);
     float2 slope = surface.x > 0 ? float2(bump.r*bump.a, bump.g) - .5 : 0;
     float3 fiber = max(.0001, lerp(luma.xxx, dye, accessory ? 1.87 : 1.76));
     float3 tone = lerp(1, dye / max(.01, peak), accessory ? .68 : .39);
@@ -1432,7 +1838,7 @@ float3 WovenCloth(float3 c, float3 pigment, float3 n, float3 v, float3 l, float3
     fabric *= 1 - .71 * pow(1 - facing, 2);
     fabric += pale * float3(.94, .96, 1.07) * .084 * smoothstep(.19, .83, facing);
     fabric += specular * (spec * (.23 + .93 * hardware) + hardware * (.051 * panel + .035 * pow(local, 18) * zone.r));
-    float2 fine = normalImage.SampleBias(texSampler, f.uv, -.83).ag;
+    float2 fine = normalImage.SampleBias(normalSampler, f.uv * normalUV.xy + normalUV.zw, -.83).ag;
     float contrast = .94 * (zone.r - broad) + .21 * (fine.x + fine.y - 1);
     float dark = .783 * lerp(.55 + .51 * facing, diffuse, .14);
     dark *= 1 - .257 * hardware + .118 * saturate(n.y + .12) - .102 * (1 - visibility);
@@ -1513,8 +1919,8 @@ float FiberExposure(Fragment f, float3 c, float3 albedo, float3 n, float3 v, flo
     float shine = saturate(sampling.y * .063);
     float trans = settings.z < 0 ? 1 : 0;
     float bundle = diffuse.SampleBias(texSampler, f.uv, 2.24).a;
-    float4 fineMap = normalImage.SampleBias(texSampler, f.uv, -.45);
-    float4 atlas = normalImage.SampleBias(texSampler, f.uv, 1.9);
+    float4 fineMap = normalImage.SampleBias(normalSampler, f.uv * normalUV.xy + normalUV.zw, -.45);
+    float4 atlas = normalImage.SampleBias(normalSampler, f.uv * normalUV.xy + normalUV.zw, 1.9);
     float slope = surface.x > 0 ? 2 * fineMap.r * fineMap.a - 1 : 0;
     float coarse = surface.x > 0 ? 2 * atlas.r * atlas.a - 1 : 0;
     float lowG = surface.x > 0 ? 2 * atlas.g - 1 : 0;
@@ -1595,6 +2001,396 @@ float LocalSoftLight(float3 pos, float height, float wide, float off, float size
     return exp2(-a * a - b * b) * smoothstep(.55, .74, pos.z);
 }
 
+// 工作室灯条的角宽随粗糙度增加，辐射能量保持有限。灯光固定在世界坐标中。
+float3 StudioRadiance(float3 r, float spread)
+{
+    float wide = .047 + .24 * spread;
+    float tall = .83 + .12 * spread;
+    float2 strip = (float2(r.x, r.x) - float2(.32, -.62)) / wide;
+    float2 bank = exp2(-strip * strip - 2.1 * (r.y - .15) * (r.y - .15) / (tall * tall));
+    float band = (abs(r.y) - .58) / (wide * 1.42);
+    float rim = exp2(-band * band);
+    float sky = .047 + .18 * saturate(r.y + .23);
+    return float3(.80, .89, 1.13) * sky +
+           (.065 / wide) * (bank.x * float3(2.42, 2.38, 2.55) +
+                            bank.y * float3(1.45, 1.86, 2.38) + rim * float3(.69, .58, .57));
+}
+
+// 导出经纬图和预览沿用同一组反射条灯和远景。vp 的三个行向量是模型局部轴在世界中的方向。
+float4 StudioPS(Background f) : SV_TARGET
+{
+    float lon = f.ndc.x * 3.14159265;
+    float lat = f.ndc.y * 1.57079633;
+    float3 local = float3(sin(lon) * cos(lat), sin(lat), cos(lon) * cos(lat));
+    float3 d = normalize(mul(local, (float3x3)vp));
+    if (settings.x == 2)
+        return float4(.97 * WaterFront(d), 1);
+    if (settings.x == 1)
+        return float4(StudioRadiance(d, .034), 1);
+    // 漫反射天光不含条灯或直射光，避免重复照亮。
+    return float4(float3(.27, .30, .37) * (.86 + .31 * d.y + .35 * saturate(-d.z)), 1);
+}
+
+// 导体保留有色反射，绝缘体使用中性 F0。GGX 可见项采用高度相关 Smith 遮蔽。
+float3 GlossSurface(float3 pigment, float3 n, float3 v, float3 l, float3 h, float metallic, float smoothness,
+                    float ao, float visibility)
+{
+    float nv = max(.035, saturate(dot(n,v))), nl = saturate(dot(n,l));
+    float nh = saturate(dot(n,h)), hv = saturate(dot(h,v));
+    float rough = clamp(1 - smoothness, .12, .92);
+    float a = max(.048, rough * rough);
+    // 把像素内的微法线方差合并到 GGX 分布，减少细纹在转身时闪烁。底色仍按原分辨率采样。
+    float3 dx = ddx(n), dy = ddy(n);
+    float variance = min(.18, .22 * (dot(dx, dx) + dot(dy, dy)));
+    float a2 = saturate(a * a + variance);
+    a = sqrt(a2);
+    float d = nh * nh * (a2 - 1) + 1;
+    float dist = a2 / max(.0001, 3.141593 * d * d);
+    float gv = nl * sqrt(nv * nv * (1 - a2) + a2);
+    float gl = nv * sqrt(nl * nl * (1 - a2) + a2);
+    float smith = .5 / max(.001, gv + gl);
+    float3 f0 = lerp(.041.xxx, pigment, metallic);
+    float3 spec = f0 + (1 - f0) * pow(1 - hv,5);
+    float3 base = pigment * (1 - metallic);
+    float3 direct = settings.x * nl * (base * (1 - spec) + 1.16 * spec * dist * smith) * lerp(.12,1,visibility);
+    float3 r = reflect(-v,n);
+    float3 fresnel = f0 + (max(f0, 1 - rough) - f0) * pow(1 - nv,5);
+    float3 bounce = float3(.27,.30,.37) * (.86 + .31 * n.y + .35 * saturate(-n.z));
+    float3 indirect = base * bounce + fresnel * StudioRadiance(r, a) * (1 - .46 * a);
+    // 棚顶漫射屏和背面补光分别由法线和反射向量驱动。补光与强光共用材质粗糙度。
+    float3 rear = backDirection.xyz;
+    float back = saturate(dot(n, rear));
+    float rearPanel = saturate(dot(r, rear));
+    float3 fill = (base + .36 * fresnel) * back + fresnel * pow(rearPanel, lerp(96, 5, rough)) * 1.7;
+    float3 rgb = direct + (indirect + fill * settings.x) * ao * lerp(.53, 1, visibility);
+    float box = pow(saturate(dot(r, l)), lerp(168, 22, a));
+    float sideLight = pow(saturate(abs(r.x * .91 + r.y * .29)), 18);
+    float energy = settings.x * ao * lerp(.44, 1, visibility);
+    float stability = (rough * rough + .038) / (a + .038);
+    float filmFacing = smoothstep(.16, .94, nv);
+    if (roughness.w == 2)
+    {
+        // 微晶面之间的多次反射产生带色漫射。对高能量的单次反射保留高光肩部。
+        float3 multi = float3(.75,.911,1.1) * (.032 + .041*abs(n.y) + .022*back);
+        rgb = multi + rgb * float3(.78,.92,1.06) * lerp(1.24, .60, saturate(dot(n,l)));
+        rgb += energy * (stability * (.48*sideLight + 1.32*box) +
+                         .065 * smoothstep(-.25,.65,r.y) + .066*abs(r.x));
+    }
+    else
+    {
+        // 亮条反射在金属及覆膜表面可见。掠射时有色导体向白色过渡。
+        float width = .062 + a * .099;
+        float off = (r.x - .12) / width;
+        float horizon = (r.y - .24) / (.159 + a * .38);
+        float beam = exp2(-off * off - 2.08 * r.y * r.y) * smoothstep(.6,.97,abs(r.z));
+        float bank = exp2(-horizon * horizon - 6 * r.x * r.x);
+        float3 film = lerp(.21.xxx, pow(max(pigment,.001),.39), metallic);
+        float3 specular = film * (.062 / width) * (3.6 * beam + .77 * bank) * float3(.94,.98,1.16);
+        if (roughness.w == 3)
+        {
+            // 染色织物的金属参数控制丝线反光比例。染料吸收从纤维之间返回的镜面光。
+            float3 silk = lerp(specular * pigment, specular, .039 * smoothstep(.45,.81,smoothness));
+            float3 yarnColor = pow(saturate(pigment), .6);
+            // 尼龙涂层下的纤维会吸收透过表层的光，直接用无色金属 F0 会抬高暗部。
+            float3 attenuate = lerp(1, yarnColor, smoothstep(.38,.8,metallic));
+            float3 reflectedKey = yarnColor * spec * dist * smith * nl * visibility * settings.x;
+            float under = saturate(dot(r,normalize(l - float3(0,.45,0))));
+            float shimmer = pow(under, 47.) * (1 - saturate(a));
+            float3 thread = (.082 + .29 * metallic) * (box + .29 * sideLight) * (.21 + pigment * .92);
+            float3 yarn = lerp(1, saturate(pigment / max(.02,max(pigment.r,max(pigment.b,pigment.g)))), .52);
+            float highlight = pow(saturate(dot(r,l)), 39) * smoothstep(.27,.78,smoothness);
+            if (settings.w == 5)
+            {
+                float3 stripe = r - normalize(l - float3(0,.43,0));
+                float strip = exp2(-154*stripe.y*stripe.y - 3*stripe.x*stripe.x) * under;
+                float glowLine = .086 * highlight + smoothness * (.154 * shimmer + .142 * strip);
+                rgb = (direct * .245 + indirect * .28 * ao) * attenuate + reflectedKey * .27 +
+                      energy * (silk * .085 + .54 * thread + glowLine * yarn) * stability;
+            }
+            else
+                rgb = direct * .27 + indirect * .32 * ao +
+                      energy * (silk * .21 + thread + .28 * highlight * yarn) * stability;
+        }
+        else
+        {
+            // 复合表面的透明涂层有无色反射，底层金属保留有色反射。粗糙底布不能
+            // 沿用涂层的白色灯带。以微表面斜率修正镜面能量，保留暗色底图的刻线。
+            float smooth = smoothstep(.21, .74, smoothness);
+            float clear = (1 - metallic) * smooth * smooth;
+            float3 glaze = (.09 + .67 * metallic) * (box * 1.5 + sideLight * .18);
+            float3 dark = lerp(rgb, rgb * .36, metallic);
+            float3 filmSpec = (specular + glaze) * (.29 + .91 * filmFacing) * smooth;
+            float strip = exp2(-19 * (1 - nv) - 4.5 * n.y * n.y);
+            float lobe = pow(saturate(dot(r, l)), 27);
+            float3 coating = (strip * .42 + lobe * .43) * clear * float3(.85, .92, 1.04);
+            rgb = dark + energy * stability * (filmSpec + coating);
+        }
+    }
+    // 色调映射保留高亮区的色相和纹理。
+    float high = max(rgb.r,max(rgb.g,rgb.b));
+    float excess = max(high - .48, 0);
+    return rgb * ((high - excess + .51 * excess / (.51 + excess)) / max(1.e-5, high));
+}
+
+// 织物中的金属滚边和亮面丝线只接收方向性的高光，不改变无光照区的明度。
+float3 TextileGlint(float3 pigment, float3 n, float3 v, float3 zone, float ao, float visibility)
+{
+    bool canvas = settings.w == 39;
+    bool silk = settings.w == 5;
+    float metal = canvas ? smoothstep(.49,.78,zone.b) : zone.r;
+    float smoothness = canvas ? 1 - zone.r : zone.g;
+    float3 r = reflect(-v,n);
+    float rough = clamp(1-smoothness,.12,.9);
+    float width = .009 + .028 * rough * rough;
+    float3 dx = ddx(n), dy = ddy(n);
+    float variance = min(.13,.13 * (dot(dx,dx)+dot(dy,dy)));
+    float a = width + variance;
+    float y = r.y - .42;
+    // 表层丝线映出主光方向的窄条灯，不再让仰起的裙片映出一整片白带。
+    float3 lampAxis = normalize(keyDirection.xyz + float3(0, .07, 0));
+    if (silk)
+        y = r.y - lampAxis.y;
+    float soft = exp2(-y*y/a - 3.42*r.x*r.x) * smoothstep(.36,.78,abs(r.z));
+    float side = abs(r.x) - .83;
+    float edge = exp2(-side*side/a - 4*(r.y-.22)*(r.y-.22));
+    float3 halfway = v + keyDirection.xyz;
+    halfway *= rsqrt(max(1.e-7,dot(halfway,halfway)));
+    float spot = pow(saturate(dot(halfway,n)), 5/a);
+    float value = max(pigment.r,max(pigment.g,pigment.b));
+    float3 dye = pigment / max(.013,value);
+    float3 tint = lerp(1, sqrt(saturate(dye)), metal * (silk ? .9 : .68));
+    float strength = (silk ? .137 : .092) * (.14 + .86 * metal) * smoothstep(.13,.78,smoothness);
+    float lamp = soft + edge * .22 + spot * 1.2;
+    if (silk)
+    {
+        float reflectivity = pow(saturate(dot(r,lampAxis)), 2.2 / a);
+        float conductor = smoothstep(.62, .91, metal);
+        float3 fillAxis = normalize(keyDirection.xyz - float3(0, .57, 0));
+        float fill = pow(saturate(dot(r,fillAxis)), 1.4 / a);
+        lamp = .21 * soft + .22 * edge + (.39 * spot + .14 * reflectivity + 1.43 * fill) * (1 + conductor);
+        tint = lerp(tint,1,conductor * .58);
+    }
+    float aoTerm = canvas ? 1 : lerp(.25,1,ao);
+    return settings.x * strength * tint * float3(.94,.99,1.13) * lamp * (width/a) * visibility * aoTerm;
+}
+
+// 单级立方图没有硬件预滤波。按光束在一个像素内扫过的范围取样，
+// 限制在同一切面附近，避免跨棱边时把另一侧的反光带进来。
+float3 FacetReflection(float3 direction, float rough)
+{
+    float3 dx = ddx(direction), dy = ddy(direction);
+    float extent = min(.016, .003 + rough*.008);
+    dx *= min(.29, extent * rsqrt(max(1.e-14,dot(dx,dx))));
+    dy *= min(.29, extent * rsqrt(max(1.e-14,dot(dy,dy))));
+    return .25 * (reflectedLight.SampleLevel(texSampler,direction + dx + .37*dy,0).rgb +
+                  reflectedLight.SampleLevel(texSampler,direction - dx - .37*dy,0).rgb +
+                  reflectedLight.SampleLevel(texSampler,direction + dy - .37*dx,0).rgb +
+                  reflectedLight.SampleLevel(texSampler,direction - dy + .37*dx,0).rgb);
+}
+
+float3 CornealLight(Fragment f, float3 view, float3 light, float visibility)
+{
+    float3 axis = normalize(f.bindPosition);
+    float3 right = normalize(f.tangent.xyz);
+    float3 up = normalize(cross(axis,right));
+    float3 halfAngle = normalize(view + light);
+    float2 incident = float2(dot(halfAngle,right), -dot(halfAngle,up));
+    float2 look = float2(dot(view,right), -dot(view,up));
+    // 局部眼图的 u 从画面右侧向左增加。正面使用卡片给定的位置，掠射时逐渐减少位移。
+    float2 offset = clamp(incident - float2(-.173,-.071), -.67, .67);
+    float angle = saturate(dot(axis, view));
+    float2 refractUV = f.uv - .006 * look * angle;
+    float4 base = finishImage.SampleBias(texSampler, refractUV, -1.06);
+    float2 reflectUV = f.uv - float2(.043,.042) * offset;
+    float glint = finishImage.SampleBias(texSampler, reflectUV, -.42).a;
+    float intensity = saturate(glint * (cornea.w > 1 ? 1.22 : 1.03));
+    intensity *= smoothstep(.12,.53, angle) * lerp(.74,1,visibility);
+    float3 reflected = pow(max(.0001,cornea.rgb),2.2) * (cornea.w > 1 ? 1.20 : 1.09);
+    // 微弱的环境反光保持在角膜，作者高光有独立形状和透明度。
+    return lerp(base.rgb, reflected * (.28 + .72 * settings.x), intensity);
+}
+
+float3 MaterialPigment(Fragment f, float4 tex, out float3 base, out float faceArea)
+{
+    bool hair = settings.y == 1, skin = settings.y == 3, brows = settings.y == 4;
+    base = pow(max(tint.rgb, .008), 2.0);
+    // 普通染色是伽马空间的颜色，高于白点的增益在线性空间保留。
+    base /= max(1, tint.rgb);
+    float3 albedo = tex.rgb * base;
+    if (hair)
+    {
+        float strand = sqrt(dot(tex.rgb, float3(.25, .62, .13)));
+        albedo = settings.w > 0 ? base * (.16 + 1.25 * strand) : tex.rgb * base;
+    }
+    if (brows)
+        albedo = base * (.46 + .8 * tex.r);
+    faceArea = 0;
+    if (skin)
+    {
+        float value = dot(tex.rgb, float3(.3, .55, .15));
+        // 头部包含脖子，颈根和躯干使用同一张图集，面部调色只在妆容区域内过渡。
+        float2 uv = f.uv * 1024;
+        faceArea = settings.w > 1.5 ? smoothstep(680, 772, uv.x) *
+                   (1 - smoothstep(112, 174, abs(uv.y-529))) : 0;
+        float3 balance = lerp(float3(.965, 1.228, 1.529), float3(.813, 1.261, 1.441), faceArea);
+        albedo = lerp(tex.rgb, value.xxx, .242) * balance * pow(max(tint.rgb, .01), 1.05);
+    }
+    if (settings.y == 5)
+    {
+        float strength = saturate((1 - min(tint.r, min(tint.g, tint.b))) * 2.6);
+        float gray = dot(tex.rgb, float3(.3, .55, .15));
+        albedo = lerp(tex.rgb, gray.xxx * 2.1, strength) * base;
+    }
+    return albedo;
+}
+
+void SurfaceValues(float4 map, inout float4 zone, float3 response,
+                   out float metal, out float gloss, out float extraMetal, out float packedAO)
+{
+    gloss = finish.x >= 2 ? zone.g : surface.z;
+    float deltaGloss = response.x;
+    if (deltaGloss != 0)
+    {
+        gloss = saturate(gloss + deltaGloss);
+        zone.g = saturate(zone.g + deltaGloss);
+        if (settings.w == 39)
+            zone.r = saturate(zone.r - deltaGloss);
+    }
+    metal = (int(finish.x) & 1) ? zone.r : surface.w;
+    extraMetal = (int(finish.x) & 1) ? 1 - zone.a : 0;
+    packedAO = 1;
+    if (surface.y == 3)
+    {
+        // MetGlossAndAO 按红绿通道分别调制金属度和光泽，蓝通道为附加阴影。
+        metal *= map.r;
+        gloss = lerp(gloss, map.g, .5);
+        packedAO = 1 - map.b;
+    }
+    else if (surface.y == 4)
+    {
+        // MetallicRoughMap 的 A 是破损遮罩，不参与表面反光。
+        metal = map.g * roughness.y;
+        gloss = saturate((1 - map.r) * roughness.x + deltaGloss);
+        packedAO = map.b;
+    }
+    else if (surface.y >= 5)
+    {
+        // RMA 和 MetallicSmoothnessMap 使用同一组数据的不同排列。
+        float3 rma = surface.y == 5 ? map.rgb : map.brg;
+        metal = rma.g;
+        gloss = 1 - rma.r*roughness.x;
+        packedAO = rma.b;
+    }
+    else if (surface.y > 0)
+    {
+        // 配套服饰中的全白金属度图表示保留区域参数。不能让一张白图把所有布料都变成镜面。
+        gloss *= lerp(.31, 1, map.a);
+        metal *= lerp(.18, 1, map.r);
+        if (surface.y == 2)
+        {
+            metal = surface.w * pow(saturate(map.r), .59);
+            gloss = lerp(finish.x, surface.z, map.a);
+        }
+    }
+    if (response.y != 0)
+    {
+        metal = saturate(metal + response.y);
+        zone.r = saturate(zone.r + response.y);
+    }
+    gloss = saturate(gloss + finish.w * (1 - gloss) * .48);
+}
+
+// 导出使用同一个参数块和材质采样器。输出行 0 对应 V=1，FBX 保留原始 UV。
+// head.w 选择底色、切线法线、合并的金属度/粗糙度/AO 或自发光。
+// 只保留与视线无关的物理通道，流光固定到当前时刻。
+float4 BakePS(Background plane) : SV_TARGET
+{
+    Fragment f = (Fragment)0;
+    f.uv = plane.ndc * .5 + .5;
+    f.normal = float3(0, 0, 1);
+    if (head.w == 0 || head.w == 3)
+    {
+        float4 tex = SampleGarment(f.uv, 0);
+        float3 base;
+        float faceArea;
+        float3 color = MaterialPigment(f, tex, base, faceArea);
+        if (head.w == 3)
+        {
+            float mask = surface.y > 0 ? glossImage.SampleLevel(texSampler, f.uv, 0).g : 1;
+            float3 light = emission.rgb * (.31 * finish.z * mask) * color;
+            if (emissiveColor.w > 0)
+                light = FromDisplay(flowImage.SampleLevel(texSampler, f.uv * emissiveUV.xy + emissiveUV.zw, 0).rgb)
+                        * emissiveColor.rgb * emissiveColor.w;
+            if (fabricResponse.w > 0)
+                light = tex.rgb * base * (.29 * fabricResponse.w);
+            return float4(light / max(1,head.x), 1);
+        }
+        if (settings.y == 2)
+        {
+            // 角膜反光位置与视线有关。导出采用静态眼图，保留该卡片的虹膜和高光。
+            color = tex.rgb;
+            if (cornea.w > 0)
+            {
+                float4 iris = finishImage.SampleLevel(texSampler, f.uv, 0);
+                float3 glint = pow(max(.0001,cornea.rgb), 2.2) * (cornea.w > 1 ? 1.20 : 1.09);
+                color = lerp(iris.rgb, glint, saturate(iris.a * (cornea.w > 1 ? 1.22 : 1.03)));
+            }
+        }
+        if (skinResponse.y > 0)
+        {
+            float2 p = (f.uv * 1024 - float2(704,352)) / float2(320,352);
+            float4 makeup = finishImage.SampleLevel(texSampler, saturate(p), 0);
+            if (all(p >= 0) && all(p <= 1))
+                color = color * (1 - makeup.a) + makeup.rgb;
+        }
+        if (skinResponse.z > 0)
+        {
+            float2 p = (f.uv * 1024 - float2(728,400)) / 256;
+            float4 decal = glossImage.SampleLevel(texSampler, saturate(p), 0);
+            if (all(p >= 0) && all(p <= 1))
+                color = color * (1 - decal.a) + decal.rgb;
+        }
+        tex.a = StrandOpacity(TaperBundle(tex,f), f);
+        float a = settings.y == 6 && finish.y >= 0 ? tex.a : CoverageDensity(GarmentDensity(tex, f));
+        return float4(fabricResponse.w > 0 ? 0 : color, saturate(a));
+    }
+    float3 reaction = 0;
+    float2 slope = 0;
+    if (surface.x > 0 || clothChannels.x + clothChannels.y > 0)
+        slope = MaterialSlope(f,reaction);
+    if (head.w == 1)
+        return float4(.5 + .5 * normalize(float3(slope * (surface.x > 0 ? surface.x : 1), 1)), 1);
+
+    float4 zone = finishImage.SampleLevel(texSampler, f.uv, 0);
+    if (skinResponse.y > 0 || cornea.w > 0)
+        zone = 0;
+    float4 map = glossImage.SampleLevel(texSampler, f.uv, 0);
+    float metal, gloss, extraMetal, packedAO;
+    SurfaceValues(map, zone, reaction, metal, gloss, extraMetal, packedAO);
+    float ao = (1 - zone.b * emission.w) * lerp(1, packedAO, emission.w) * saturate(1 - reaction.z);
+    if (roughness.w == 1)
+    {
+        metal = map.r * surface.w;
+        gloss = lerp(roughness.x, roughness.y, saturate(map.a));
+    }
+    if (roughness.w == 2)
+    {
+        metal = saturate(zone.r * 1.31);
+        gloss = saturate(zone.g + .17);
+    }
+    if (settings.w == 39)
+    {
+        metal = smoothstep(.49,.78,zone.b);
+        gloss = 1 - zone.r;
+    }
+    if (settings.y == 1 && strandRelief.z > 0)
+    {
+        float2 uv = f.uv * strandOcclusionUV.xy + strandOcclusionUV.zw;
+        ao *= max(.10, strandOcclusion.Sample(strandOcclusionSampler, uv).g);
+    }
+    return float4(saturate(metal), 1 - saturate(gloss), saturate(ao), 1);
+}
+
 float4 PS(Fragment f, bool front : SV_IsFrontFace) : SV_TARGET
 {
     bool filtered = FilterStrands();
@@ -1623,13 +2419,14 @@ float4 PS(Fragment f, bool front : SV_IsFrontFace) : SV_TARGET
     }
     if (dot(n, v) < 0)
         n = -n;
-    float3 l = normalize(float3(.31, .54, 1));
+    float3 l = keyDirection.xyz;
     float3 h = normalize(v + l);
     bool hair = settings.y == 1, eyes = settings.y == 2, skin = settings.y == 3;
     bool brows = settings.y == 4;
     float visibility = eye.w > 0 ? Visibility(f.world, n, dot(n, l)) : 1;
-    if (surface.x > 0)
-        n = PerturbNormal(f, n);
+    float3 clothEffect = 0;
+    if (surface.x > 0 || clothChannels.x + clothChannels.y > 0)
+        n = PerturbNormal(f, n, clothEffect);
     if (settings.z < 0 && settings.y >= 5 && fabricResponse.w == 0)
     {
         // 半透明纱线掠射时的光程更长，减少袜子轮廓透出背景的亮边。
@@ -1637,39 +2434,14 @@ float4 PS(Fragment f, bool front : SV_IsFrontFace) : SV_TARGET
     }
     float wrap = skin ? .76 : .19;
     float diffuseLight = saturate((dot(n, l) + wrap) / (1 + wrap));
-    float3 base = pow(max(tint.rgb, .008), 2.0);
-    // 普通染色是伽马空间的颜色，高于白点的增益在线性空间保留。
-    base /= max(1, tint.rgb);
-    float3 albedo = tex.rgb * base;
-    if (hair)
-    {
-        float strand = sqrt(dot(tex.rgb, float3(.25, .62, .13)));
-        albedo = settings.w > 0 ? base * (.16 + 1.25 * strand) : tex.rgb * base;
-    }
-    if (brows)
-        albedo = base * (.46 + .8 * tex.r);
+    float3 base;
+    float faceArea;
+    float3 albedo = MaterialPigment(f, tex, base, faceArea);
     if (eyes)
-        albedo = tex.rgb;
-    float faceArea = 0;
-    if (skin)
-    {
-        float value = dot(tex.rgb, float3(.3, .55, .15));
-        // 头部包含脖子，颈根和躯干使用同一张图集，面部调色只在妆容区域内过渡。
-        float2 uv = f.uv * 1024;
-        faceArea = settings.w > 1.5 ? smoothstep(680, 772, uv.x) *
-                   (1 - smoothstep(112, 174, abs(uv.y-529))) : 0;
-        float3 balance = lerp(float3(.965, 1.228, 1.529), float3(.813, 1.261, 1.441), faceArea);
-        albedo = lerp(tex.rgb, value.xxx, .242) * balance * pow(max(tint.rgb, .01), 1.05);
-    }
-    if (settings.y == 5)
-    {
-        float strength = saturate((1 - min(tint.r, min(tint.g, tint.b))) * 2.6);
-        float gray = dot(tex.rgb, float3(.3, .55, .15));
-        albedo = lerp(tex.rgb, gray.xxx * 2.1, strength) * base;
-    }
-    float glossBias = settings.y == 6 ? .31 : settings.y == 0 ? .21 : 0;
-    if (surface.y == 2)
-        glossBias = settings.y == 0 ? .88 : 2.14;
+        albedo = cornea.w > 0 ? CornealLight(f, v, l, visibility) : tex.rgb;
+    float glossBias = settings.y == 6 ? -.36 : settings.y == 0 ? -.25 : 0;
+    if (roughness.w > 0)
+        glossBias = 0;
     float4 map = glossImage.SampleBias(texSampler, f.uv, glossBias);
     // 头部的独立彩绘只占图集的一角，预乘采样避免透明边缘的黑边。
     float2 paintUV = (f.uv * 1024 - float2(704,352)) / float2(320,352);
@@ -1680,43 +2452,8 @@ float4 PS(Fragment f, bool front : SV_IsFrontFace) : SV_TARGET
         paint = zone;
         zone = 0;
     }
-    float gloss = finish.x >= 2 ? zone.g : surface.z;
-    float metal = (int(finish.x) & 1) ? zone.r : surface.w;
-    float extraMetal = (int(finish.x) & 1) ? 1 - zone.a : 0;
-    float packedAO = 1;
-    if (surface.y == 3)
-    {
-        // MetGlossAndAO 按红绿通道分别调制金属度和光泽，蓝通道为附加阴影。
-        metal *= map.r;
-        gloss = lerp(gloss, map.g, .5);
-        packedAO = 1 - map.b;
-    }
-    else if (surface.y == 4)
-    {
-        // MetallicRoughMap 在 A 通道区分两种粗糙度。
-        metal = map.r;
-        gloss = 1 - lerp(roughness.y, roughness.x, map.a);
-    }
-    else if (surface.y >= 5)
-    {
-        // RMA 和 MetallicSmoothnessMap 使用同一组数据的不同排列。
-        float3 rma = surface.y == 5 ? map.rgb : map.brg;
-        metal = rma.g;
-        gloss = 1 - rma.r*roughness.x;
-        packedAO = rma.b;
-    }
-    else if (surface.y > 0)
-    {
-        // 配套服饰中的全白金属度图表示保留区域参数。不能让一张白图把所有布料都变成镜面。
-        gloss *= lerp(.31, 1, map.a);
-        metal *= lerp(.18, 1, map.r);
-        if (surface.y == 2)
-        {
-            metal = surface.w * pow(saturate(map.r), .59);
-            gloss = lerp(finish.x, surface.z, map.a);
-        }
-    }
-    gloss = saturate(gloss + finish.w * (1 - gloss) * .48);
+    float metal, gloss, extraMetal, packedAO;
+    SurfaceValues(map, zone, clothEffect, metal, gloss, extraMetal, packedAO);
     bool fabric = settings.y >= 5 || settings.y == 0;
     float3 pigment = albedo;
     bool accessory = settings.y == 0;
@@ -1739,20 +2476,20 @@ float4 PS(Fragment f, bool front : SV_IsFrontFace) : SV_TARGET
     }
     float3 ambient = float3(.113, .132, .19) * (.96 + .18 * n.y);
     float fill = saturate(dot(n, normalize(float3(-.58, .32, .71))));
-    // 独立棚灯的背面补光。保持世界坐标中的光位，转动相机时面料不会突然变暗。
-    float3 bounceDir = normalize(float3(-.42, .65, -.91));
+    // 背灯相对相机略向下，漫反射和轮廓的冷光来自同一个方向。
+    float3 bounceDir = backDirection.xyz;
     float bounce = saturate((dot(n, bounceDir) + wrap) / (1 + wrap));
-    ambient += float3(.81, .78, .785) * bounce * (.65 + .35 * settings.x);
+    ambient += float3(.188, .317, .38) * bounce * (.65 + .35 * settings.x);
     float softbox = saturate(dot(n, v)) * smoothstep(-.78, .76, -v.z);
-    ambient += float3(.23, .218, .217) * softbox;
+    ambient += float3(.063, .069, .093) * softbox;
     if (skin)
         ambient += float3(.143, .108, .124) * (.38 + .62 * saturate(dot(n,v)));
     if (fabric)
         ambient += float3(.103, .127, .147) * saturate(dot(n,v));
     // 独立管线的常量 emission.w 保存环境遮蔽强度。直接照明和自发光不受影响。
-    float occlusion = (1 - zone.b * emission.w) * lerp(1, packedAO, emission.w);
+    float occlusion = (1 - zone.b * emission.w) * lerp(1, packedAO, emission.w) * saturate(1 - clothEffect.z);
     ambient *= occlusion;
-    float3 direct = float3(.866, .844, .84) * settings.x * diffuseLight;
+    float3 direct = float3(.892, .80, .742) * settings.x * diffuseLight;
     float3 c =
         albedo * ((ambient + .092 * fill) * lerp(.79, 1, visibility) + direct * lerp(.18, 1, visibility));
     if (skin)
@@ -1762,29 +2499,8 @@ float4 PS(Fragment f, bool front : SV_IsFrontFace) : SV_TARGET
         float3 soft = float3(.253, .256, .31) + float3(.21, .218, .22) * facing;
         soft += float3(.013, .074, .094) * (1 - faceArea) * (.49 + .51 * facing);
         c = albedo * (soft + .46 * ambient + direct * (.36 + .158 * visibility)) * lerp(.95, 1, visibility);
-        // 脸的下缘与颈部之间有较窄的间隙，在环境光中也会遮挡彼此。
-        float3 chinSpace = f.world - head.xyz;
-        float neckShadow = exp2(-3.5 * chinSpace.x * chinSpace.x - 3.1 * (chinSpace.z-.18) * (chinSpace.z-.18)) *
-                           smoothstep(.79,1.06,-chinSpace.y) * (1-smoothstep(1.08,1.72,-chinSpace.y));
-        c *= 1 - saturate(head.w) * neckShadow * float3(.34,.41,.42);
-        c += float3(.025, .007, .009) * (1 - facing);
         if (settings.w > 1.5)
-        {
             c = FaceDiffuse(c, f, n, v, albedo, tex, facing);
-            float2 uv = f.uv * 1024;
-            float neck = smoothstep(314, 353, uv.x) * (1 - smoothstep(422, 457, uv.x)) *
-                         smoothstep(24, 43, uv.y) * (1 - smoothstep(55, 93, uv.y));
-            c *= 1 - float3(.16,.21,.21) * neck;
-            // 光滑的颏下过渡横跨两块 UV，用三维头部空间连续计算颈部反射光。
-            float offset = abs(chinSpace.x);
-            float drop = -chinSpace.y;
-            float lowerFace = smoothstep(.82,1.007,drop) * (1-smoothstep(1.06,1.29,drop));
-            float support = (1-smoothstep(.32,.567,offset)) * smoothstep(.002,.19,chinSpace.z);
-            float throat = exp2(-11.8*offset*offset - 6.3*(chinSpace.z-.25)*(chinSpace.z-.25)) *
-                           smoothstep(.80,1.03,drop) * (1-smoothstep(1.05,1.52,drop));
-            c += .109 * throat * float3(1,.819,.955) +
-                 .05 * lowerFace * support * (1-.47*smoothstep(-.66,.53,n.y)) * float3(.89,.78,.92);
-        }
     }
 
     float spec = pow(saturate(dot(h, n)), eyes ? 117 : hair ? 32 : skin ? 48 : lerp(19, 139, gloss));
@@ -2012,16 +2728,18 @@ float4 PS(Fragment f, bool front : SV_IsFrontFace) : SV_TARGET
             if (settings.w == 5)
             {
                 // 由染色遮罩区分导体镶边与底布。饱和纤维保留透射颜色，暗色区域只在反射方向出现灯带。
-                float beam = exp2(-139*(r.x+.08)*(r.x+.08) - 1.6*r.y*r.y) * smoothstep(.14,.72,abs(r.z));
-                float rear = saturate(-n.z);
-                float diffuse = .132 + .353*saturate(dot(n,l)) + .884*rear*(.62+.38*saturate(.52+n.y));
+                float3 reflectedKey = r - l;
+                float beam = exp2(-157*reflectedKey.x*reflectedKey.x - 6*reflectedKey.y*reflectedKey.y) *
+                             saturate(dot(v,r));
+                // 主灯随相机移动，背部不再额外叠加等同于第二盏主灯的定向补偿。
+                float diffuse = .125 + .395*saturate(dot(n,l)) + .17 * bounce;
                 float3 dye = pow(max(.0001,pigment),float3(1.122,1.162,1.075)) * float3(1.09,.95,1.125);
                 float3 darkCloth = dye * diffuse * lerp(.37,1,visibility)*lerp(.67,1,occlusion)*lerp(1,.72,metal);
                 float3 silk = pow(max(.0001,pigment),float3(1.31,1.085,.94))*float3(.44,.96,1.24) *
                               (.14+1.41*lerp(facing,diffuse,.63))*lerp(.4,1,visibility);
                 float3 ink = lerp(darkCloth,silk,chroma);
-                float scatter = lerp(.12,.36,chroma)*pow(facing,6)*(.26+.74*rear);
-                float light = 1.47*pow(saturate(dot(n,h)),66) + beam;
+                float scatter = lerp(.12,.36,chroma)*pow(facing,6)*(.26+.74*bounce);
+                float light = .89*pow(saturate(dot(n,h)),84) + .81 * beam;
                 float3 reflection = (.044*light + .16*scatter + .019*glancing)*float3(.84,.9,1.14);
                 float3 clear = reflection*lerp(.37,1,visibility)*lerp(.08,1,gloss)*lerp(1,.33,chroma);
                 float contrast = lerp(1,.482+.11*gloss,smoothstep(.083,.41,high));
@@ -2182,7 +2900,8 @@ float4 PS(Fragment f, bool front : SV_IsFrontFace) : SV_TARGET
         float forward = saturate(dot(q,v)*rsqrt(max(1.e-8,dot(q,q))));
         float3 reflected = v + float3(.33,.19,.74*v.z);
         float stripe = dot(reflected,tangent)*rsqrt(max(1.e-8,dot(reflected,reflected))) - .146;
-        float ring = exp2(-69*stripe*stripe)*smoothstep(.14,.81,forward);
+        float ringGain = hairReflection.x * hairReflection.y;
+        float ring = exp2(-69*stripe*stripe)*smoothstep(.14,.81,forward) * ringGain;
         float3 fiberColor = lerp(float3(.94,.93,1),pow(ratio,.43),.5*saturation);
         float3 lift = fiberColor*(.0051+.021*edgeFacing*edgeFacing+.026*ring)*lerp(.66,1,visibility);
         c += .00165 * darkRoot * float3(1,.844,1.06);
@@ -2212,7 +2931,7 @@ float4 PS(Fragment f, bool front : SV_IsFrontFace) : SV_TARGET
         float3 ht = v + float3(.23,.25,.41*v.z);
         ht *= rsqrt(max(1.e-8,dot(ht,ht)));
         float spec1 = dot(tangent,ht) - .042;
-        float band1 = exp2(-51*spec1*spec1)*smoothstep(.07,.6,forward);
+        float band1 = exp2(-51*spec1*spec1)*smoothstep(.07,.6,forward) * ringGain;
         float spread = 1 - smoothstep(.04,.43,high);
         float darkGloss = spread*(1-reflectivity)*smoothstep(.16,.52,hairSpecular.g);
         c *= 1 + darkGloss*.205*(1-dyed);
@@ -2236,7 +2955,7 @@ float4 PS(Fragment f, bool front : SV_IsFrontFace) : SV_TARGET
         }
         if (strandMap.z < 0)
         {
-            float4 normal = normalImage.SampleBias(texSampler,f.uv,-.87);
+            float4 normal = normalImage.SampleBias(normalSampler, f.uv * normalUV.xy + normalUV.zw,-.87);
             float slope = surface.x > 0 ? normal.r*normal.a*2-1 : 0;
             float end = smoothstep(.54,.88,frac(f.uv.y));
             c *= 1+.43*slope-.12*end;
@@ -2301,7 +3020,7 @@ float4 PS(Fragment f, bool front : SV_IsFrontFace) : SV_TARGET
         {
             // 共用染料的发饰与主体发片应有相同的散射色。沿发丝的坡度和密度仅调制局部反射。
             float4 fine = diffuse.SampleBias(texSampler,f.uv,-.48);
-            float4 relief = normalImage.SampleBias(texSampler,f.uv,-.28);
+            float4 relief = normalImage.SampleBias(normalSampler, f.uv * normalUV.xy + normalUV.zw,-.28);
             float slope = surface.x > 0 ? 2*relief.r*relief.a-1 : 0;
             float micro = .106*fiber+.25*slope+.28*(fine.a-tex.a)+2.3*(fine.g-tex.g);
             float glint = exp2(clamp(micro,-2,2));
@@ -2341,7 +3060,7 @@ float4 PS(Fragment f, bool front : SV_IsFrontFace) : SV_TARGET
         {
             // 用多方向投影估计层间遮挡。发顶的反射随发丝切线偏转，背光区保留较宽的次级反射。
             float4 fine = diffuse.SampleBias(texSampler, f.uv, -.48);
-            float4 relief = normalImage.SampleBias(texSampler, f.uv, -.31);
+            float4 relief = normalImage.SampleBias(normalSampler, f.uv * normalUV.xy + normalUV.zw, -.31);
             float slope = surface.x > 0 ? 2 * relief.r * relief.a - 1 : 0;
             float avg = diffuse.SampleLevel(texSampler, f.uv, 3.25).a;
             float rear = smoothstep(.19, .77, -contour.z);
@@ -2399,9 +3118,10 @@ float4 PS(Fragment f, bool front : SV_IsFrontFace) : SV_TARGET
                 alpha = saturate(alpha * (.983 + .208 * dense + .053 * vivid - .319 * pearl));
                 strands *= 1 + .052 * (.49 - fine.a);
             }
-            // 不透明和半透明发片共用屏幕网格，透过外层的光量还要考虑染料的明度和吸收率。
-            int2 cell = int2(f.p.xy * sampling.x) & 1;
-            float dither = cell.y == 0 ? (cell.x == 0 ? .11 : .012) : (cell.x == 0 ? -.396 : .274);
+            // 由发丝自身的细纹和法线控制透射光。沿发根到末端保持纹理连续。
+            float micro = 1 - smoothstep(.0008, .006, fwidth(strandUV.x));
+            float fiberVariation = clamp((fine.a-avg) * .79 + micro*(.139*fiber + .08*slope), -.37, .34);
+            fiberVariation = FiberTransmission(f, FiberSample(f.uv, strandUV)) + .24 * fiberVariation;
             float darkGloss = smoothstep(.06, .71, hairSpecular.g) * smoothstep(.01, .29, hairSpecular.w);
             float weight = .345 * dark * darkGloss + .35 * silver + .225 * (1 - dark) * (1 - silver);
             weight = lerp(weight, .118, dense * dark);
@@ -2415,12 +3135,12 @@ float4 PS(Fragment f, bool front : SV_IsFrontFace) : SV_TARGET
             visible = lerp(visible, .865, silver);
             visible *= lerp(1, .88, smoothstep(.33, .65, hairSpecular.w) * (1 - smoothstep(.37, .52, surface.w)));
             float3 passage = pow(max(.00001, strands), .748) * weight;
-            passage += pow(max(.00001, tone), .81) * through * (1 + .157 * max(0, -dither) * tex.a);
+            passage += pow(max(.00001, tone), .81) * through * (1 + .157 * max(0, -fiberVariation) * tex.a);
             // 深色染料配黑色高光时，发片主要吸收穿透光，侧光仍在表面形成窄反射带。
             float specularValue = max(hairSpecular.r, max(hairSpecular.g, hairSpecular.b));
             float jet = smoothstep(.49, .74, hairSpecular.w) * (1 - smoothstep(.008, .12, specularValue)) *
                         (1 - smoothstep(.057, .165, high));
-            float3 transmitted = strands + dither * visible * passage;
+            float3 transmitted = strands + fiberVariation * visible * passage;
             if (jet > 0)
             {
                 float3 ray = reflect(-v, n);
@@ -2431,6 +3151,7 @@ float4 PS(Fragment f, bool front : SV_IsFrontFace) : SV_TARGET
                 attenuation += rear * (.28 - 1.34 * cover + .04 * slope);
                 float3 pigment = strands * float3(.838, .806, .813) * exp2(attenuation);
                 pigment += sideLight * float3(.146, .131, .148);
+                pigment *= max(.12, 1 + 1.17 * fiberVariation);
                 transmitted = lerp(transmitted, pigment, jet);
             }
             c = max(0, transmitted);
@@ -2461,10 +3182,11 @@ float4 PS(Fragment f, bool front : SV_IsFrontFace) : SV_TARGET
                 body *= .98;
                 alpha *= 1 - .14;
             }
-            int2 cell = int2(f.p.xy * sampling.x) & 1;
-            float dither = cell.y == 0 ? (cell.x == 0 ? .101 : .014) : (cell.x == 0 ? -.395 : .28);
+            float fiberVariation = clamp(.77*(fine.a-broad) + .19*fiber*(1-smoothstep(.001,.007,fwidth(strandUV.x))),
+                                 -.38,.32);
+            fiberVariation = FiberTransmission(f, FiberSample(f.uv, strandUV)) + .24 * fiberVariation;
             float through = .49 + .62 * (1 - fine.a);
-            c = max(0, body + through * dither * pow(max(.0001, body), .85));
+            c = max(0, body + through * fiberVariation * pow(max(.0001, body), .85));
         }
         if (locks)
         {
@@ -2512,9 +3234,7 @@ float4 PS(Fragment f, bool front : SV_IsFrontFace) : SV_TARGET
         }
         if (locks)
         {
-            // 深染料吸收大部分穿透光。其余发丝共享外层发片的覆盖率采样网格。
-            int2 loc = int2(f.p.xy * sampling.x) & 1;
-            float coverage = loc.y == 0 ? (loc.x == 0 ? .11 : .012) : (loc.x == 0 ? -.396 : .274);
+            float coverage = FiberTransmission(f, FiberSample(f.uv, strandUV)) + .068 * fiber * (1-smoothstep(.001,.007,fwidth(strandUV.x)));
             float lightness = dot(c, float3(.27, .63, .10));
             float paleFiber = smoothstep(.023, .19, lightness);
             float amount = lerp(.26, .71, paleFiber);
@@ -2535,8 +3255,10 @@ float4 PS(Fragment f, bool front : SV_IsFrontFace) : SV_TARGET
         {
             // 只有法线的发片没有颜色底图。用同一套发丝覆盖采样补足明暗，
             // 浅色发束减少透射和直射亮度，深色保留层间的透光变化。
-            int2 pixel = int2(f.p.xy * sampling.x) & 1;
-            float cell = pixel.y == 0 ? (pixel.x == 0 ? .11 : .012) : (pixel.x == 0 ? -.396 : .274);
+            float average = diffuse.SampleBias(texSampler, f.uv, 2.65).a;
+            float cell = clamp(.64 * (tex.a - average) + .165 * fiber *
+                               (1 - smoothstep(.001, .006, fwidth(strandUV.x))), -.37, .31);
+            cell = FiberTransmission(f, FiberSample(f.uv, strandUV)) + .24 * cell;
             float3 rgb = max(.00001, c);
             float pale = smoothstep(.19, .52, dot(rgb, float3(.287, .598, .115)));
             float3 transmission = pow(rgb, .77) * (.22 * (1.5 - pale));
@@ -2551,7 +3273,7 @@ float4 PS(Fragment f, bool front : SV_IsFrontFace) : SV_TARGET
                              : albedo * .84 + c * .12 + float3(.038, .015, .021);
     if (eyes)
     {
-        // 作者的角膜反光随虹膜布局烘进眼图。保留低频环境反射，避免在瞳孔下方再画一个白点。
+        // 角膜高光已按眼球局部坐标采样。这里仅保留少量环境反射。
         c = c * .028 + albedo * .982 + float3(.0017, .0012, .003);
         float luminance = dot(c, float3(.22,.64,.14));
         c = max(.0001, lerp(luminance.xxx, c, 1.12)) * (1.066 - .102 * smoothstep(.24, .73, luminance));
@@ -2775,7 +3497,13 @@ float4 PS(Fragment f, bool front : SV_IsFrontFace) : SV_TARGET
         float rear = smoothstep(.23,.71,-local.z) * smoothstep(-.94,-.39,local.y) * cavity;
         float3 pile = pow(max(0,tex.rgb),.738) * tint.rgb * float3(.924,.971,1.143);
         float spread = .68+.23*abs(dot(v,n))+.17*abs(dot(n,l));
-        pile *= (1 - .49*cavity) * lerp(1,float3(.42,.61,.83),rear);
+        float side = smoothstep(.62,1.32,abs(local.x));
+        float outside = smoothstep(.86,1.43,length(local.xz));
+        float root = smoothstep(-.96,-.45,local.y);
+        float under = (1-outside) * smoothstep(.03,.73,-local.z);
+        float3 fiber = lerp(float3(.73,.84,1.12),float3(1.17,1.15,1.03),side);
+        pile *= (1 - .62*cavity) * lerp(1,float3(.48,.71,.91),rear);
+        pile *= fiber * lerp(1.04,2.07,outside) * (1 - .48 * under * root);
         c = lerp(c,pile * spread * lerp(.75,1,visibility) * .924,.958);
     }
     if (settings.y == 0 && settings.w == 6)
@@ -2996,7 +3724,7 @@ float4 PS(Fragment f, bool front : SV_IsFrontFace) : SV_TARGET
         float3 bright = lerp(panel, pigment * 1.86 + lamp * float3(.14, .025, .004), warm);
         c = bright * lerp(.67, 1, visibility) * lerp(1, .19, side) * lerp(1, .46, rear);
     }
-    if (accessory && (settings.w == 21 || settings.w == 22))
+    if (accessory && (settings.w == 22 || (settings.w == 21 && environment.z == 0)))
     {
         // 切面与包边分开反射灯带。保留染色和底色，让反光跟随法线与视线移动。
         float3 r = reflect(-v,n);
@@ -3019,27 +3747,59 @@ float4 PS(Fragment f, bool front : SV_IsFrontFace) : SV_TARGET
         float3 reflected = environment.x * outside;
         if (environment.z == 1)
         {
-            // 宝石的折射图给出内层色散。混合几何切面和法线细节，保持切面边缘，
-            // 在低分辨率下减弱细碎的折射亮点。反射率在采样之后再相乘。
-            float3 flat = cross(ddy(f.world),ddx(f.world));
-            flat *= rsqrt(max(1.e-16,dot(flat,flat)));
+            // 内层使用切面法线，外层还含有独立的折射图。用真实三角面求光轴，
+            // 叠加法线贴图起伏。染色只衰减透射分量，界面反射保留光源颜色。
+            float3 flat = cross(ddy(f.world), ddx(f.world));
+            flat *= rsqrt(max(1.e-16, dot(flat,flat)));
             flat *= dot(v,flat) < 0 ? -1 : 1;
-            float3 g = normalize(lerp(n,flat,.56));
+            float3 baseN = normalize(f.normal);
+            baseN *= dot(v,baseN) < 0 ? -1 : 1;
+            float3 axis = lerp(baseN, flat, .92) + .82 * (n - baseN);
+            float3 g = axis * rsqrt(max(1.e-12, dot(axis,axis)));
+            float cosI = saturate(dot(g,v));
             float3 r = reflect(-v,g);
-            float3 bright = reflectedLight.SampleLevel(texSampler,r,0).rgb;
-            float3 inward = transmittedLight.SampleLevel(texSampler,refract(-v,g,environment.w),2.5).rgb;
-            float3 stone = lerp(float3(.28,.46,1),pow(max(tex.rgb,.001),.72),.17);
-            float3 tintStone = stone * (.32 + .46*tint.rgb);
-            float band = exp2(-74*(abs(r.y)-.66)*(abs(r.y)-.66)-31*(abs(r.x)-.33)*(abs(r.x)-.33));
-            float lamp = pow(saturate(abs(r.z)+.18*r.y),19);
-            float3 lit = .001 + .013*abs(g.x) + .046*fresnel + .077*band + .017*lamp;
-            float3 facet = bright*bright;
-            lit += .085*facet + .103*facet*facet;
-            float3 dispersion = (.056+.047*inward)*inward + .012*bright;
-            float3 stoneColor = .8*c + .027*pow(max(tex.rgb,.001),.72)*tint.rgb*stone;
-            stoneColor += tintStone * (lit*(.5*environment.x) + dispersion*environment.y);
-            float weight = saturate(dot(tint.rgb,float3(.23,.68,.09)));
-            c = lerp(c,stoneColor*lerp(.37,1,smoothstep(.6,.99,weight)),.48);
+            float3 t = refract(-v,g,environment.w);
+            float3 light = FacetReflection(r, 1 - gloss);
+            float3 depth = transmittedLight.SampleGrad(texSampler,t,ddx(t),ddy(t)).rgb;
+            // 折射率为 1 时，光线直达背面。仍由背面切面与贴图法线决定二次反射的方向。
+            float3 backing = normalize(2 * baseN - g);
+            float3 tw = reflect(t, backing);
+            float3 inner = FacetReflection(tw, 1 - gloss);
+            float index = (1 - environment.w) / (1 + environment.w);
+            float f0 = max(.034, index * index);
+            float fr = f0 + (1 - f0)*pow(1-cosI,5);
+            float3 dye = max(.0001, albedo * facetRim.w);
+            float energy = max(dye.r,max(dye.g,dye.b));
+            // 不为白底、透明无染料的宝石指定固定色相。由底图和吸收光程决定色散。
+            float path = 1.3 + (1 - cosI) * 4.4 + 3.3*metal;
+            float3 transmittance = pow(saturate(dye/energy),path);
+            float3 coating = lerp(float3(.77,.80,1), transmittance, .63);
+            float3 studio = float3(.86,.78,1.12);
+            float3 lightBox = StudioRadiance(r, .034);
+            float3 returnBox = StudioRadiance(tw, .076);
+            float3 reflectedFacet = light * (.061 + .56*light) + .95 * lightBox * (fr + .10);
+            float3 transmittedFacet = depth * (.08 + 1.47*inner*inner + .51*returnBox) * (1 - fr);
+            float edge = saturate(facetRim.x + facetRim.y * pow(1 - cosI,facetRim.z));
+            float3 rimShine = facetColor.rgb * (edge * facetColor.w);
+            float3 specular = (.08 + .44*gloss) * reflectedFacet * environment.x;
+            float3 bounce = (transmittedFacet * environment.y + .19*inner*inner) * transmittance;
+            float3 radiance = sqrt(energy) * studio * (specular * coating + bounce) + rimShine;
+            // 当折射率为 1 时各个切面的直通光接近同色，棱边仍需保留来自灯条的反射。
+            float3 frontLamp = StudioRadiance(r,.015);
+            float3 backLamp = StudioRadiance(tw,.026);
+            float3 glare = pow(max(0,frontLamp - .18),1.69) * environment.x;
+            float3 flash = pow(max(0,backLamp - .21),1.51) * environment.y;
+            float3 planes = (glare * coating + flash * transmittance) * (.035 + .19 * gloss);
+            float3 refraction = inner * depth * transmittance * environment.y;
+            float3 internalLight = lerp(.14,.69,fr) * refraction;
+            // 粗糙表面将离散灯带展宽，光滑的切面则能反射另一面的灯带。
+            float clear = smoothstep(.19,.36,gloss) * smoothstep(.05,.105,energy);
+            float3 internalRay = reflect(reflect(-v,g),baseN);
+            float3 facetLight = StudioRadiance(internalRay,(1-gloss) * .052);
+            float3 returnLight = (.21 * facetLight + .4 * lightBox) * depth * transmittance;
+            float3 caustic = (planes + internalLight + returnLight) * sqrt(energy);
+            float3 colored = radiance * lerp(1,.27,clear) + caustic * (3.76 * clear);
+            c = colored * lerp(.57,1,visibility) + .016 * albedo;
         }
         else if (environment.z == 2)
         {
@@ -3134,12 +3894,18 @@ float4 PS(Fragment f, bool front : SV_IsFrontFace) : SV_TARGET
         // 细密织物保留明暗拼接，朝向棚顶的布面和斜看时的反射分开计算。
         if (surface.y == 4)
         {
-            float3 yarn = lerp(pigment,pow(max(.0001,pigment),.84),.39)*float3(.828,1,1.16);
-            float power = .216 + .447*face + .025*diffuseLight + .056*rear;
-            power += .075*(1-smoothstep(.14,.86,abs(v.z)));
-            float3 panel = yarn*power*lerp(.93,1,visibility);
-            float glossLamp = (.69*spot + .44*strip + .93*pow(face,12) + .14*rear)*.098;
-            c = lerp(panel + glossLamp*(.65 + gloss)*settings.x, c, .11 + .89*metal);
+            // 金属丝嵌在漫射纤维中，缎面的光带沿着法线变化。光斑宽度由实际粗糙度决定。
+            float density = saturate(metal);
+            float smoothness = saturate(gloss);
+            float3 yarn = pigment * float3(.90, 1.015, 1.11);
+            float3 panel = yarn * (.196 + .56*face + .17*diffuseLight + .04*rear);
+            panel *= lerp(.49,1,visibility) * lerp(.63,1,occlusion);
+            float width = lerp(4., 54., smoothness*smoothness);
+            float softbox = pow(face, width);
+            float lamp = pow(saturate(dot(n,h)), width*3.6);
+            float3 reflected = lerp(.23.xxx, sqrt(saturate(pigment)), density);
+            float highlight = smoothness * (1.03 * softbox + .56 * lamp + .5 * strip + .34 * spot);
+            c = panel * (1 - density * .12) + reflected * highlight * settings.x * visibility;
         }
         else
         {
@@ -3250,6 +4016,23 @@ float4 PS(Fragment f, bool front : SV_IsFrontFace) : SV_TARGET
     }
     if (fabric && settings.w == 35)
         c = Satin(c, pigment, n, v, f, visibility, accessory, zone, tex.a);
+    if (settings.y == 6 && (settings.w == 42 || settings.w == 43))
+    {
+        // 纱线密度直接使用底图的透明通道。沿皱褶法线分离纤维反射和染料，
+        // 让叠在一起的金属绣线、透明裙片和流苏仍有各自的轮廓。
+        float facing = saturate(abs(dot(n,v)));
+        float3 dye = max(.0001, pigment);
+        float3 ray = reflect(-v, n);
+        float axis = dot(ray, normalize(float3(.31, .56, .77)));
+        float beam = exp2(-112 * (axis-.81)*(axis-.81));
+        float strip = exp2(-47 * ray.x * ray.x - 3 * ray.y * ray.y);
+        float highlight = .37 * beam + .64 * strip + .18 * pow(1-facing,3);
+        float selvedge = smoothstep(.42,.96,tex.a);
+        float3 glossColor = lerp(1, dye/max(.01,max(dye.r,max(dye.g,dye.b))),saturate(metal));
+        float3 fabricColor = dye * (.31 + .53 * diffuseLight + .25 * facing);
+        fabricColor += glossColor * highlight * (.39 + .61 * selvedge) * (.56 + .61 * gloss);
+        c = lerp(c, fabricColor * (.57 + .43 * visibility) * settings.x, .73);
+    }
     // 在曝光和光晕之前调整暗部与白点。饱和的布料兼顾亮度和最亮通道。
     if (fabric || hair || skin)
     {
@@ -3329,26 +4112,26 @@ float4 PS(Fragment f, bool front : SV_IsFrontFace) : SV_TARGET
         }
         c *= exp2(clamp(2.37 * gain, -1.85, 1.74));
     }
-    if (skin && head.w > 0)
+    if (skin && head.w > 0 && settings.w == 2)
     {
-        // 下颌遮挡随观察仰角平滑过渡。侧脸只保留轮廓明暗，颈部保留少量反射光。
-        float3 q = f.world - head.xyz;
-        float drop = -q.y;
-        float central = 1 - smoothstep(.27, .60, abs(q.x));
-        float neck = central * smoothstep(.03, .23, q.z) * smoothstep(.90, 1.16, drop)
-                     * (1 - smoothstep(1.25, 1.67, drop));
-        float viewBelow = smoothstep(.01, .177, -v.y) * smoothstep(.05, .67, v.z);
-        float downward = smoothstep(.071, .73, -n.y);
-        float wedge = 1 - smoothstep(.49, .67, q.z + abs(q.x) * .35 - .54 * (drop - .88));
-        float gate = smoothstep(.026, .26, q.z) * smoothstep(.48, .78, drop) * (1 - smoothstep(.97, 1.06, drop));
-        float occlusion = lerp(wedge * central, downward, .07) * gate;
-        float side = pow(saturate(1 - saturate(dot(v, n))), 1.35) * central * gate;
-        float deep = occlusion * lerp(.063, 3.7, viewBelow) + .13 * side;
-        c *= exp2(-float3(.88, 1., .95) * deep + .21 * neck * float3(.73, 1., 1.1));
+        // 颏下与颈前共享一层反射。沿 UV 缝左右连续衰减，按几何法线计算局部遮挡，
+        // 让颈根受环境反射，避免细节法线中的毛孔被放大成阴影。
+        float2 uv = f.uv * 1024;
+        float3 geom = normalize(f.normal);
+        float underside = smoothstep(.16,.74,-geom.y);
+        float mandible = smoothstep(968,992,uv.x) * (1-smoothstep(69,122,abs(uv.y-529.24)));
+        float throat = (1-smoothstep(19,40,abs(uv.x-390))) *
+                       smoothstep(33,49,uv.y) * (1-smoothstep(54,82,uv.y));
+        float cavity = max(mandible,throat) * smoothstep(.39,.72,head.y-f.world.y);
+        float facing = saturate(dot(v,geom));
+        float grazing = 1 - smoothstep(.10,.49,facing);
+        float shade = (.56 * underside + .12 + .19 * grazing) * cavity;
+        c *= 1 - shade * float3(.85,.99,.95);
+        c += throat * albedo * float3(.064,.048,.101) * facing * (1-.84*underside);
     }
     // 以表面可见度、染料吸收和入射方向修正反射能量。各材质共用光照量，
     // 光泽、遮挡和发丝透射仍由当前视角与独立场景计算。明暗修正在线性空间叠加。
-    if (settings.y == 0 || settings.y == 6 || hair || skin)
+    if ((settings.y == 0 || settings.y == 6 || hair || skin) && environment.z != 1)
     {
         float3 weights = float3(.26, .65, .09);
         float3 reflected = saturate(c);
@@ -3695,6 +4478,330 @@ float4 PS(Fragment f, bool front : SV_IsFrontFace) : SV_TARGET
         }
 
         c *= exp2(clamp(shiftValue, -1.48, 1.36));
+    }
+    if (settings.y == 6 && surface.y == 4)
+    {
+        // 粗金属线反射宽面灯。窄光带与斜向法线共同表现织纹，避免给深色染区加白雾。
+        float3 r = reflect(-v,n);
+        float nv = saturate(abs(dot(n,v)));
+        float smoothness = saturate(gloss);
+        float3 wet = lerp(.04.xxx, saturate(pigment), saturate(metal));
+        float3 rim = wet + (1 - wet) * pow(1 - nv, 5.);
+        float facing = pow(nv, 2. + 5. * smoothness);
+        float3 tilt = r - l;
+        float stripLight = exp2(-lerp(5.,65.,smoothness)*tilt.y*tilt.y - 1.5*tilt.x*tilt.x) * saturate(dot(r,v));
+        float3 dyed = lerp(saturate(pigment), rim, .32);
+        float fill = (.19 * facing + .34 * smoothness * stripLight) * lerp(1.,.72,smoothness);
+        c += dyed * fill * settings.x * saturate(visibility) * occlusion;
+    }
+    if (fabric && roughness.w > 0)
+    {
+        float m = zone.r;
+        float g = zone.g;
+        if (roughness.w == 1)
+        {
+            m = map.r * surface.w;
+            g = lerp(roughness.x, roughness.y, saturate(map.a));
+        }
+        if (roughness.w == 2)
+        {
+            m = saturate(m * 1.31);
+            g = saturate(g + .17);
+        }
+        float3 response = GlossSurface(pigment, n, v, l, h, m, g, occlusion, visibility);
+        float influence = roughness.w == 3 ? (settings.w == 5 ? lerp(.42, .64, smoothstep(.3, .68, m)) : .39) * smoothstep(.13,.64,m)
+                          : roughness.w == 2 ? .91
+                          : lerp(.22,.93,max(smoothstep(.24,.68,m),smoothstep(.40,.72,g)));
+        // 新旧光照模型共用分区发光遮罩。专用的独立发光图在下方单独采样。
+        float mask = surface.y > 0 ? map.g : 1;
+        float3 glow = .31 * mask * emission.rgb * finish.z * pigment;
+        c = lerp(c, response + glow, influence);
+    }
+    if (settings.y == 6 && (settings.w == 35 || settings.w == 42))
+    {
+        float3 baseCloth = saturate(pigment);
+        float face = saturate(abs(dot(n,v)));
+        float3 sheen = reflect(-v,n);
+        float4 threadNormal = normalImage.SampleBias(normalSampler, f.uv * normalUV.xy + normalUV.zw,-1.18);
+        float2 slope = float2(threadNormal.r * threadNormal.a, threadNormal.g) - .5;
+        if (surface.x == 0)
+            slope = 0;
+        float warp = dot(slope, float2(.74,.68));
+        float brushed = exp2(-116 * (sheen.x-.29) * (sheen.x-.29) - 2.7 * sheen.y * sheen.y);
+        float shine = pow(saturate(dot(n,h)), lerp(16,111,saturate(gloss)));
+        float frontLamp = smoothstep(.23,.91,face);
+        float ridge = abs(slope.x) + abs(slope.y);
+        float fresnel = pow(1 - face,3);
+        float outer = smoothstep(-.11,.23,dot(v,normalize(f.normal)));
+        float ao = lerp(.19,1,saturate(1-zone.b)) * lerp(.62,1,visibility);
+        float edge = lerp(.53,1,outer);
+        float metalLine = smoothstep(.46,.72,zone.r);
+        float3 gold = sqrt(saturate(baseCloth / max(.01,max(baseCloth.r,max(baseCloth.g,baseCloth.b)))));
+        float3 lobe = lerp(1, gold, .66 * metalLine);
+        float spec = (.21 + .79 * metalLine) * (.045 + .65 * shine + .19 * brushed + .073 * fresnel);
+        float weaveLight = exp2(clamp(2.01 * warp, -.92, .87));
+        float glint = smoothstep(.04, .28, ridge) * frontLamp * smoothstep(.05,.7,gloss);
+        float3 embroidery = lobe * (spec + .42 * glint * weaveLight) * (.62 + .53 * metalLine);
+        if (settings.w == 35)
+        {
+            // 让缎面保持染色后的色相。根据纱线起伏产生局部明暗，内衬只反射散射光。
+            float contrast = exp2(clamp(3.32 * warp, -1.23, .67));
+            float3 satin = c * contrast * lerp(.66, 1, outer);
+            float3 filaments = embroidery * ao * settings.x * edge * (.43 + .57 * face);
+            float catchLight = pow(saturate(6 * ridge),3) * frontLamp;
+            c = lerp(c, satin + filaments * (.068 + .53 * catchLight), .78);
+        }
+        else
+        {
+            float3 dye = saturate(baseCloth * float3(1.02,.97,.94));
+            float3 metalThread = dye * (.19 + .32 * diffuseLight + .26 * face) + embroidery * .62;
+            float3 woven = max(.0001, metalThread * ao);
+            float luster = smoothstep(.12,.81,tex.a);
+            float values = lerp(.56, 1.12, luster);
+            float3 fiber = woven * values * exp2(clamp(1.83 * warp, -1.6,1.6));
+            float flash = .64 * pow(saturate(dot(n,h)),82) + .25 * glint;
+            fiber += flash * sqrt(gold) * ao * (.11 + .89 * luster);
+            c = lerp(c, fiber * settings.x, lerp(.68,.35,luster));
+        }
+    }
+    if (settings.y == 6 && (settings.w == 39 || settings.w == 36 || settings.w == 5))
+        c += TextileGlint(pigment, n, v, zone.rgb, occlusion, visibility);
+    if (hair && hairBayer.x > 0)
+    {
+        // 毛干方向由当前三角形的 UV 导数确定，沿切向和横截面分别求镜面反射。
+        float2 strand = strandMap.x > 0 ? f.uv.yx : f.uv;
+        float3 axis = ddx(f.world) * ddy(strand.x) - ddy(f.world) * ddx(strand.x);
+        axis *= rsqrt(max(dot(axis,axis),1.e-14));
+        float3 q = f.world - head.xyz;
+        q.y *= .54;
+        float3 shell = q * rsqrt(max(dot(q,q),1.e-10));
+        float diffuse = saturate(dot(n,l) * .46 + dot(shell,l) * .54);
+        float facing = saturate(.56 * dot(n,v) + .44 * dot(shell,v));
+        float response = smoothstep(.16,.86,diffuse) * smoothstep(.08,.79,facing);
+        float vertical = dot(normalize(f.normal),float3(0,1,0));
+        float curtain = smoothstep(.44,1.45,-q.y);
+        float alignment = 1 - smoothstep(.32,.78,abs(vertical));
+        float bend = smoothstep(.05,.43,vertical) * smoothstep(-.82,.32,q.z);
+        float tips = 1 - smoothstep(.1,.53,(f.world-head.xyz).y);
+        float curls = 1 - smoothstep(-.18,.44,q.z);
+        float foreLock = smoothstep(.41,.89,q.z);
+        float overhang = saturate(1 - smoothstep(-.74,.14,vertical));
+        response = lerp(response, .65 * alignment + .22, curtain);
+        response *= 1 - .68 * overhang * (1 - curtain);
+        response *= 1 - .54 * tips * foreLock;
+        float grain = FiberSample(f.uv, strand);
+        float shift = dot(axis,h) + .065 * dot(n,h) + grain * .13;
+        float band = exp2(-shift * shift * lerp(31,142,hairBayer.w));
+        float peak = pow(saturate(dot(n,h)),lerp(6,45,hairBayer.w));
+        float shine = lerp(peak,band,hairBayer.z) * (.15 + .85 * saturate(dot(n,h)));
+        float cavity = smoothstep(.32,.80,f.drape);
+        float3 reflected = .073 * hairSpecular.rgb * shine * exp2(2 * grain);
+        float3 direction = lerp(float3(.20,.14,.14),float3(1.03,1.06,1.055),response);
+        float3 lit = albedo * direction * (.33 + .116 * response) * exp2(1.02 * grain);
+        lit *= (1 - .68 * cavity) * (.78 + .27 * alignment + .08 * bend);
+        lit *= lerp(float3(1,1,1),float3(.66,.61,.57),tips * foreLock * (1 - curtain));
+        lit *= 1 - curls * (.15 + .38 * overhang) * (1 - curtain);
+        c = lerp(c, (lit + reflected) * (.77 + .23 * visibility) * settings.x, .76);
+    }
+    if (skylightVP[3][3] > .5 && eye.w > 0)
+    {
+        float3 q = f.world - head.xyz;
+        float limit = smoothstep(-3.38, -1.25, q.y) * (1 - smoothstep(1.45,2.51,length(q.xz)));
+        if (limit > 0)
+        {
+            float contact = OverheadShade(f.world,normalize(f.normal)) * limit;
+            float low = 1 - smoothstep(-1.34,-.66,q.y);
+            float face = skin && settings.w == 2 ? 1 : 0;
+            // 天光绕过面颊，贴近下颌的颈部只保留环境反射。虹膜的反光比面部漫反射受影响小。
+            float falloff = skin ? lerp(.17,lerp(.93,.34,face),low) : hair ? .23 : eyes ? .075 : .17;
+            if (face)
+            {
+                // 只有遮挡投影覆盖的近场才出现窄的颏下暗部。下颌更贴近颈部时，半影收窄。
+                float2 uv = f.uv * 1024;
+                float neck = (1-smoothstep(21,43,abs(uv.x-390))) * smoothstep(33,49,uv.y) *
+                             (1-smoothstep(51,62,uv.y));
+                float chin = smoothstep(968,992,uv.x) * (1-smoothstep(65,122,abs(uv.y-529.24)));
+                float near = (1-smoothstep(.88,1.05,-q.y)) * smoothstep(.48,.76,-q.y);
+                float under = max(neck,chin) * near * (1-smoothstep(.33,.64,q.z));
+                falloff = lerp(falloff, .90, under);
+            }
+            float weight = falloff * lerp(.79, 1, 1 - visibility);
+            c *= 1 - contact * weight * lerp(float3(1,1,1), float3(.87,1,.97), max(face,low));
+        }
+    }
+    if (fiberGrid.x > 0 && eye.w > 0 && (hair || skin || eyes || brows))
+    {
+        if (fiberGrid.w > 0)
+        {
+            float contact = OrnamentShade(f.world);
+            float shadow = hair ? .83 : eyes ? .08 : .24;
+            c *= 1 - contact * shadow * float3(.94,.98,1);
+        }
+        bool receiver = skin && settings.w == 2;
+        float absorption;
+        float depth = FiberOpticalDepth(f.world,receiver,absorption);
+        if (hair)
+        {
+            // 透光随厚度指数衰减，留出漫射和背光。暗色发丝把更多的能量吸收在外层。
+            float pigment = dot(albedo,float3(.26,.65,.09));
+            float pale = smoothstep(.065,.48,pigment);
+            float3 radial = normalize(f.world - head.xyz + float3(0,.0001,0));
+            float rear = smoothstep(.07,.62,-radial.z);
+            float opacity = 1 - exp2(-depth * lerp(.25,.15,pale));
+            float3 tintThrough = 1 - opacity * lerp(.32,.36,pale) * float3(.99,1,1.01);
+            // 发色与光泽贴图已经衰减的间接光不能再以原始染料的亮度叠加。
+            float blonde = smoothstep(.27, .65, pigment);
+            float3 reflected = min(c * 1.32,albedo) * exp2(-depth * .14);
+            float3 scattered = reflected * (.025 + .19 * rear) * blonde * float3(.74,.97,1.20);
+            float spec = (1 - smoothstep(.012,.082,pigment)) * (.0024 + .0050 * rear);
+            float3 gleam = spec * float3(.77,.91,1.22) * saturate(hairSpecular.w * 2);
+            float3 exposed = (scattered + gleam) * (.37 + .63 * saturate(abs(dot(n,v))));
+            c = (c + exposed) * tintThrough;
+        }
+        else
+        {
+            c *= 1 - (eyes ? .033 : .064) * (1 - exp2(-.45 * depth));
+            if (receiver && absorption > 0)
+            {
+                float brim = smoothstep(-.51,-.16,(f.world-head.xyz).y);
+                float thick = smoothstep(1.15,3.6,absorption);
+                float blocked = (1 - exp2(-.74 * absorption)) * (.21 + .39 * (1 - visibility) + .36 * thick);
+                c *= 1 - brim * blocked * float3(.91,1,.96);
+            }
+        }
+    }
+    if (hair && strandRelief.z > 0)
+    {
+        float2 uv = f.uv * strandOcclusionUV.xy + strandOcclusionUV.zw;
+        float4 occ = strandOcclusion.Sample(strandOcclusionSampler, uv);
+        float4 area = strandOcclusion.SampleBias(strandOcclusionSampler, uv, 2.65);
+        float ridge = clamp((occ.g-area.g)*.78 + (occ.a-area.a)*.50, -.5, .35);
+        // 大尺度遮蔽只作用于间接散射光。沿发轴保留贴图里的深浅变化，透明覆盖不变。
+        float indirect = lerp(.78, .38, visibility * saturate(dot(n,l)));
+        c *= lerp(1, max(.10,area.g), indirect) * exp2(1.57 * ridge);
+    }
+    if (hair && hairReflection.w > 0 && strandResponse.w <= 0)
+    {
+        // 镜面分量来自毛干外层，不能与内部染料同样衰减。按网格 UV 解算实际发轴，
+        // 沿主光和视线的半角方向形成窄反射，弯曲的发片逐束偏转。
+        float2 fiberUV = strandMap.x > 0 ? f.uv.yx : f.uv;
+        float3 axis = ddx(f.world) * ddy(fiberUV.x) - ddy(f.world) * ddx(fiberUV.x);
+        float length2 = dot(axis, axis);
+        axis *= rsqrt(max(length2, 1.e-16));
+        axis *= axis.y < 0 ? -1 : 1;
+        float3 offset = f.world - head.xyz;
+        float3 normal = normalize(offset * float3(1,.46,1) + float3(0,.0001,0));
+        float facing = saturate(dot(normal,v));
+        float value = dot(albedo,float3(.26,.65,.09));
+        float pale = smoothstep(.07,.39,value);
+        float spread = FiberSample(f.uv, fiberUV);
+        float tilt = dot(axis,h) - .041 + .33 * spread;
+        float rough = 1 - hairSpecular.w;
+        float width = lerp(252,81,rough);
+        float peak = exp2(-tilt * tilt * width);
+        float forward = smoothstep(-.19,.64,normal.z);
+        float side = abs(dot(n,v));
+        float strip = offset.y - lerp(-.21,.058,forward) + .126 * dot(axis,v) + .24 * spread;
+        float focus = exp2(-48 * strip * strip);
+        float curve = saturate(sampling.y * .28);
+        float ring = hairReflection.x * hairReflection.y * step(1.e-16,length2);
+        float sheen = pow(saturate(1 - side), hairReflection.z);
+        float posture = smoothstep(-.64,-.21,offset.y) * (1 - smoothstep(.35,.82,offset.y));
+        float light = (.22 + .78 * visibility) * (.34 + .66 * saturate(dot(h,normal)));
+        float band = curve * ring * facing * posture * peak * (.15 + focus * .85);
+        float3 color = hairSpecular.rgb * hairSpecular.rgb;
+        float3 f0 = (.016 + .047 * color) * lerp(.81,1.28,surface.w);
+        float3 rimLight = float3(.023,.023,.035) * sheen * (.17 + .83 * surface.w);
+        float3 key = (f0 * band * light + rimLight * (.19 + .43 * visibility)) * (1 - .91 * pale);
+        // 仅提升掠射束和发环的各向异性，避免低频漫反射把细纹冲淡。
+        float micro = exp2(clamp(7.5 * spread, -2.63, 2.22));
+        c += key * micro * (.26 + .61 * hairSpecular.w) * settings.x;
+        if (strandRelief.w > 0)
+        {
+            float lightFacing = saturate(dot(normal, h));
+            float3 shift = lerp(float3(.85,.89,1.12), hairSpecular.rgb, .61);
+            float lobe = FiberBand(dot(axis,h) + spread * .58, 107);
+            float reflectance = (.14 + .86 * visibility) * (.27 + .73 * lightFacing);
+            // 纵向散射主要来自浅色毛干，深色染料保留沿法线变化的掠射边缘。
+            float3 broad = min(saturate(albedo), c * 1.28) * (.12 + .27 * lightFacing);
+            broad *= (.73 - .49 * f.drape) * lerp(.08, .87, smoothstep(.36,.76,value));
+            broad *= lerp(.27, 1, smoothstep(.01,.5,hairSpecular.w));
+            float3 curveLight = shift * (.003 + .063 * value) * (ring * lobe + .53 * sheen);
+            float shade = .45 - f.drape;
+            float variation = (.44 * shade + .29 * spread) * (.42 + saturate(hairSpecular.w));
+            c = max(0, c * exp2(variation) + (broad + curveLight) * reflectance * settings.x);
+        }
+    }
+    if (settings.y == 0 && settings.w == 22)
+    {
+        // 彩膜的反射色取决于入射角与膜厚。只衰减染色，白色灯带仍沿棱边移动。
+        float3 ray = reflect(-v,n);
+        float facing = saturate(abs(dot(n,v)));
+        float fringe = pow(1 - facing,1.6);
+        float phase = fabricTint.y + .48 * (1-facing) + .10 * dot(n,l);
+        float3 film = .5 + .5*cos(6.28319 * (phase + float3(.06,.41,.72)));
+        float3 chroma = lerp(1,film,saturate(fabricTint.w)) * fabricTint.x;
+        float3 reflection = StudioRadiance(ray,.031);
+        float3 spectral = pow(max(.0001,reflection),.97 + .79*fabricTint.z);
+        float3 hue = albedo / max(.001, max(albedo.r, max(albedo.g, albedo.b)));
+        float3 rim = spectral * (.075 + .29 * fringe + .078 * gloss);
+        float3 baseTint = lerp(float3(.67,.72,1),float3(.93,.61,1),hue.r);
+        float3 shine = saturate(rim * (.66 + .45 * chroma)) * baseTint;
+        float3 lacquer = albedo * (.09 + .32 * diffuseLight) + shine;
+        c = (.16*c + lacquer) * settings.x;
+    }
+    if (settings.y == 0 && settings.w == 45)
+    {
+        // 抛光的薄片在掠射角更亮。法线图描述片内刻纹，掠射光来自真实棱边。
+        float3 flat = cross(ddy(f.world), ddx(f.world));
+        flat *= rsqrt(max(1.e-16,dot(flat,flat)));
+        flat *= dot(flat,v) < 0 ? -1 : 1;
+        float3 facet = normalize(.76 * n + .24 * flat);
+        float3 ray = reflect(-v,facet);
+        float facing = abs(dot(v,facet));
+        float rim = pow(1-saturate(facing),3);
+        float3 specular = StudioRadiance(ray,(1-gloss)*.29);
+        float ridge = pow(saturate(dot(facet,h)),lerp(18,124,gloss));
+        float shine = lerp(.33,1.71,rim) + 1.23*ridge;
+        float3 foil = lerp(.058.xxx,albedo,metal);
+        float3 air = albedo * (.015 + .095*diffuseLight*(1-metal));
+        float3 returned = (.53 + .47 * visibility) * (specular * shine + 1.05 * ridge);
+        float3 inside = normalize(-l - weave.x * facet);
+        float scatter = pow(saturate(dot(v,inside)), max(.1,weave.y));
+        float direct = scatter * weave.w * lerp(1,visibility,fabricTint.y);
+        float glow = .064 * weave.z + .057 * fabricTint.z;
+        float behind = saturate(dot(ray, normalize(v + .46*l)));
+        float edge = pow(behind,26) * (1.32 + .89*gloss);
+        float3 reflected = (returned + edge) * float3(1,.94,1.02);
+        float3 tintLight = lerp(float3(.93,.96,1.04),float3(.62,.94,1.22),saturate(fabricTint.z*.24));
+        float3 thin = air + foil * reflected + rim * .061;
+        thin += glow * (direct + fabricTint.x) * tintLight * albedo;
+        c = thin * settings.x;
+        if (settings.z < 0)
+        {
+            float path = 1 / max(.38, facing);
+            float reflective = max(returned.r,max(returned.g,returned.b));
+            float coverage = .67 + 1.16 * smoothstep(.18,.93,reflective + edge);
+            alpha = 1 - pow(1 - saturate(alpha),path * coverage);
+        }
+    }
+    if (settings.y == 0 && settings.w == 44)
+    {
+        // 无金属贴图的镀层由各染色区定义材质。用法线反射灯带，金属反射保留底色。
+        float3 ray = reflect(-v,n);
+        float3 key = normalize(lerp(l,v,.31));
+        float specular = pow(saturate(dot(ray,key)),lerp(7,68,gloss));
+        float strip = exp2(-53 * (ray.y-.32) * (ray.y-.32));
+        float face = saturate(dot(n,v));
+        float reflection = (.085 + .15 * face + .42 * strip + .94 * specular) * (.47 + .53 * visibility);
+        float3 baseMetal = lerp(.047.xxx,albedo,metal);
+        float3 radiant = baseMetal * reflection * float3(1.20,1,.84) * settings.x;
+        c = lerp(c, radiant + .066 * specular, .81 * metal);
+    }
+    if (emissiveColor.w > 0)
+    {
+        float3 mask = flowImage.Sample(texSampler, f.uv * emissiveUV.xy + emissiveUV.zw).rgb;
+        c += FromDisplay(mask) * emissiveColor.rgb * emissiveColor.w;
     }
     return float4(c, alpha);
 }

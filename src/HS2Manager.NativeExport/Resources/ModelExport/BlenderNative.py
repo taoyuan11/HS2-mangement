@@ -72,7 +72,10 @@ def setup_world(scene, data, folder):
         data["ReflectionTexture"] or data["EnvironmentTexture"],
     )
     backdrop = background(
-        "HS2 visible background", 1, data["Background"], data["EnvironmentTexture"] if data["SkyBackground"] else ""
+        "HS2 visible background",
+        1,
+        data["Background"],
+        data.get("BackgroundTexture", data["EnvironmentTexture"]) if data["SkyBackground"] else "",
     )
     rays = nodes.new("ShaderNodeLightPath")
     gloss = nodes.new("ShaderNodeMixShader")
@@ -262,6 +265,8 @@ def setup_scene(data, folder):
         if kind != "SUN":
             light_data.energy *= max(1, source["Range"] * 0.1) ** 2
         light_data.use_shadow = source["Shadows"]
+        if kind == "SUN" and "AngularDiameter" in source:
+            light_data.angle = math.radians(source["AngularDiameter"])
         if kind == "SPOT":
             light_data.spot_size = math.radians(source["SpotAngle"])
         light = bpy.data.objects.new(source["Name"], light_data)
@@ -322,6 +327,18 @@ def check_scene(expected):
     if scene.camera is None or "HS2_ExportScene" not in scene:
         raise RuntimeError("原生场景缺少预览相机或场景快照。")
     data = json.loads(scene["HS2_ExportScene"])
+    if len([o for o in scene.objects if o.type == "LIGHT"]) < len(data["Lights"]):
+        raise RuntimeError("重开场景后缺少预览灯光。")
+    for light in data["Lights"]:
+        if "AngularDiameter" in light:
+            obj = scene.objects.get(light["Name"])
+            if not obj or obj.type != "LIGHT" or obj.data.type != "SUN":
+                raise RuntimeError("重开场景后缺少独立方向光。")
+            forward = obj.matrix_world.to_quaternion() @ Vector((0, 0, -1))
+            if forward.dot(position(light["Direction"], 1).normalized()) < 0.99999:
+                raise RuntimeError("独立方向光在导出时发生翻转。")
+            if abs(obj.data.energy - light["Intensity"] * math.pi) > 1e-4:
+                raise RuntimeError("独立方向光在导出时丢失强度。")
     expected_geometry = json.loads(scene["HS2_ExportGeometry"])
     from mathutils.kdtree import KDTree
 

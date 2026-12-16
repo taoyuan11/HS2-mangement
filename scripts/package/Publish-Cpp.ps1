@@ -149,6 +149,9 @@ try {
     $docs = Join-Path $source 'docs'
     foreach ($file in Get-SafeFiles $docs) {
         $relative = $file.FullName.Substring($docs.Length).TrimStart('\', '/')
+        if ($relative -eq 'INDEPENDENT-DEVELOPMENT-PLAN.md') {
+            continue
+        }
         $copySources.Add($file.FullName)
         $copyTargets.Add((Join-Path $staging ('docs/' + $relative)))
     }

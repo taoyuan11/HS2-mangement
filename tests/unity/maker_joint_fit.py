@@ -27,12 +27,16 @@ CENTERS = np.array([.64, .55, .28, .64, .46, .65, .37, -.4, .37, .16, .7, .32, .
                     .4, .2, .33, .1, .58, .42, .71, .65, .84, .25, .45, .39, .38, .37, .38, .5])
 SPREAD = np.array([.22, .12, .28, .19, .15, .12, .12, .19, .12, .12, .21, .14, .18, .11, .12, .16, .12,
                    .12, .58, .16, .32, .13, .17, .34, .14, .21, .31, .14, .16, .14, .12, .14, .12])
-SLIDERS = {
-    "spine": (0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22),
-    "upper": (0, 1, 2, 9, 10, 11, 12, 13, 15, 16, 17, 18, 22, 28, 29, 30, 31),
-    "lower": (0, 1, 9, 11, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31),
-    "head": (0, 1, 2, 9, 10, 11, 12, 13, 18),
+# Local joint order follows GROUPS. The two sides share the same set of legal channels.
+# Keep these supports aligned with JointCorrections::Affects in the native rig.
+SUPPORT = {
+    "spine": ((19, 20, 21, 22, 23, 24), (16, 17, 18, 19, 20),
+              (1, 2, 3, 4, 5, 6, 7, 8, 12, 13, 14, 15, 29, 32), (10, 11)),
+    "upper": ((12, 13, 29, 30), (12, 30, 31), (12, 31)) * 2,
+    "lower": ((21, 22, 23, 24, 25, 26, 27), (26, 27, 28), (28,)) * 2,
+    "head": ((9,), (9,), (10, 11)),
 }
+SLIDERS = {name: (0, *sorted(set().union(*rows))) for name, rows in SUPPORT.items()}
 GAINS = np.array([.034, .039, .036, .026, .022, .032, .025, .019, .021], "f")
 LEVELS = ({8: .46, 4: .54}, {4: .51, 2: .35, 8: .14}, {2: .38, 1: .4, 4: .18, 8: .04}, {1: .72, 2: .21, 4: .07})
 
@@ -56,20 +60,32 @@ def symmetry(group):
     return np.block([[identity, .47 * identity], [mirror, -.47 * mirror]])
 
 
-def projection(geometry, sliders, mirror):
+def channel_mask(group):
+    """Accept the intercept and stature everywhere. Other terms are joint-specific."""
+    terms = (-1, *SLIDERS[group])
+    allowed = [[i <= 0 or i in row for row in SUPPORT[group]] for i in terms]
+    return np.repeat(np.asarray(allowed, dtype="f"), 9, axis=1)
+
+
+def projection(geometry, sliders, mirror, mask=None):
     """Implicit M @ kron(sliders, mirror), with M block diagonal by card."""
     if geometry.shape[1] != sliders.shape[0] * mirror.shape[0]:
         raise ValueError("Expected one joint block per card")
     transpose = geometry.T.tocsr()
     width = sliders.shape[1] * mirror.shape[1]
 
+    if mask is not None and mask.shape != (sliders.shape[1], mirror.shape[1]):
+        raise ValueError("Unexpected joint support shape")
+
     def forward(x):
-        corrections = sliders @ x.reshape(sliders.shape[1], -1) @ mirror.T
+        theta = x.reshape(sliders.shape[1], -1)
+        corrections = sliders @ (theta if mask is None else theta * mask) @ mirror.T
         return geometry @ corrections.ravel()
 
     def backward(y):
         gradient = (transpose @ y.ravel()).reshape(sliders.shape[0], -1)
-        return (sliders.T @ gradient @ mirror).ravel()
+        theta = sliders.T @ gradient @ mirror
+        return (theta if mask is None else theta * mask).ravel()
 
     return LinearOperator((geometry.shape[0], width), forward, backward, dtype=np.float32)
 
@@ -134,7 +150,7 @@ def design(items, folder, group, limit, seed):
     if not records or len(set(families)) < 4 or len(families) > 1000000:
         raise ValueError(f"Require 4+ visible {group} families and at most one million observations")
     geometry = sparse.block_diag(blocks, format="csr")
-    matrix = projection(geometry, slider_matrix(bodies, SLIDERS[group]), symmetry(group))
+    matrix = projection(geometry, slider_matrix(bodies, SLIDERS[group]), symmetry(group), channel_mask(group))
     return matrix, np.concatenate(importance).astype("f"), families, records
 
 
@@ -143,7 +159,7 @@ def fit(items, folder, group, kernels, limit, seed, iterations):
     data = design(items, folder, group, limit, seed)
     values, record = fit_design(items, group, kernels, data, seed, .00041, iterations, bound=1.4, stages=LEVELS,
                                 penalty=lambda x: sparsity(x, mirror.shape[1]))
-    theta = values.reshape(-1, mirror.shape[1])
+    theta = values.reshape(-1, mirror.shape[1]) * channel_mask(group)
     coefficients = (theta @ mirror.T).reshape(len(theta), -1, 9) * GAINS
     record["sliderNorms"] = np.linalg.norm(theta, axis=1).tolist()
     record["terms"] = ["bias", *(f"body{i}" for i in SLIDERS[group])]

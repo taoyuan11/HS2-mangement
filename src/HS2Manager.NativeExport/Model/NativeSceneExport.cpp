@@ -5,6 +5,9 @@
 #include "Pipeline/NativeFramePipeline.h"
 #include "PostProcessing/NativePostSettings.h"
 #include "Lighting/NativeSkybox.h"
+#include "Pipeline/IndependentLighting.h"
+#include "Materials/IndependentMaterial.h"
+#include "IndependentBytecode.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -58,9 +61,35 @@ float4 LutPS(Vertex i) : SV_Target
 
         struct EnvironmentImages
         {
-            std::vector<float> Lighting, Reflection, Grading;
+            std::vector<float> Lighting, Reflection, Backdrop, Grading;
             int LutSize = 0;
         };
+
+        EnvironmentImages CaptureStudio(GraphicsDevice &graphics, NativeSceneNode &root, bool background,
+                                        std::stop_token cancellation)
+        {
+            independent::MaterialConstants params{};
+            auto x = root.TransformDirection({1, 0, 0});
+            auto y = root.TransformDirection({0, 1, 0});
+            auto z = root.TransformDirection({0, 0, 1});
+            params.VP = {x.x, x.y, x.z, 0, y.x, y.y, y.z, 0, z.x, z.y, z.z, 0, 0, 0, 0, 1};
+            ExportGpuPass shader(graphics, {IndependentBackVS, IndependentBackVSSize},
+                                 {IndependentStudioPS, IndependentStudioPSSize}, sizeof(params));
+            auto draw = [&](float layer, int size)
+            {
+                CheckCancelled(cancellation);
+                GpuTexture target(graphics, size * 2, size, true, DXGI_FORMAT_R32G32B32A32_FLOAT, false);
+                params.Settings.x = layer;
+                shader.Draw(target, {reinterpret_cast<const uint8_t *>(&params), sizeof(params)}, {}, {});
+                return graphics.ReadbackFloat(target.Texture.Get());
+            };
+            EnvironmentImages images;
+            images.Lighting = draw(0, 512);
+            images.Reflection = draw(1, 512);
+            if (background)
+                images.Backdrop = draw(2, 1024);
+            return images;
+        }
 
         EnvironmentImages CaptureEnvironment(GraphicsDevice &graphics, NativeGpuAssetStore &assets,
                                              const CharacterDefinition &definition, const GpuVolume *lut,
@@ -186,6 +215,23 @@ float4 LutPS(Vertex i) : SV_Target
             return {bounds.Center, Scale(bounds.Extents, 2.f)};
         }
 
+        Json StudioLights(const NativeRenderCamera &camera, float multiplier, NativeSceneNode &root)
+        {
+            auto directions = independent::StudioLights(camera);
+            auto sun = [&](const char *name, Vector4 light, std::array<float, 4> color, float intensity,
+                           bool shadows, float diameter)
+            {
+                auto direction = root.InverseTransformDirection({-light.x, -light.y, -light.z});
+                return Json{{"Name", name}, {"Type", 1}, {"Position", V(root.InverseTransformPoint(camera.Position))},
+                            {"Direction", V(direction)}, {"Color", color}, {"Intensity", intensity},
+                            {"Range", 10}, {"SpotAngle", 30}, {"Shadows", shadows}, {"ShadowStrength", 1},
+                            {"AngularDiameter", diameter}};
+            };
+            return Json::array({sun("Studio Key", directions.Key, {1, .897f, .832f, 1}, .892f * multiplier, true, 8),
+                                sun("Studio Back", directions.Back, {.495f, .834f, 1, 1},
+                                    .38f * (.65f + .35f * multiplier), false, 12)});
+        }
+
         Json Lights(const EnvironmentDefinition &environment, const NativeRenderCamera &camera, float multiplier,
                     NativeSceneNode &root)
         {
@@ -290,28 +336,16 @@ float4 LutPS(Vertex i) : SV_Target
         SavePng(directory / Path("预览参考.png"), view.Width, view.Height, pixels);
         if (!includeScene)
             return {};
-        EnvironmentImages images;
-        if (character.Definition->Standalone)
-        {
-            images.Lighting.resize(1024 * 512 * 4);
-            for (int y = 0; y < 512; y++)
-                for (int x = 0; x < 1024; x++)
-                {
-                    auto pixel = &images.Lighting[(y * 1024 + x) * 4];
-                    auto light = .18f + .37f * (1 - y / 512.f);
-                    pixel[0] = light;
-                    pixel[1] = light * 1.04f;
-                    pixel[2] = light * 1.12f;
-                    pixel[3] = 1;
-                }
-            images.Reflection = images.Lighting;
-        }
-        else
-            images = CaptureEnvironment(graphics, assets, *character.Definition, pipeline.GradingLut(), cancellation);
+        const bool standalone = character.Definition->Standalone;
+        auto images = standalone ? CaptureStudio(graphics, *character.Root, view.UseGameBackground, cancellation)
+                                 : CaptureEnvironment(graphics, assets, *character.Definition, pipeline.GradingLut(),
+                                                      cancellation);
         auto folder = directory / "Environment";
         fs::create_directories(folder);
         WriteRadiance(folder / "lighting.hdr", 1024, 512, images.Lighting);
         WriteRadiance(folder / "reflection.hdr", 1024, 512, images.Reflection);
+        if (!images.Backdrop.empty())
+            WriteRadiance(folder / "background.hdr", 2048, 1024, images.Backdrop);
         if (!images.Grading.empty())
             WriteOpenExr(folder / "grading.exr", images.LutSize * images.LutSize, images.LutSize, images.Grading);
         NativePostSettings defaults(environment);
@@ -357,7 +391,9 @@ float4 LutPS(Vertex i) : SV_Target
                       {"NearClip", camera.Near},
                       {"FarClip", camera.Far},
                       {"SourceRootPosition", V(character.Root->Position())},
-                      {"SkyBackground", view.UseGameBackground && environment.DhhEnabled},
+                      {"SkyBackground", view.UseGameBackground && (standalone || environment.DhhEnabled)},
+                      {"BackgroundTexture", images.Backdrop.empty() ? "Environment/lighting.hdr"
+                                                                    : "Environment/background.hdr"},
                       {"Background", Linear(view.UseGameBackground ? environment.Background
                                                                    : std::array{view.Background.x, view.Background.y,
                                                                                 view.Background.z, view.Background.w})},
@@ -374,7 +410,8 @@ float4 LutPS(Vertex i) : SV_Target
                       {"LutTexture", images.Grading.empty() ? "" : "Environment/grading.exr"},
                       {"LutEncoding", images.Grading.empty() ? "None" : "LogC"},
                       {"LutSize", images.LutSize},
-                      {"Lights", Lights(environment, camera, view.KeyLightMultiplier, *character.Root)},
+                      {"Lights", standalone ? StudioLights(camera, view.KeyLightMultiplier, *character.Root)
+                                            : Lights(environment, camera, view.KeyLightMultiplier, *character.Root)},
                       {"Post", post},
                       {"Warnings", warnings}};
         view.Position = character.Root->InverseTransformPoint(view.Position);

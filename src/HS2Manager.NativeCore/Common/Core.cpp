@@ -337,6 +337,18 @@ namespace hs2
         HS2_JSON_READ(Property);
     }
 
+    void to_json(Json &j, const AccessoryHint &v)
+    {
+        j = {{"Slot", v.Slot}, {"Category", v.Category}, {"Name", v.Name}};
+    }
+
+    void from_json(const Json &j, AccessoryHint &v)
+    {
+        HS2_JSON_READ(Slot);
+        HS2_JSON_READ(Category);
+        HS2_JSON_READ(Name);
+    }
+
     void to_json(Json &j, const CardRecord &v)
     {
         j = Json::object();
@@ -358,6 +370,8 @@ namespace hs2
         HS2_JSON_WRITE(Collection);
         HS2_JSON_WRITE(Notes);
         HS2_JSON_WRITE(Dependencies);
+        HS2_JSON_WRITE(AccessoryHints);
+        HS2_JSON_WRITE(AccessoryHintsIndexed);
         HS2_JSON_WRITE(PluginDataIds);
         HS2_JSON_WRITE(DependenciesComplete);
         HS2_JSON_WRITE(Availability);
@@ -385,6 +399,8 @@ namespace hs2
         HS2_JSON_READ(Collection);
         HS2_JSON_READ(Notes);
         HS2_JSON_READ(Dependencies);
+        HS2_JSON_READ(AccessoryHints);
+        HS2_JSON_READ(AccessoryHintsIndexed);
         HS2_JSON_READ(PluginDataIds);
         HS2_JSON_READ(DependenciesComplete);
         HS2_JSON_READ(Availability);
@@ -456,6 +472,8 @@ namespace hs2
         HS2_JSON_WRITE(Hash);
         HS2_JSON_WRITE(Phase);
         HS2_JSON_WRITE(Error);
+        if (!v.Package.is_null() && v.Phase != "Indexed" && v.Phase != "RolledBack" && v.Phase != "Superseded")
+            HS2_JSON_WRITE(Package);
         HS2_JSON_WRITE(ExpectedSourceHash);
         HS2_JSON_WRITE(BackupPath);
         HS2_JSON_WRITE(SwapBackup);
@@ -475,6 +493,7 @@ namespace hs2
         HS2_JSON_READ(Hash);
         HS2_JSON_READ(Phase);
         HS2_JSON_READ(Error);
+        HS2_JSON_READ(Package);
         HS2_JSON_READ(ExpectedSourceHash);
         HS2_JSON_READ(BackupPath);
         HS2_JSON_READ(SwapBackup);

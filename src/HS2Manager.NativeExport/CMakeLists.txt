@@ -28,6 +28,7 @@ if(TARGET hs2_core AND TARGET hs2_rendering)
         Baking/ExportGpuPass.cpp
         Images/ImageFiles.cpp
         Baking/NativePbrBake.cpp
+        Baking/IndependentPbrBake.cpp
         Model/NativeCharacterExport.cpp
         Model/NativeSceneExport.cpp
         Model/ModelExport.cpp
@@ -39,7 +40,7 @@ if(TARGET hs2_core AND TARGET hs2_rendering)
     target_include_directories(
         hs2_model_export
         PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
-        PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
+        PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "$<TARGET_PROPERTY:hs2_rendering,BINARY_DIR>/independent"
     )
     target_link_libraries(
         hs2_model_export

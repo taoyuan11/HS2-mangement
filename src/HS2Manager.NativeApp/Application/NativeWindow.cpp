@@ -155,9 +155,11 @@ namespace hs2::ui
             Markup::XamlReader::Load(ReadText(ExecutableDirectory() / L"Styles.xaml")).as<ResourceDictionary>());
     }
 
-    std::shared_ptr<NativeWindow> NativeWindow::Create(fs::path directory, std::unique_ptr<CardRepository> repository)
+    std::shared_ptr<NativeWindow> NativeWindow::Create(fs::path directory, std::unique_ptr<CardRepository> repository,
+                                                        fs::path previewSource)
     {
         auto result = std::shared_ptr<NativeWindow>(new NativeWindow(std::move(directory), std::move(repository)));
+        result->pendingPreview_ = std::move(previewSource);
         result->Initialize();
         return result;
     }
@@ -167,8 +169,8 @@ namespace hs2::ui
           repository_(std::move(repository)), model_(make_self<Observable>())
     {
         ResourceContext::PrepareApplication(settings_, *repository_, dataDirectory_, ExecutableDirectory());
-        library_ = std::make_unique<CardLibraryService>(*repository_);
-        files_ = std::make_unique<CardFileService>(*repository_);
+        library_ = std::make_unique<CardLibraryService>(*repository_, true);
+        files_ = std::make_unique<CardFileService>(*repository_, Path(settings_.GamePath));
     }
 
     NativeWindow::~NativeWindow()
@@ -186,6 +188,10 @@ namespace hs2::ui
             projects_->Hide();
         if (searchTimer_)
             searchTimer_.Stop();
+        diagnosisCancellation_.request_stop();
+        diagnosisWork_.request_stop();
+        if (diagnosisWork_.joinable())
+            diagnosisWork_.join();
         temporaryCancellation_.request_stop();
         updateWork_.request_stop();
         if (updateWork_.joinable())
@@ -579,7 +585,7 @@ namespace hs2::ui
 
     void NativeWindow::Refresh()
     {
-        if (!settings_.MigrationSource.empty() || !ResourceContext::Initialized(Path(settings_.GamePath)) ||
+        if (!libraryReady_ || !settings_.MigrationSource.empty() || !ResourceContext::Initialized(Path(settings_.GamePath)) ||
             !ResourceContext::PendingSummary(*repository_).empty())
         {
             StartLibraryScan();
@@ -612,7 +618,7 @@ namespace hs2::ui
                           {
                               return !Within(Path(card.Path), Path(settings_.GamePath));
                           });
-        mods_ = std::make_unique<ModDependencyService>(*repository_);
+        mods_ = std::make_shared<ModDependencyService>(*repository_);
         duplicates_.clear();
         std::unordered_map<std::string, std::vector<std::string>> hashes;
         std::set<std::string> collections(settings_.Collections.begin(), settings_.Collections.end()), tags;
@@ -859,6 +865,7 @@ namespace hs2::ui
                     break;
                 }
         }
+        diagnosisCancellation_.request_stop();
         model_->Set(L"SelectedCard", current, false);
         model_->Put(L"HasSelection", !selected.empty());
         model_->Put(L"CanModify", !busy_ && !selected.empty());
@@ -878,13 +885,69 @@ namespace hs2::ui
         model_->Text(L"EditNotes", card.Notes);
         model_->Put(L"FavoriteText", card.Favorite ? L"已收藏" : L"收藏人物卡");
         model_->Put(L"FavoriteGlyph", card.Favorite ? L"\uE735" : L"\uE734");
+        model_->Set(L"DetailDependencies", single_threaded_observable_vector<Object>(), false);
+        model_->Text(L"DependencySummary", "正在核对清单和资源包…");
+        QueueDiagnosis(card);
+    }
+
+    void NativeWindow::QueueDiagnosis(const CardRecord &card)
+    {
+        // 只有最近一次选择需要扫描。读压缩包在单独线程完成，切卡不等待旧请求退出。
+        if (!diagnosisWork_.joinable())
+            diagnosisWork_ = std::jthread([this, weak = weak_from_this(), queue = dispatcher_](std::stop_token stop)
+            {
+                while (!stop.stop_requested())
+                {
+                    std::optional<DiagnosisRequest> request;
+                    {
+                        std::unique_lock lock(diagnosisMutex_);
+                        if (!diagnosisChanged_.wait(lock, stop, [&] { return diagnosisRequest_.has_value(); }))
+                            return;
+                        request.swap(diagnosisRequest_);
+                    }
+                    auto token = request->Token;
+                    if (token.stop_requested())
+                        continue;
+                    std::vector<DependencyResult> results;
+                    try
+                    {
+                        results = request->Service->Diagnose(request->Card, request->Library,
+                                                             fs::is_directory(request->Library), token);
+                    }
+                    catch (const Cancelled &)
+                    {
+                        continue;
+                    }
+                    catch (const std::exception &error)
+                    {
+                        results.push_back({"资源检查", DependencyState::Unknown, error.what()});
+                    }
+                    if (token.stop_requested() || stop.stop_requested())
+                        continue;
+                    queue.TryEnqueue([weak, token, results = std::move(results)]
+                    {
+                        if (auto owner = weak.lock(); owner && !owner->closing_ && !token.stop_requested())
+                            owner->ShowDiagnosis(results);
+                    });
+                }
+            });
+        diagnosisCancellation_ = {};
+        {
+            std::lock_guard lock(diagnosisMutex_);
+            diagnosisRequest_ = DiagnosisRequest{mods_, card, Path(settings_.GamePath),
+                                                  diagnosisCancellation_.get_token()};
+        }
+        diagnosisChanged_.notify_one();
+    }
+
+    void NativeWindow::ShowDiagnosis(const std::vector<DependencyResult> &results)
+    {
         auto deps = single_threaded_observable_vector<Object>();
         int missing = 0, unknown = 0;
-        for (auto const &dep :
-             mods_->Diagnose(card, Path(settings_.GamePath), fs::is_directory(Path(settings_.GamePath))))
+        for (auto const &dep : results)
         {
             auto item = make_self<Observable>();
-            item->Put(L"Label", dep.State == DependencyState::Found     ? L"已找到"
+            item->Put(L"Label", dep.State == DependencyState::Found     ? L"已核对清单"
                                 : dep.State == DependencyState::Missing ? L"缺失"
                                                                         : L"无法判断");
             item->Set(L"Color",

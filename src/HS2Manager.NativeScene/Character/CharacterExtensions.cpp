@@ -6,9 +6,7 @@
 #include "Mods/ModIndex.h"
 #include "Library/StandaloneLibrary.h"
 #include <windows.h>
-#include <shlwapi.h>
-#include <xmllite.h>
-#include <wrl/client.h>
+#include "Serialization/AccessoryData.h"
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -228,8 +226,20 @@ namespace hs2
             fs::path Cache;
             std::stop_token Cancellation;
 
-            void Warning(std::string text)
+            void Warning(std::string text, const std::string &plugin = {})
             {
+                auto &records = State.PluginRecords;
+                auto it = std::find_if(records.rbegin(), records.rend(), [&](auto &r)
+                {
+                    return plugin.empty() || r.Original.Guid == plugin;
+                });
+                if (it != records.rend())
+                {
+                    it->State = ResourceState::UnsupportedPlugin;
+                    if (!it->Reason.empty())
+                        it->Reason += "\n";
+                    it->Reason += text;
+                }
                 Definition.Diagnostics.push_back(std::move(text));
             }
 
@@ -466,60 +476,9 @@ namespace hs2
                 auto text = Text(Get(data, "additionalAccessories"));
                 if (text.empty())
                     return;
-                Require(text.size() <= 4 * 1024 * 1024, "扩展配饰 XML 长度超限。");
-                using Microsoft::WRL::ComPtr;
-                ComPtr<IStream> input;
-                input.Attach(
-                    SHCreateMemStream(reinterpret_cast<const BYTE *>(text.data()), static_cast<UINT>(text.size())));
-                Require(input.Get() != nullptr, "配饰 XML 内存不足。");
-                ComPtr<IXmlReader> xml;
-                auto check = [](HRESULT code)
+                int slot = 20;
+                for (const auto &attributes : ReadExtraAccessories(text, Cancellation))
                 {
-                    Require(SUCCEEDED(code), "配饰 XML 格式无效或含禁止的 DTD。");
-                };
-                check(CreateXmlReader(__uuidof(IXmlReader), reinterpret_cast<void **>(xml.GetAddressOf()), nullptr));
-                check(xml->SetProperty(XmlReaderProperty_DtdProcessing, DtdProcessing_Prohibit));
-                check(xml->SetInput(input.Get()));
-                XmlNodeType type;
-                HRESULT status;
-                int slot = 20, depth = 0;
-                std::size_t nodes = 0;
-                while ((status = xml->Read(&type)) == S_OK)
-                {
-                    CheckCancelled(Cancellation);
-                    Require(++nodes <= 100000 && depth <= 64, "配饰 XML 复杂度超限。");
-                    if (type == XmlNodeType_DocumentType)
-                        throw std::runtime_error("配饰 XML 禁止 DTD。");
-                    if (type == XmlNodeType_EndElement)
-                    {
-                        depth--;
-                        continue;
-                    }
-                    if (type != XmlNodeType_Element)
-                        continue;
-                    const wchar_t *name = nullptr;
-                    UINT length = 0;
-                    check(xml->GetLocalName(&name, &length));
-                    bool accessory = depth == 1 && std::wstring_view(name, length) == L"accessory";
-                    bool empty = xml->IsEmptyElement();
-                    if (!empty)
-                        depth++;
-                    if (!accessory)
-                        continue;
-                    Require(slot < 256, "扩展配饰数量超限。");
-                    std::map<std::string, std::string> attributes;
-                    if (xml->MoveToFirstAttribute() == S_OK)
-                    {
-                        do
-                        {
-                            const wchar_t *key = nullptr, *value = nullptr;
-                            UINT ks = 0, vs = 0;
-                            check(xml->GetLocalName(&key, &ks));
-                            check(xml->GetValue(&value, &vs));
-                            attributes[Utf8(fs::path(std::wstring(key, ks)))] = Utf8(fs::path(std::wstring(value, vs)));
-                        } while (xml->MoveToNextAttribute() == S_OK);
-                        check(xml->MoveToElement());
-                    }
                     auto attribute = [&](const std::string &key, std::string fallback = {})
                     {
                         auto found = attributes.find(key);
@@ -627,8 +586,6 @@ namespace hs2
                     Set(parameters, "show", flag("show", true) ? 1 : 0);
                     State.Accessories.push_back(std::move(part));
                 }
-                check(status);
-                Require(depth == 0, "配饰 XML 结束元素无效。");
             }
 
             void Controls(const MP &data)
@@ -637,6 +594,7 @@ namespace hs2
                 if (!packed)
                     return;
                 Require(packed->Type == MP::Kind::Array && packed->Children.size() <= 256, "配饰联动槽位超限。");
+                auto names = AccessoryNames(*packed);
                 for (auto &item : packed->Children)
                 {
                     Require(item.Type == MP::Kind::Array && item.Children.size() == 8, "配饰联动数据无效。");
@@ -646,7 +604,7 @@ namespace hs2
                     int slot = Int(&row[1]);
                     Require(slot >= 0 && slot <= 255, "配饰联动槽位无效。");
                     CharacterAccessoryControl control;
-                    control.Name = Text(&row[4]);
+                    control.Name = names[slot];
                     control.MatchHair = Flag(&row[5]);
                     control.Parent = Text(&row[7]);
                     if (row[6].Type == MP::Kind::Array)
@@ -679,11 +637,11 @@ namespace hs2
             }
         };
 
-        Parameter PushSettings(const MP *saved, const fs::path &game, const PreviewResources &resources)
+        Parameter PushSettings(const MP *saved, const fs::path &game, const PreviewResources &resources, bool independent)
         {
             std::map<std::string, std::string> settings;
-            auto config = PreviewResourceFile(game, resources, "BepInEx/config/mikke.pushUpAI.cfg");
-            if (fs::exists(config))
+            auto config = independent ? fs::path{} : PreviewResourceFile(game, resources, "BepInEx/config/mikke.pushUpAI.cfg");
+            if (!config.empty() && fs::exists(config))
             {
                 auto bytes = ReadFile(config, 4 * 1024 * 1024);
                 std::istringstream lines(std::string(bytes.begin(), bytes.end()));
@@ -745,7 +703,7 @@ namespace hs2
                     Require(value >= -10 && value <= 10, "PushUp：塑形参数 " + prefix + key + " 越界。");
                     Set(garment, key, value);
                 };
-                f("ENABLE_PUSHUP", bra && flag("Enable pushUp by default", true));
+                f("ENABLE_PUSHUP", !independent && bra && flag("Enable pushUp by default", true));
                 n("LIFT", bra ? number("Lift", 60) : 0);
                 n("PUSH_TOGETHER", bra ? number("Push Together", 65) : 0);
                 n("SQUEEZE", bra ? number("Squeeze", 60) : 0);
@@ -811,6 +769,80 @@ namespace hs2
         }
     }
 
+    void PrepareIndependentAccessoryVisibility(CharacterDefinition &definition, const CharacterExtensionState &state)
+    {
+        if (!definition.Standalone || state.AccessoryControls.empty())
+            return;
+        std::array<bool, 8> garments{};
+        std::map<int, bool> slots;
+        for (const auto &part : definition.Parts)
+        {
+            if (part->Role == "clothes" && part->Slot >= 0 && part->Slot < int(garments.size()))
+                garments[part->Slot] = true;
+            if (part->Role == "accessory")
+                slots[part->Slot] = !part->Parameters.Has("show") || part->Parameters.Float("show") != 0;
+        }
+        // 插件和人物卡的手套、连裤袜序号相反。独立预览的三档衣着按每件实际状态求值，
+        // “仅内搭”隐藏外衣，不意味着所有槽位均切换到了半穿状态。
+        static constexpr std::array<int, 8> index{0, 1, 2, 3, 5, 4, 6, 7};
+        definition.ClothingStates.resize(3);
+        bool broken = false;
+        for (int mode = 0; mode < 3; ++mode)
+        {
+            CharacterPreviewVisibility visibility{mode};
+            auto &hidden = definition.ClothingStates[mode].HiddenAccessories;
+            hidden.clear();
+            std::map<int, bool> solved;
+            std::set<int> active;
+            auto shown = [&](auto &self, int slot) -> std::optional<bool>
+            {
+                if (auto result = solved.find(slot); result != solved.end())
+                    return result->second;
+                if (!slots.contains(slot) || !active.insert(slot).second)
+                    return std::nullopt;
+                bool visible = slots.at(slot);
+                if (auto control = state.AccessoryControls.find(slot); control != state.AccessoryControls.end())
+                    for (auto [type, modifier] : control->second.Rules)
+                    {
+                        if (type == 1 && modifier == 2)
+                            visible = false;
+                        else if (type >= 10 && type <= 17)
+                        {
+                            int garment = index[type - 10];
+                            bool on = garments[garment] && visibility.ClothesVisible(garment);
+                            if ((modifier == 10 && on) || (modifier == 12 && !on) ||
+                                (modifier == 50 && garments[garment]))
+                                visible = false;
+                        }
+                        else if (type == 20 || type == 21)
+                        {
+                            // 配饰之间的引用从 1 开始。遇到断链或循环，不让错误传播成整组消失。
+                            auto linked = self(self, modifier - 1);
+                            if (!linked)
+                            {
+                                active.erase(slot);
+                                return std::nullopt;
+                            }
+                            visible &= type == 20 ? *linked : !*linked;
+                        }
+                    }
+                active.erase(slot);
+                solved[slot] = visible;
+                return visible;
+            };
+            for (auto [slot, enabled] : slots)
+            {
+                auto value = shown(shown, slot);
+                if (!value)
+                    broken = true;
+                else if (enabled && !*value)
+                    hidden.push_back(slot);
+            }
+        }
+        if (broken)
+            definition.Diagnostics.push_back("AdditionalAccessoryControls 配饰联动有缺失或循环引用，已保留原槽位显示。");
+    }
+
     CharacterExtensionState ReadCharacterExtensions(const CharacterDocument &document, CharacterDefinition &definition,
                                                     const fs::path &dataCache, const fs::path &game,
                                                     std::stop_token token, PreviewResources resources)
@@ -826,6 +858,12 @@ namespace hs2
             {
                 CheckCancelled(token);
                 auto id = extensions.Children[i].Text();
+                auto &record = reader.State.PluginRecords.emplace_back();
+                record.Original.Guid = id;
+                record.Original.Property = "KKEx";
+                record.Source = "PNG / KKEx";
+                record.State = ResourceState::Decoded;
+                record.Role = "plugin";
                 if (id == "com.bepis.sideloader.universalautoresolver" ||
                     id == "EC.Core.Sideloader.UniversalAutoResolver")
                     continue;
@@ -836,6 +874,7 @@ namespace hs2
                                 plugin.Children[1].Type == MP::Kind::Map,
                             "扩展数据参数格式无效。");
                     auto version = plugin.Children[0].Integer();
+                    record.Version = std::to_string(version);
                     auto &data = plugin.Children[1];
                     if (id == "moreAccessories")
                     {
@@ -1001,18 +1040,22 @@ namespace hs2
                         {
                             return overlay.Type > 4;
                         }))
-            reader.Warning("KSOX：眼部覆盖层尚未完成还原。");
+            reader.Warning("KSOX：眼部覆盖层尚未完成还原。", "KSOX");
         if (definition.Sex != 0)
         {
             try
             {
                 const bool independent = definition.Standalone || ResourceContext::Initialized(game);
-                if (!independent && PushInstalled(dataCache, game, definition.Diagnostics, token, resources))
-                    reader.State.PushUp = PushSettings(pushSaved ? &*pushSaved : nullptr, game, resources);
+                if (independent)
+                {
+                    if (pushSaved)
+                        reader.State.PushUp = PushSettings(&*pushSaved, {}, {}, true);
+                }
+                else if (PushInstalled(dataCache, game, definition.Diagnostics, token, resources))
+                    reader.State.PushUp = PushSettings(pushSaved ? &*pushSaved : nullptr, game, resources, false);
                 else if (pushSaved &&
                          (Flag(Get(*pushSaved, "ENABLE_PUSHUP")) || Flag(Get(*pushSaved, "TOP_ENABLE_PUSHUP"))))
-                    reader.Warning(independent ? "独立预览不运行 PushUp，卡片的插件参数已保留。"
-                                               : "未安装 PushUp，卡片的插件参数已保留。");
+                    reader.Warning("未安装 PushUp，卡片的插件参数已保留。", "mikke.pushUpAI");
             }
             catch (const Cancelled &)
             {
@@ -1020,7 +1063,7 @@ namespace hs2
             }
             catch (const std::exception &error)
             {
-                reader.Warning("PushUp：" + std::string(error.what()));
+                reader.Warning("PushUp：" + std::string(error.what()), "mikke.pushUpAI");
             }
         }
         return std::move(reader.State);

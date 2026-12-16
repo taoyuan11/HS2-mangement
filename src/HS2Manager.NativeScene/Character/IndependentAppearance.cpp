@@ -1,5 +1,6 @@
 #include "Character/IndependentAppearance.h"
 #include "Common/Core.h"
+#include "Mods/ModAssets.h"
 #include <algorithm>
 #include <cmath>
 #include <wincodec.h>
@@ -42,6 +43,12 @@ namespace hs2::independent
         uint8_t Byte(float value)
         {
             return static_cast<uint8_t>(std::clamp(value, 0.f, 1.f) * 255 + .5f);
+        }
+
+        float EyeRamp(float t)
+        {
+            t = std::clamp(t, 0.f, 1.f);
+            return t * t * (3 - 2 * t);
         }
 
         float Square(float value)
@@ -374,7 +381,7 @@ namespace hs2::independent
     bool AppearanceMaps::Supports(int category)
     {
         return category == 211 || category == 212 || category == 231 || category == 232 ||
-               (category >= 313 && category <= 320) || category == 322 || category == 323;
+               (category >= 313 && category <= 320) || category == 322 || category == 323 || category == 348;
     }
 
     bool AppearanceMaps::UsePointPaint(const std::string &property, const std::string &mask)
@@ -813,7 +820,13 @@ namespace hs2::independent
             float layer = (src[0] / 255.f) * (src[3] / 255.f);
             float v = float(i / 4 / map.Width) / map.Height;
             pixel[0] = pixel[1] = pixel[2] = 183;
-            pixel[3] = Byte(opacity * (v > .3f ? .913f : .606f) * std::min(1.f, (v > .3f ? 1.07f : 1.14f) * layer));
+            float u = float((i / 4) % map.Width) / map.Width;
+            float root = v > .3f ? 1 - EyeRamp((v - .38f) / .27f) : EyeRamp((v - .14f) / .093f);
+            // 睫毛图有大块高密度毛根。保留稀疏毛尖，横向展开较密的部分，避免外角成团。
+            float feather = EyeRamp((u - .63f) / .32f);
+            float gain = (v > .3f ? .906f : .79f) + .13f * root - .098f * feather * (1 - root);
+            float coverage = EyeRamp(layer) * .71f + .29f * layer;
+            pixel[3] = Byte(opacity * gain * coverage);
         }
     }
 
@@ -896,14 +909,42 @@ namespace hs2::independent
 
     namespace
     {
-        float EyeRamp(float t)
-        {
-            t = std::clamp(t, 0.f, 1.f);
-            return t * t * (3 - 2 * t);
-        }
-
         // 角膜在虹膜下侧汇聚入射光。用三个通道的亮度差限制增强范围，
         // 无色的眼白与饱和的高光不参与二次着色，左右眼按各自的虹膜坐标计算。
+        // 卡片只保存原版瞳孔编号。用局部解析轮廓提供独立图案，MOD 另按自己的透明通道采样。
+        float PupilShape(int64_t style, float x, float y)
+        {
+            const float r = std::sqrt(x * x + y * y);
+            auto inside = [](float d) { return EyeRamp(.5f - 6.5f * d); };
+            switch (style)
+            {
+            case 1:
+                return inside(std::max(std::abs(x), std::abs(y)) - 1.f);
+            case 2:
+                return inside(std::max(-y - .813f, .866f * std::abs(x) + .5f * y - .732f));
+            case 3:
+                return std::max(inside(std::abs(r - 1.12f) - .096f),
+                                inside(std::abs(std::abs(x) + std::abs(y) - .576f) - .104f));
+            case 4:
+            {
+                float petal = .81f + .36f * std::cos(3.f * std::atan2(x, y));
+                return std::max(inside(r - petal), inside(std::abs(r - 1.43f) - .054f));
+            }
+            case 5:
+                return inside(std::min(std::abs(x), std::abs(y)) - .129f) * inside(r - 1.42f);
+            case 6:
+                return .57f * std::exp2(-1.16f * r * r * r * r) + .43f * std::exp2(-.63f * r * r);
+            case 7:
+            {
+                float crease = .32f * std::exp(-7 * x * x);
+                float lobes = .51f * std::abs(x) + .14f;
+                return inside(std::sqrt(x * x + Square(y + lobes - crease)) - 1.14f);
+            }
+            default:
+                return 0;
+            }
+        }
+
         void IrisReflection(Vector3 &energy, float u, float v, float radius)
         {
             float spread = std::max({energy.x, energy.y, energy.z}) - std::min({energy.x, energy.y, energy.z});
@@ -924,15 +965,21 @@ namespace hs2::independent
             if (aperture * pupil > 0)
             {
                 float uv = std::atan2(v, u);
-                spokes = .11f * std::sin(71 * uv + 3 * radius) + .072f * std::cos(103 * uv + 4.1f * radius);
+                // 两层放射状纤维随半径弯曲，在瞳孔和虹膜边缘之间形成不等宽的纹理。
+                float grain = std::sin(21 * uv + 8 * radius) + .63f * std::sin(49 * uv - 5 * radius);
+                float wave = 71 * uv + 3 * radius + .7f * grain;
+                spokes = .24f * std::sin(wave) + .17f * std::cos(103 * uv + 4.1f * radius + grain);
+                spokes += .105f * grain * std::cos(52 * radius + .41f * grain);
                 spokes *= pupil * (.36f + .64f * lower) * (1 - EyeRamp((luminance - .29f) / .37f));
             }
             light *= 1.f + spokes - .103f * caustic * pupil + .121f * edge * lower;
-            ring += .021f * edge * lower;
+            float pupilEdge = std::exp2(-680.f * Square(radius - .42f)) * lower;
+            light *= 1.f + .29f * pupilEdge - .24f * std::exp2(-232.f * Square(radius - .87f));
+            ring += .021f * edge * lower + .022f * pupilEdge;
             float sclera = .91f - .093f * EyeRamp((-v - .06f) / .63f);
             auto illuminate = [&](float value, float scatter)
             {
-                float pigment = value + .68f * (value - luminance) * tint;
+                float pigment = value + .56f * (value - luminance) * tint;
                 float white = value * sclera + .014f * (1 - scatter) + .005f * lower;
                 return std::lerp(white, std::max(0.f, pigment * light + ring * scatter), aperture);
             };
@@ -940,20 +987,91 @@ namespace hs2::independent
         }
     }
 
-    void AppearanceMaps::Eyes(GpuTextureData &texture, const Parameter &face) const
+    void AppearanceMaps::DescribeEyes(const Parameter &face, std::map<std::string, ResourceResolution> &records)
+    {
+        // 同步时仍保留另一只眼的原始引用和缺件原因，切换为异色瞳时可直接重建。
+        const auto &settings = face.Get("pupil");
+        MissingPupil.fill(false);
+        for (size_t eye = 0; eye < 2; ++eye)
+        {
+            bool synced = eye == 1 && face.Int("pupilSameSetting", 1);
+            const auto &pupil = ItemAt(settings, eye);
+            for (bool ink : {false, true})
+            {
+                std::string key = (ink ? "ChaFileFace.EyeBlack" : "ChaFileFace.Eye") + std::to_string(eye + 1);
+                auto field = ink ? "blackId" : "pupilId";
+                auto found = records.find(key);
+                const bool external = found != records.end() && !found->second.Original.Guid.empty();
+                if (!external && (!pupil.Has(field) || synced))
+                    continue;
+                auto &record = records[key];
+                if (!external)
+                {
+                    auto id = pupil.Int(field);
+                    if (id < 0 || id > INT_MAX)
+                    {
+                        records.erase(key);
+                        continue;
+                    }
+                    record = ResourceResolution::For({"", int(id), ink ? 318 : 317, key});
+                    record.State = ResourceState::Builtin;
+                }
+                record.Slot = int(eye);
+                if (synced)
+                {
+                    if (record.State == ResourceState::Loaded)
+                        record.State = ResourceState::Available;
+                    record.Display = ResourceDisplay::Inactive;
+                    if (!record.Reason.empty())
+                        record.Reason += "\n";
+                    record.Reason += "左右眼同步，使用左眼的设置。";
+                    continue;
+                }
+                if (Get(key))
+                    continue;
+                // 没有读到自定义遮罩时不能按相同编号误用内置花纹。
+                if (ink)
+                    MissingPupil[eye] = external || record.Original.Slot > 7;
+                record.Substitute = ink ? (MissingPupil[eye] ? "独立椭圆瞳孔" :
+                                                 "独立瞳孔 " + std::to_string(record.Original.Slot))
+                                        : "独立放射状虹膜";
+                record.Source = "builtin";
+                record.Display = ResourceDisplay::Substitute;
+                record.FallbackTexture(record.Substitute);
+            }
+        }
+    }
+
+    void AppearanceMaps::Eyes(GpuTextureData &texture, const Parameter &face,
+                              std::shared_ptr<GpuTextureData> *cornea, std::stop_token token) const
     {
         // 保留高模角膜的透明区域，两个虹膜分别着色，避免把深色瞳孔乘到整个眼白上。
         // 高模眼球共用一张 512 方图，虹膜直径约为 90 像素。先插值角膜的覆盖通道，再采样随卡的高清纹理。
         if (texture.Width == 512 && texture.Height == 512 && texture.Bytes.size() == 512u * 512 * 4 &&
             (Get("ChaFileFace.Eye1") || Get("ChaFileFace.Eye2") || Get("ChaFileFace.hlId")))
             DoubleResolution(texture);
+        // 导出继续使用带高光的原图。额外图层 RGB 保存下方的虹膜，A 保存随卡高光的覆盖率。
+        // 两图共用原图 UV，几何覆盖始终取原图的透明通道。
+        if (cornea)
+        {
+            auto layer = std::make_shared<GpuTextureData>(texture);
+            layer->Name = "cornea";
+            for (size_t i = 3; i < layer->Bytes.size(); i += 4)
+                layer->Bytes[i] = 0;
+            *cornea = std::move(layer);
+        }
         const auto &eyes = face.Get("pupil");
         auto glint = Color(face.Get("hlColor"));
         auto &layout = face.Get("hlLayout");
         auto glintMap = Get("ChaFileFace.hlId");
         // 高光图以整只眼睛为范围，布局偏移则以虹膜半径计量。图集的 V 轴向下。
-        float sx = 1 + (glintMap ? .47f : .8f) * Slider(layout, 0);
-        float sy = 1 + (glintMap ? .85f : .8f) * Slider(layout, 1);
+        // 卡内宽高控制的是采样平铺次数。布局过半时缩小采样区域，画面里的光斑变大。
+        auto mapping = [](float value, float low, float high)
+        {
+            return std::lerp(low, high, std::clamp(.5f + value, 0.f, 1.f));
+        };
+        float sx = 1.f / mapping(Slider(layout, 0), 1.8f, .2f);
+        float sy = 1.f / mapping(Slider(layout, 1), 1.8f, .2f);
         float dx = glintMap ? 2.28f * Slider(layout, 2) + .014f + .08f * Slider(layout, 0)
                             : .83f * Slider(layout, 2);
         float dy = glintMap ? 2.22f * Slider(layout, 3) - .257f - .29f * Slider(layout, 1)
@@ -978,22 +1096,57 @@ namespace hs2::independent
             // 两只角膜在独立眼球图集中的中心与 UV 岛中心略有偏差。
             // 分别校准纵向弧度和左右眼的基线，高光、虹膜和竖瞳始终共用该局部坐标。
             float cx = side ? .2845f : .7185f, cy = side ? .708f : .296f;
-            float width = .092f * (.65f + Value(pupil, "pupilW") * .65f);
-            float height = .103f * (.65f + Value(pupil, "pupilH") * .65f);
-            float px = .20f + .37f * Value(pupil, "blackW"), py = .20f + .37f * Value(pupil, "blackH");
-            // 基础椭圆的宽、高独立。保留竖瞳的窄端，带 MOD 的纹样仍按作者的透明通道定位。
-            const bool oval = !pupilMap && pupil.Int("blackId") == 0;
-            if (oval)
+            auto irisSize = [&](const char *field)
             {
-                px = .047f + .303f * Value(pupil, "blackW");
-                py = .056f + .378f * Value(pupil, "blackH");
+                return 1.f / std::lerp(2.f, .5f, Value(pupil, field));
+            };
+            // 独立眼球靠近外缘的 UV 伸展较大。以中性半径为基准补偿球面弧长，
+            // 使大瞳孔的可见直径也保持连续，不把瞳孔或角膜高光一起放大。
+            auto sphere = [](float radius)
+            {
+                return 1.f + (radius - 1.f) * (radius > 1.f ? .54f : .84f);
+            };
+            float width = .102f * sphere(irisSize("pupilW"));
+            float height = .110f * sphere(irisSize("pupilH"));
+            // 瞳孔和虹膜在眼球上是独立的两层，不随对方的宽高一起缩放。
+            auto aperture = [&](const char *field)
+            {
+                return 1.f / std::lerp(4.f, .4f, Value(pupil, field));
+            };
+            const auto style = MissingPupil[second ? 1 : 0] ? 0 : pupil.Int("blackId");
+            const bool oval = !pupilMap && style == 0;
+            const bool gradient = !pupilMap && style == 6;
+            const bool motif = !pupilMap && style >= 1 && style <= 7;
+            float px = (oval ? .0395f : .080f) * aperture("blackW") / width;
+            float py = (oval ? .042f : .063f) * aperture("blackH") / height;
+            if (motif)
+            {
+                // 渐变瞳孔在中心最浓，外圈由虹膜透过。超范围滑杆在上限以外仍有响应，
+                // 使用渐近半径，防止 UV 缩放穿过零点后翻转。
+                auto radius = [&](const char *field)
+                {
+                    float rate = pupil.Float(field, .5f);
+                    rate = std::isfinite(rate) ? std::clamp(rate, -.75f, 3.f) : .5f;
+                    float gain = rate < 0 ? .083f / (1 - rate) :
+                                 rate <= 1 ? .083f + rate * (.16f + .221f * rate) :
+                                 .464f + .254f * (1 - std::exp(-2.36f * (rate - 1.f)));
+                    return gain;
+                };
+                px = .102f * radius("blackW") / width;
+                py = .110f * radius("blackH") / height;
             }
-            float shift = (Value(face, "pupilY") - .5f) * .09f + .022f;
+            float shift = (Value(face, "pupilY") - .5f) * .09f + .023f;
             float emission = Value(pupil, "pupilEmission", 0);
             float highlightOpacity = Opacity(face.Get("hlColor"));
             bool packed = irisMap && Sample(*irisMap, .5f, .5f).z > .48f;
+            const auto extent = std::sqrt(.08f);
+            const int first = std::max(0, int((cx - extent) * texture.Width));
+            const int last = std::min(texture.Width, int((cx + extent) * texture.Width) + 1);
             for (int y = 0; y < texture.Height; ++y)
-                for (int x = 0; x < texture.Width; ++x)
+            {
+                if ((y & 31) == 0)
+                    CheckCancelled(token);
+                for (int x = first; x < last; ++x)
                 {
                     float u = (x + .5f) / texture.Width - cx, v = (y + .5f) / texture.Height - cy;
                     if (u * u + v * v > .08f)
@@ -1008,8 +1161,10 @@ namespace hs2::independent
                         b = (level + .018f - .016f * direction * axis) / 1.023f;
                     }
                     float r = std::sqrt(a * a + b * b);
-                    float center = std::clamp(2.2f * (1.19f - Square(a / px) - Square(b / py)), 0.f, 1.f);
-                    if (pupilMap)
+                    float center = std::clamp(4.7f * (1.12f - Square(a / px) - Square(b / py)), 0.f, 1.f);
+                    if (motif)
+                        center = PupilShape(style, a / px, b / py);
+                    else if (pupilMap)
                     {
                         // 瞳孔 MOD 可以只在 alpha 中存储纹样，透过空白处能看到虹膜。
                         auto shape = Sample(*pupilMap, .5f - a * .114f / px, .5f - b * .114f / py);
@@ -1027,13 +1182,17 @@ namespace hs2::independent
                     float key = std::clamp((.038f - Square(gx - .28f) - Square(gy + .13f)) * 42.f, 0.f, 1.f);
                     float fill = std::clamp((.023f - Square(gx + .42f) - Square(gy - .37f)) * 68.f, 0.f, 1.f);
                     float highlight = .91f * key + .36f * fill;
+                    float shine = 0, grain = 0;
                     if (irisMap && r < 1.4f)
                     {
                         // 独立模型眼球的 U 轴向画面左侧增加。R/G 是虹膜细节，B 是虹膜到巩膜的过渡。
                         auto mask = Sample(*irisMap, .5f - a * .243f, .5f - b * .243f);
                         if (packed)
                             edge = mask.z * mask.w;
-                        light = light * .19f + .42f + mask.x * 1.27f + mask.y * .42f;
+                        float feather = EyeRamp((r - .29f) / .14f) * EyeRamp((.95f - r) / .16f);
+                        grain = (mask.x - mask.y) * feather;
+                        shine = mask.y * feather;
+                        light = light * .13f + .285f + mask.x * 1.35f + mask.y * .12f;
                     }
                     if (glintMap)
                     {
@@ -1041,7 +1200,7 @@ namespace hs2::independent
                         highlight = std::min(1.f, 1.16f * Square(mark.x * mark.w));
                     }
                     float rim = std::clamp((1 - r) * 5.1f, 0.f, 1.f);
-                    light *= (.67f + .33f * rim) * (.91f + emission * .33f);
+                    light *= (.67f + .33f * rim) * (.87f + emission * .31f);
                     // 上眼睑在巩膜和虹膜上方形成同一条软阴影。眼球往上看时，阴影留在睑缘。
                     float sclera = .92f - std::clamp(1.6f * u * u + v * v, 0.f, .095f) * 3.38f;
                     float shade = 1 - (.52f + .23f * occlusion) * std::clamp(.68f - v * 6.4f, 0.f, 1.f);
@@ -1049,7 +1208,7 @@ namespace hs2::independent
                     float top = std::clamp((.28f - b) * 1.25f, 0.f, 1.f);
                     // 外眼角有较多环境反射，内眼角接近泪阜。两侧沿眼球自己的 U 轴镜像。
                     float lateral = side ? a : -a;
-                    float corner = std::clamp((-lateral - 1.23f) * 1.43f, 0.f, 1.f);
+                    float corner = std::clamp((-lateral - 1.34f) * 1.43f, 0.f, 1.f);
                     float ambient = .208f * std::clamp((.61f - b) * 1.96f, 0.f, 1.f) +
                                     .154f * std::clamp((lateral - 1.02f) * 1.25f, 0.f, 1.f);
                     // 角膜覆盖整只眼睛，阴影在角膜深处更浓。沿虹膜边缘平滑过渡到巩膜，
@@ -1084,11 +1243,13 @@ namespace hs2::independent
                     float sidePower = flank * (.84f - .07f * direction) * (1 - lower);
                     float baseLight = .004f + .013f * std::exp2(-15 * r * r) + .005f * halo;
                     float rimPower = 1 - .10f * std::exp2(-21 * Square(b - .61f) - 7 * a * a);
+                    Vector3 fromIris{};
                     auto channel = [&](float w, float i, float k, float h, float tear, float absorption,
-                                       float scatterTint)
+                                       float scatterTint, float &transmitted)
                     {
                         float scatter = std::max(b, 0.f) * rim * (.047f + .052f * emission);
-                        float tone = 1.04f * i + .59f * (i - std::max({iris.x, iris.y, iris.z}));
+                        float tone = i + .41f * (i - std::max({iris.x, iris.y, iris.z}));
+                        tone /= 1 + .54f * std::max(0.f, tone - .46f);
                         float pigment = std::max(.012f, tone * light) + scatter;
                         float pupilTint = k * (.41f + saturation * (.60f + .52f * emission));
                         float whiteLevel = (.16f + .80f * shade) * (1 + ambient) * w * sclera;
@@ -1098,9 +1259,15 @@ namespace hs2::independent
                         if (oval)
                         {
                             // 瞳孔色与虹膜色是两个图层，明色瞳孔在上睑投影中也应保留颜色。
-                            float ring = std::clamp((1.69f - Square(a / px) - Square(b / py)) * 1.45f, 0.f, 1.f);
-                            color *= 1 - .48f * ring * opacity;
-                            tint = k * (.89f + .37f * shade + .13f * emission);
+                            float ring = std::clamp((1.52f - Square(a / px) - Square(b / py)) * 3.3f, 0.f, 1.f);
+                            color *= 1 - .75f * ring * opacity;
+                            tint = k * (1.01f + .39f * shade + .17f * emission);
+                        }
+                        if (motif)
+                        {
+                            // 保留反差色瞳孔的色相。低透明度下仍能透出虹膜的放射状纹理。
+                            float ink = std::max(.0f, k + .65f * (k - high));
+                            tint = ink * (.64f + .28f * shade + .49f * saturation);
                         }
                         color = std::lerp(color, tint, center * opacity * edge);
                         color *= 1 - (.127f * limbus + .103f * top) * edge;
@@ -1118,26 +1285,64 @@ namespace hs2::independent
                             whitePower *= (1 + .29f * flank - .20f * inner - .043f * lower) * (1 - .28f * upper);
                             whitePower += .067f * sidePower + .007f * sideFill;
                             irisPower *= (1 - .21f * upper - .29f * halo) * rimPower;
-                            irisPower += .74f * baseLight + scatterTint * (.014f * bottom + .006f * halo * lower);
+                            // 绿色通道对应聚光细节，独立于虹膜染料。高光不应在饱和度较高时一起被染色。
+                            float focus = .077f * shine * (1 - .43f * upper) + .014f * grain;
+                            float arc = std::exp2(-35.f * Square(r - .60f) - 5.2f * a * a) * lower;
+                            float caustic = arc * (.008f + std::max(0.f, grain + shine) *
+                                                   (.083f + .38f * std::max(0.f, iris.z - iris.x)));
+                            irisPower *= 1.23f - .11f * upper - .25f * halo;
+                            irisPower += .45f * baseLight + scatterTint * (.016f * bottom + .003f * halo * lower);
+                            irisPower += focus * (.28f + scatterTint * .80f + .24f * i);
+                            irisPower += caustic * (scatterTint * .43f + Square(i) * 1.26f);
+                            irisPower *= 1 - .51f * (1 - EyeRamp((r - .30f) / .22f)) * (1 - center * opacity);
+                            whitePower *= 1 + .09f * lower;
+                        }
+                        if (gradient)
+                        {
+                            float core = center * opacity;
+                            float dye = std::max(.0f, i + .91f * (i - std::max({iris.x, iris.y, iris.z})));
+                            float ink = std::max(.0f, k + .71f * (k - high));
+                            irisPower *= 1 - .31f * (1 - lower) - .257f * core;
+                            irisPower += (.071f + .116f * emission) * Square(dye) * edge * (1 - core) *
+                                         (.34f + .66f * lower) * rim * irisOpacity;
+                            irisPower += .274f * saturation * Square(ink) * core;
                         }
                         float surface = std::lerp(whitePower, irisPower, lens);
+                        transmitted = surface;
                         if (glintMap)
                         {
                             // 透明角膜上的贴图高光按光能混合，深色瞳孔中也能保留小亮点。
-                            return std::lerp(surface, Square(h) * (1.07f - .17f * duskLight), reflection);
+                            return std::lerp(surface, Square(h) * (1.28f - .19f * duskLight),
+                                             std::clamp(1.14f * reflection, 0.f, 1.f));
                         }
                         float reflected = (.12f + h) * (.50f + .50f * transmission);
                         return Square(std::lerp(std::sqrt(std::max(0.f, surface)), reflected, reflection));
                     };
-                    Vector3 energy{channel(white.x * .92f, iris.x, black.x, glint.x, .51f, .837f, .25f),
-                                   channel(white.y * .94f, iris.y, black.y, glint.y, .219f, .799f, .65f),
-                                   channel(white.z * 1.04f, iris.z, black.z, glint.z, .264f, .852f, .97f)};
+                    Vector3 energy{channel(white.x * .92f, iris.x, black.x, glint.x, .51f, .837f, .25f, fromIris.x),
+                                   channel(white.y * .94f, iris.y, black.y, glint.y, .219f, .799f, .65f, fromIris.y),
+                                   channel(white.z * 1.04f, iris.z, black.z, glint.z, .264f, .852f, .97f, fromIris.z)};
                     if (irisMap)
                         IrisReflection(energy, a, b, r);
                     pixel[0] = Byte(std::sqrt(std::max(0.f, energy.x)));
                     pixel[1] = Byte(std::sqrt(std::max(0.f, energy.y)));
                     pixel[2] = Byte(std::sqrt(std::max(0.f, energy.z)));
+                    if (cornea)
+                    {
+                        auto out = (*cornea)->Bytes.data() + (y * texture.Width + x) * 4;
+                        if (reflection > 0)
+                        {
+                            if (irisMap)
+                                IrisReflection(fromIris, a, b, r);
+                            out[0] = Byte(std::sqrt(std::max(0.f, fromIris.x)));
+                            out[1] = Byte(std::sqrt(std::max(0.f, fromIris.y)));
+                            out[2] = Byte(std::sqrt(std::max(0.f, fromIris.z)));
+                        }
+                        else
+                            std::copy_n(pixel, 3, out);
+                        out[3] = Byte(reflection);
+                    }
                 }
+            }
         }
     }
 
@@ -1356,14 +1561,16 @@ namespace hs2::independent
     }
 
     void ApplyLayers(GpuTextureData &texture, CharacterDefinition &definition, const std::string &role, int slot,
-                     TextureLayout layout, std::stop_token token, std::shared_ptr<GpuTextureData> *makeup)
+                     TextureLayout layout, std::stop_token token, std::shared_ptr<GpuTextureData> *makeup,
+                     std::span<uint8_t> patternZones)
     {
         if (role == "head" && makeup)
             makeup->reset();
         constexpr const char *names[]{"ct_clothesTop", "ct_clothesBot", "ct_bra",   "ct_shorts",
                                       "ct_gloves",     "ct_panst",      "ct_socks", "ct_shoes"};
-        for (auto &overlay : definition.Overlays)
+        for (size_t index = 0; index < definition.Overlays.size(); ++index)
         {
+            const auto &overlay = definition.Overlays[index];
             if (!overlay.Texture)
                 continue;
             if (!(role == "head" && (overlay.Type == 2 || overlay.Type == 4)) &&
@@ -1445,15 +1652,21 @@ namespace hs2::independent
                     }
                 }
                 else if (overlay.Replace && role == "clothes")
+                {
                     texture.Bytes = std::move(pixels);
+                    std::fill(patternZones.begin(), patternZones.end(), uint8_t{0});
+                }
                 else
                     for (size_t i = 0; i < pixels.size(); i += 4)
                     {
                         int a = pixels[i + 3];
+                        if (a == 255 && i / 4 < patternZones.size())
+                            patternZones[i / 4] = 0;
                         for (size_t c = i; c < i + 3; ++c)
                             texture.Bytes[c] =
                                 static_cast<uint8_t>((texture.Bytes[c] * (255 - a) + pixels[c] * a + 127) / 255);
                     }
+                definition.UsedOverlays.insert(index);
             }
             catch (const Cancelled &)
             {

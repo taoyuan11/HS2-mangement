@@ -61,7 +61,8 @@ namespace hs2::independent
 
         // 用斜投影补足几乎平行于正面的发片。同一张图可同时测量前后两侧。
         bool Project(std::span<const Vector3> points, std::span<const Triangle> triangles, Vector3 axis,
-                     std::span<Vector3> projected, std::span<Range> grid, std::span<float> result)
+                     std::span<Vector3> projected, std::span<Range> grid, std::span<float> result,
+                     std::span<const Vector3> normals, std::stop_token token)
         {
             auto forward = Unit(axis);
             auto right = Unit(Cross(forward, std::abs(forward.y) < .9f ? Vector3{0, 1, 0} : Vector3{1, 0, 0}));
@@ -88,7 +89,10 @@ namespace hs2::independent
 
             for (size_t i = 0; i < projected.size(); ++i)
             {
+                if ((i & 4095) == 0 && token.stop_requested())
+                    return false;
                 auto p = projected[i];
+                float cosine = normals.empty() ? 0 : Dot(normals[i], forward);
                 int x = int(p.x + .5f), y = int(p.y + .5f);
                 float shade = 0;
                 for (int dy = -1; dy <= 1; ++dy)
@@ -99,6 +103,11 @@ namespace hs2::independent
                             continue;
                         auto block = [](float gap) { return std::clamp((gap - .03f) * 6.f, 0.f, 1.f); };
                         float high = block(depth.Near - p.z), low = block(p.z - depth.Far);
+                        if (!normals.empty())
+                        {
+                            shade += std::abs(cosine) * (cosine > 0 ? high : low) * 2;
+                            continue;
+                        }
                         // 侧光在单面外层仍有贡献。两边都有外层挡光时，环境光进一步衰减。
                         shade += (.38f + .25f * forward.y) * high + (.38f - .25f * forward.y) * low +
                                  .24f * high * low;
@@ -109,8 +118,14 @@ namespace hs2::independent
         }
     }
 
-    std::vector<float> StrandOcclusion(const GpuMeshData &mesh, std::span<const Vector3> positions)
+    std::vector<float> StrandOcclusion(const GpuMeshData &mesh, std::span<const Vector3> positions,
+                                       std::span<const Vector3> normals, std::stop_token token)
     {
+        if (token.stop_requested() || (!normals.empty() && normals.size() != positions.size()))
+            return {};
+        for (auto n : normals)
+            if (!(LengthSquared(n) <= 1.001f))
+                return {};
         if (positions.empty() || positions.size() > 300000 || positions.size() != size_t(mesh.VertexCount) ||
             (mesh.IndexSize != 2 && mesh.IndexSize != 4))
             return {};
@@ -154,7 +169,8 @@ namespace hs2::independent
             for (size_t j = first; j < axes.size(); j += workers)
             {
                 samples[j].resize(positions.size());
-                if (!Project(positions, triangles, axes[j], projected, grid, samples[j]))
+                if (token.stop_requested() ||
+                    !Project(positions, triangles, axes[j], projected, grid, samples[j], normals, token))
                     return false;
             }
             return true;

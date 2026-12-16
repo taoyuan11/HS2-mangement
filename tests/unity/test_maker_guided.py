@@ -61,7 +61,12 @@ class GuidedTests(unittest.TestCase):
 
     def test_inputs_and_bounds(self):
         self.assertLess(np.abs(features(np.array([[1.e6, -1.e6, 1.e6]]))).max(), 1.9)
-        self.assertEqual(sliders([self.rig], "roots").shape, (1, 9))
+        base = sliders([self.rig], "roots")
+        self.assertEqual(base.shape, (1, 6))
+        for i in (10, 11, 18, 31):
+            rig = dict(self.rig, body=list(self.rig["body"]))
+            rig["body"][i] += .5
+            np.testing.assert_array_equal(sliders([rig], "roots"), base)
         self.data["rows"][0, 16] = -.2
         with self.assertRaises(ValueError):
             sample(self.data, self.rig, "roots", 10, None, "patch")

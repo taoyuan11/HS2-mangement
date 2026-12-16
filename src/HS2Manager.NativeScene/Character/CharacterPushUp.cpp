@@ -1,3 +1,5 @@
+#include "Character/IndependentCostume.h"
+#include "Scene/SceneTypes.h"
 #include "Character/CharacterExtensions.h"
 #include "Animation/ShapeRig.h"
 #include "Animation/Animation.h"
@@ -228,5 +230,135 @@ namespace hs2
                               return part->Role == "accessory" &&
                                      (part->Parent == "N_Tikubi_L" || part->Parent == "N_Tikubi_R");
                           });
+    }
+
+    bool independent::PrepareGarmentFit(NativeCharacterScene &scene, const Rig &rig, const Parameter &settings,
+                                         std::stop_token token)
+    {
+        using namespace sim;
+        if (settings.Children.empty() || !scene.Definition || scene.Sex == 0)
+            return false;
+        const auto &shape = scene.Definition->Body.Get("shapeValueBody");
+        if (shape.Children.size() < 33)
+            return false;
+        auto value = [&](size_t i) { return float(shape.Children[i].Number); };
+        auto inner = Read(settings.Get("Bra")), outer = Read(settings.Get("Top"));
+        auto worn = [&](int slot)
+        {
+            return std::any_of(scene.Renderers.begin(), scene.Renderers.end(), [&](const auto &r)
+            {
+                return r->Role == "clothes" && r->Slot == slot && r->Mesh && r->Source.Enabled;
+            });
+        };
+        inner.Enabled &= worn(2);
+        outer.Enabled &= worn(0);
+        if (!inner.Enabled && !outer.Enabled)
+            return false;
+
+        auto ramp = [](float t)
+        {
+            t = std::clamp(t, 0.f, 1.f);
+            return t * t * (3 - 2 * t);
+        };
+        const float hip = rig.Rest.at(0).y;
+        const float height = std::max(2.7f, rig.Rest.at(Rig::LeftArm).y - hip);
+        const float plane = rig.Rest.at(Rig::LeftArm).z;
+        bool any = false;
+        for (int mode : {0, 1})
+        {
+            const bool top = outer.Enabled && mode == 0;
+            if (!top && !inner.Enabled)
+                continue;
+            auto strongest = [&](auto field)
+            {
+                return std::clamp(std::max(inner.Enabled ? inner.*field : 0.f, top ? outer.*field : 0.f), 0.f, 1.f);
+            };
+            auto &layer = top ? outer : inner;
+            float lift = std::max(0.f, strongest(&Garment::Lift) - value(2)) * .30f;
+            float spacing = std::max(0.f, strongest(&Garment::Together) + value(4) - 1);
+            float angle = std::max(0.f, strongest(&Garment::Together) + value(3) - 1);
+            float inward = spacing * .4f + angle * .10f;
+            float pressure = std::max(0.f, strongest(&Garment::Squeeze) + value(6) - 1);
+            float turn = (value(5) - .5f) * std::clamp(layer.Center, 0.f, 1.f);
+            float waist = strongest(&Garment::Corset);
+            float width = .18f * std::max(0.f, value(16) + waist - 1);
+            float depth = .16f * std::max(0.f, value(17) + waist - 1);
+            float firmness = strongest(&Garment::Firmness);
+            if (layer.HideAccessories || (inner.Enabled && inner.HideAccessories))
+            {
+                scene.Definition->ClothingStates.resize(3);
+                auto &hidden = scene.Definition->ClothingStates[mode].HiddenAccessories;
+                for (auto &part : scene.Definition->Parts)
+                    if (part->Role == "accessory" && part->Parameters.String("parentKey").starts_with("N_Tikubi") &&
+                        std::find(hidden.begin(), hidden.end(), part->Slot) == hidden.end())
+                        hidden.push_back(part->Slot);
+            }
+            auto delta = [&](Vector3 p)
+            {
+                float h = (p.y - hip) / height, x = std::abs(p.x);
+                if (x > 1.88f || h < .1f || h > 1.05f)
+                    return Vector3{};
+                float torso = ramp((1.88f - x) * 2);
+                float mid = ramp(1 - std::abs(h - .39f) * 4.1f) * torso;
+                float forward = ramp((p.z - plane - .32f) * 2.f);
+                float zone = torso * forward * ramp((h - .39f) * 4.2f) * ramp((1.02f - h) * 4.9f);
+                float side = std::copysign(ramp(x * 2.9f), p.x);
+                float center = x - .82f, level = (h - .75f) * height;
+                float edge = ramp(1 - (center * center + level * level) * 4.f);
+                float smooth = (layer.HideNipples ? .067f : layer.Flatten ? .035f : 0.f) * edge;
+                float dx = -inward + center * pressure * .18f - turn * (p.z - plane - .62f) * .32f;
+                float dy = lift + pressure * level * .10f - firmness * std::min(level, 0.f) * .036f;
+                float dz = -.32f * pressure + turn * center * .34f - smooth;
+                return Vector3{side * dx * zone - p.x * width * mid, dy * zone, dz * zone - p.z * depth * mid};
+            };
+            // 人体及各件外装在同一绑定空间变形，不修改原始滑杆。使用稀疏形变帧，
+            // 换装只切权重，切回时可精确恢复，鞋跟与眨眼等已有形变也能同时生效。
+            auto name = mode ? "GarmentFitInner" : "GarmentFitFull";
+            for (auto &renderer : scene.Renderers)
+            {
+                if (!renderer->Mesh || (renderer->Role != "body" && renderer->Role != "clothes" &&
+                                        !(renderer->Role == "accessory" && renderer->Part &&
+                                          renderer->Part->Parameters.String("parentKey").starts_with("N_Chest"))))
+                    continue;
+                auto &mesh = *renderer->Mesh;
+                if (mesh.VertexBytes.size() != sizeof(Vertex) * size_t(mesh.VertexCount))
+                    continue;
+                auto existing = std::find_if(mesh.BlendShapes.begin(), mesh.BlendShapes.end(),
+                                             [&](const auto &blend) { return blend.Name == name; });
+                if (existing == mesh.BlendShapes.end())
+                {
+                    GpuBlendFrame frame;
+                    frame.Weight = 100;
+                    for (int i = 0; i < mesh.VertexCount; ++i)
+                    {
+                        if (!(i & 4095))
+                            CheckCancelled(token);
+                        Vertex v;
+                        std::memcpy(&v, mesh.VertexBytes.data() + sizeof(Vertex) * i, sizeof(Vertex));
+                        auto shift = delta(v.Position);
+                        if (LengthSquared(shift) < 1.e-12f)
+                            continue;
+                        constexpr float step = .004f;
+                        auto derivative = [&](Vector3 axis) { return Dot(delta(v.Position + axis) - shift, v.Normal) / step; };
+                        Vector3 normal{derivative({step, 0, 0}), derivative({0, step, 0}), derivative({0, 0, step})};
+                        frame.Indices.push_back(i);
+                        frame.Positions.push_back(shift);
+                        frame.Normals.push_back(Unit(v.Normal - normal, v.Normal) - v.Normal);
+                        frame.Tangents.emplace_back();
+                    }
+                    if (frame.Indices.empty())
+                        continue;
+                    GpuBlendShape blend;
+                    blend.Name = name;
+                    blend.Frames.push_back(std::move(frame));
+                    mesh.BlendShapes.push_back(std::move(blend));
+                    any = true;
+                }
+                renderer->BlendWeights.resize(mesh.BlendShapes.size());
+            }
+        }
+        if (any)
+            scene.Definition->Diagnostics.push_back("PushUp 已按卡内数据启用独立衣物塑形，未执行游戏插件。");
+        return any;
     }
 }

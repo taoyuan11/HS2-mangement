@@ -15,6 +15,9 @@ namespace hs2::independent
         using Key = std::pair<int64_t, int64_t>;
         DrapeChains chains_;
         std::map<Key, DrapeChains::Binding> bindings_;
+        // 场景装配结束后随批次释放。只保留各局部骨的未施加 ABMX 的绑定点。
+        std::map<int, Vector3> pivots_;
+        bool hair_;
         float amount_;
         float limit_;
         std::vector<std::weak_ptr<NativeSceneRenderer>> renderers_;
@@ -60,7 +63,7 @@ namespace hs2::independent
         }
 
         DrapeBatch(const GpuPrefabData &prefab, const Parameter &groups, float strength, bool hair)
-            : chains_(prefab, groups), amount_(strength), limit_(hair ? .20f : .57f)
+            : chains_(prefab, groups, hair), hair_(hair), amount_(strength), limit_(hair ? .20f : .57f)
         {
             // 已按整束下垂量内收的后发，避免在局部骨骼上再施加一遍同样的拉力。
             if (hair)
@@ -80,6 +83,18 @@ namespace hs2::independent
             if (!binding.Weights.empty())
                 bindings_.try_emplace(Id(source), std::move(binding));
         }
+
+        void CapturePivots(const GpuRendererData &source, std::span<const Vector3> pivots)
+        {
+            if (!hair_ || pivots.empty() || !bindings_.contains(Id(source)))
+                return;
+            auto palette = chains_.Bind(source);
+            for (size_t i = 0; i < std::min(palette.size(), pivots.size()); ++i)
+                if (palette[i] >= 0 && sim::LengthSquared(pivots[i]) < 1600.f)
+                    pivots_.try_emplace(palette[i], pivots[i]);
+        }
+
+        void BindHair(NativeCharacterScene &scene, const Rig &rig, NativeScenePart &skeleton, std::stop_token token);
 
         void Track(const std::shared_ptr<NativeSceneRenderer> &r)
         {

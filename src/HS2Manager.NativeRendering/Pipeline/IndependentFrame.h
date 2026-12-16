@@ -13,6 +13,7 @@ namespace hs2
     {
         ComPtr<ID3D11VertexShader> VS, BackVS;
         ComPtr<ID3D11PixelShader> PS, BackPS, DepthPS, ContactPS, ReducePS, BrightPS, SoftPS, CoveragePS, LensPS;
+        ComPtr<ID3D11PixelShader> FiberFrontPS, FiberDensityPS;
     };
 
     class IndependentFrame

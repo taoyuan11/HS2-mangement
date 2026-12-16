@@ -223,7 +223,8 @@ namespace hs2::independent
             Features[4].Slope -= .00014f * values[51] + .00005f * values[3];
             Features[4].Curve += .00217f * values[52] + .00015f * values[3];
             // 下颌
-            Features[5].Y -= .00597f * values[6] + .00292f * values[4];
+            // 下颌高度和下脸颊纵深现在由单独的网格通道驱动，轮廓修正只保留整体联动。
+            Features[5].Y -= .00292f * values[4];
             Features[5].Z += .00993f * values[7] + .00351f * values[3];
             Features[5].Width -= .00258f * values[5] - .003f * values[4];
             Features[5].Height -= .00258f * values[9] + .00004f * values[3];
@@ -238,9 +239,9 @@ namespace hs2::independent
             Features[6].Slope += .00061f * values[8] - .00005f * values[3];
             // 面颊
             Features[7].Y -= .00059f * values[13] + .00111f * values[4];
-            Features[7].Z -= .00453f * values[14] + .00433f * values[3];
+            Features[7].Z -= .00433f * values[3];
             Features[7].Width -= .0027f * values[18] - .00237f * values[4];
-            Features[7].Height -= .00501f * values[16] + .00089f * values[3];
+            Features[7].Height -= .00089f * values[3];
             Features[7].X += .00015f * values[15] + .00606f * values[4];
         }
 
@@ -248,7 +249,7 @@ namespace hs2::independent
         // 仍由同一个连续曲面计算脸、眼睛和妆面的法线。零号因子为中性偏移。
         void FitFacialProportions(const Parameter &face, const Parameter &body)
         {
-            if (face.Children.size() < 6 || body.Children.size() < 32)
+            if (face.Children.size() < 6 || body.Children.size() < 10)
                 return;
             auto slider = [](const Parameter &p, size_t i, double center, double gain)
             {
@@ -264,10 +265,6 @@ namespace hs2::independent
                 slider(face, 5, 0.2036, 4.267),
                 slider(body, 0, 0.6388, 4.572),
                 slider(body, 9, 0.1604, 6.061),
-                slider(body, 10, 0.6936, 5.234),
-                slider(body, 11, 0.3161, 6.061),
-                slider(body, 18, 0.2664, 1.599),
-                slider(body, 31, 0.3779, 6.061),
             };
             struct Response
             {
@@ -283,20 +280,12 @@ namespace hs2::independent
                 {0, 5, -31, 0, 0, 0, 0, 0, 0, 0},
                 {0, 6, 207, -271, -26, -55, -222, 38, -41, -33},
                 {0, 7, -173, -125, -99, 0, -335, 22, 0, 0},
-                {0, 8, -48, -231, -209, 51, -131, 25, 0, 0},
-                {0, 9, -122, 72, 32, -39, 104, 0, 0, 21},
-                {0, 10, 36, 244, -127, -29, -201, 0, 0, 0},
-                {0, 11, -22, -208, 0, -89, 28, 21, 0, 0},
                 // 眉弓
                 {1, 0, -32, 55, 35, -6, -108, 69, 0, 0},
                 {1, 1, -21, 0, 0, 0, 0, 0, 0, 0},
                 {1, 5, 48, 0, 0, 0, 0, 0, 0, 0},
                 {1, 6, -47, 42, 0, 48, -29, 0, 0, 0},
                 {1, 7, 77, 17, 0, 0, -16, 0, 0, 0},
-                {1, 8, 0, -28, -15, 44, 0, -47, 0, 0},
-                {1, 9, -65, -16, 0, 26, 23, 0, 0, 0},
-                {1, 10, -143, 0, -37, -63, 36, -24, 0, 0},
-                {1, 11, 0, 0, 0, 39, 0, 0, 0, 0},
                 // 鼻尖
                 {3, 0, -21, -215, -75, 51, 0, 0, 33, 6},
                 {3, 1, 0, -68, 0, 0, 0, 0, 0, 0},
@@ -304,20 +293,12 @@ namespace hs2::independent
                 {3, 5, 26, -40, 0, 0, 0, 0, 0, 0},
                 {3, 6, 41, 0, 25, 0, 0, 0, 0, 0},
                 {3, 7, 50, 24, -22, 0, 0, 0, 20, 0},
-                {3, 8, -52, 43, -27, -35, 0, 0, 0, 0},
-                {3, 9, 20, 17, 0, 0, 0, 0, 0, 0},
-                {3, 10, 0, 150, -40, -36, 0, 0, -32, 0},
-                {3, 11, 34, 0, 0, 0, 0, 0, 0, 0},
                 // 嘴唇
                 {4, 0, -132, -267, 239, 291, 0, -62, -14, -10},
                 {4, 1, 27, -37, 0, 0, 0, 0, 0, 0},
                 {4, 5, 38, -32, 0, 0, 0, 0, 0, 0},
                 {4, 6, 0, 119, 0, 0, 0, -22, 0, 0},
                 {4, 7, 123, 0, 27, 64, 0, 0, 0, 0},
-                {4, 8, 0, 171, -57, -73, 0, 0, 0, 0},
-                {4, 9, -55, 0, 23, 0, 0, 0, 0, 0},
-                {4, 10, 70, 66, -87, -91, 0, 33, 0, 0},
-                {4, 11, -55, 35, 0, 0, 0, 0, 0, 0},
                 // 下巴
                 {6, 0, 77, 335, 24, 3, 0, 0, 83, 0},
                 {6, 1, 40, -110, 0, 0, 0, 0, 0, 0},
@@ -325,10 +306,6 @@ namespace hs2::independent
                 {6, 5, 0, -49, 0, 28, 0, 0, 0, 0},
                 {6, 6, 0, -118, -31, -52, 0, 0, -41, 0},
                 {6, 7, 111, 84, 0, 51, 0, 0, 0, 0},
-                {6, 8, 0, -52, -30, -50, 0, 0, -45, 0},
-                {6, 9, 0, 0, 36, 0, 0, 0, 0, 0},
-                {6, 10, -33, -239, 61, -26, 0, 0, 0, 0},
-                {6, 11, 0, -46, 0, 0, 0, 0, 0, 0},
             };
             std::array<Landmark, 8> delta{};
             for (auto &term : terms)
@@ -499,11 +476,12 @@ namespace hs2::independent
             Shoulder = rig.Rest.at(Rig::LeftArm);
             ArmAxis = rig.Rest.at(Rig::LeftArm + 2) - Shoulder;
             AlongArm = ArmAxis / std::max(.01f, LengthSquared(ArmAxis));
-            float length = std::clamp((Slider(body, 18) + .32f) * 3, -1.3f, 1.3f);
-            float hip = std::clamp((Slider(body, 22) + .06f) * 2, -1.5f, 1.5f);
+            // 腰高与下腰厚度不驱动小腿或衣袖。保留中性截面和只由身高产生的变化。
             float height = std::clamp((Slider(body, 0) - .14f) * 2.f, -1.5f, 1.5f);
             float bust = std::clamp((Slider(body, 1) + .03f) * 2.f, -1.5f, 1.5f);
-            float width = std::clamp((Slider(body, 16) + .15f) * 3.f, -1.5f, 1.5f);
+            // 宽度和高度已由躯干局部形变完成。只保留中性姿态的拟合偏差，
+            // 防止在后背、袖子和腰部叠加一组方向相反的位移。
+            constexpr float width = .15f * 3.f;
             // 两类发根共享同一颅心。普通发型和配饰槽发束的原点与头围响应不同。
             float size = std::clamp((Slider(body, 9) + .34f) * 6, -1.5f, 1.5f);
             MainHair = {{-.00128f, -.00016f, -.00007f}, {-.00205f, .00208f, .00002f}, {.00432f, .00125f, -.00016f}};
@@ -512,17 +490,17 @@ namespace hs2::independent
             MountedHair = {{-.01569f, .11536f, .02798f}, {-.04378f, -.00726f, -.06047f}, {.0328f, .00556f, -.0001f}};
             MountedHair.Add({{-.00016f, -.0042f, -.01338f}, {.0126f, -.02745f, .00871f}, {.01891f, .0011f, .00094f}}, height);
             MountedHair.Add({{-.00596f, -.02084f, .01144f}, {-.0256f, -.0278f, -.0213f}, {-.01975f, .00507f, -.00165f}}, size);
-            float rise = std::clamp((Slider(body, 2) + .187f) * 2, -1.5f, 1.5f);
+            constexpr float rise = .187f * 2;
             float spacing = std::clamp((Slider(body, 4) + .07f) * 4, -1.5f, 1.5f);
             float tilt = std::clamp((Slider(body, 5) - .1f) * 4, -1.5f, 1.5f);
             for (int i = 0; i < Bands; ++i)
             {
                 Trunk.Front[i] = front[i].At(height, bust, width) + bodice[0][i].At(rise, spacing, tilt);
                 Trunk.Back[i] = back[i].At(height, bust, width) + bodice[1][i].At(rise, spacing, tilt);
-                Legs.Front[i] = legs[0][i].At(height, length, hip);
-                Legs.Back[i] = legs[1][i].At(height, length, hip);
-                Sleeves.Front[i] = sleeves[0][i].At(height, width, 0) + armhole[0][i].At(rise, length, height);
-                Sleeves.Back[i] = sleeves[1][i].At(height, width, 0) + armhole[1][i].At(rise, length, height);
+                Legs.Front[i] = legs[0][i].At(height, 0, 0);
+                Legs.Back[i] = legs[1][i].At(height, 0, 0);
+                Sleeves.Front[i] = sleeves[0][i].At(height, width, 0) + armhole[0][i].At(rise, 0, height);
+                Sleeves.Back[i] = sleeves[1][i].At(height, width, 0) + armhole[1][i].At(rise, 0, height);
             }
         }
 

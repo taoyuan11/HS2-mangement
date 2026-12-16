@@ -64,7 +64,9 @@ Get-ChildItem -LiteralPath $native -File -Filter '*.dll' | Sort-Object Name | Fo
 } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $packagePath 'native-runtime.json') -Encoding utf8
 $standalone = Join-Path $packagePath 'Resources/Standalone'
 New-Item -ItemType Directory -Path $standalone -Force | Out-Null
-Copy-Item -Path (Join-Path $PSScriptRoot '../../src/HS2Manager.NativeScene/Resources/Standalone/*') -Destination $standalone -Force
+foreach ($name in 'character.hsm', 'manifest.json', 'male.png', 'female.png') {
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../../src/HS2Manager.NativeScene/Resources/Standalone/$name") -Destination $standalone -Force
+}
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../../src/HS2Manager.NativeScene/Resources/classdata.tpk') -Destination (Join-Path $packagePath 'classdata.tpk')
 foreach ($name in @('README.md', 'THIRD-PARTY-NOTICES.md')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot ('../../' + $name)) -Destination $packagePath

@@ -482,7 +482,9 @@ namespace
             source,
             {{"manifest.xml",
               R"(<manifest schema-ver="1"><guid>new.mod</guid><name>Fixture &amp; Mod</name><version>2.1</version><game>HS2</game><migrationInfo><info migrationType="Migrate" guidOld="old.mod" guidNew="new.mod" category="so_hair_b" idOld="1" idNew="2"/></migrationInfo><MaterialEditor><Shader Name="Custom/Test" AssetBundle="shader/custom.unity3d"/></MaterialEditor><KK_UncensorSelector><body><guid>body.fixture</guid></body></KK_UncensorSelector></manifest>)"},
-             {"abdata/test.bytes", "unchanged"}});
+             {"abdata/list/characustom/fixture.csv",
+              "300,1\nID,MainAB,MainData\n2,test.unity3d,Fixture\n3,absent.unity3d,Missing\n"},
+             {"abdata/test.unity3d", "fixture"}});
         auto mod = ModDependencyService::ReadManifest(source);
         Check(mod.Guid == "new.mod" && mod.Name == "Fixture & Mod" && mod.Compatible, "native XML manifest parse");
         Check(mod.Migrations.size() == 1 && mod.Migrations[0].NewSlot == 2 &&
@@ -505,6 +507,15 @@ namespace
         Check(service.Diagnose(card, game)[0].State == DependencyState::Missing, "migration slot mismatch");
         Check(service.Diagnose(card, game, false)[0].State == DependencyState::Unknown,
               "offline dependency is unknown");
+        card.Dependencies = {{"NEW.MOD", 3, 300, "ChaFileHair.backId"}};
+        auto missingBundle = service.Diagnose(card, game);
+        Check(missingBundle.at(0).State == DependencyState::Missing &&
+                  missingBundle[0].Detail.find("absent.unity3d") != std::string::npos,
+              "GUID and list without bundle are insufficient");
+        card.Dependencies[0].Slot = 2;
+        card.Dependencies[0].Category = 301;
+        Check(service.Diagnose(card, game)[0].State == DependencyState::Missing,
+              "GUID and slot without matching category are insufficient");
         auto old = mod;
         old.Version = "1.9";
         old.Path = "short.zipmod";

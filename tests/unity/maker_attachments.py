@@ -18,9 +18,9 @@ from maker_tune import fingerprint, reserved_families
 
 
 GROUPS = {
-    "fringe": (4, ("N_Head",), (.027, .065, .046), (0, 9, 10, 11, 18)),
+    "fringe": (4, ("N_Head",), (.027, .065, .046), (0, 9)),
     "pins": (6, ("N_Head",), (.029, .047, .049), (0, 9)),
-    "crown": (6, ("cf_J_Head",), (.037, .063, .063), (0, 9, 10, 11, 18)),
+    "crown": (6, ("cf_J_Head",), (.037, .063, .063), (0, 9)),
     "back": (6, ("N_Back",), (.08, .13, .13), (0, 9)),
     "ribbons": (6, ("cf_J_ArmUp00_L", "cf_J_ArmUp00_R"), (.15, .17, .19), ()),
 }

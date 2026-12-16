@@ -3,6 +3,7 @@
 
 namespace hs2::independent
 {
+    bool PrepareGarmentFit(NativeCharacterScene &scene, const Rig &rig, const Parameter &settings, std::stop_token token);
     float BootHeightOffset(float rise);
     void BuildBoots(NativeSceneRenderer &renderer, const Rig &rig, const Parameter &shoe, float rise,
                     std::span<const Vector3> points, std::span<const Corner> body, bool sneakers = false);
@@ -27,6 +28,10 @@ namespace hs2::independent
     void BuildVisor(NativeSceneRenderer &renderer, const Rig &rig, const Parameter &accessory, float scale);
     void BuildHairPins(NativeSceneRenderer &renderer, const Rig &rig, const Parameter &accessory,
                        const CostumeHints &hints, float scale);
+    struct Ornament;
+    const Ornament *MatchOrnament(const Parameter &accessory);
+    void BuildOrnament(NativeSceneRenderer &renderer, const Rig &rig, const Parameter &accessory, const Ornament &style,
+                       float headScale);
     void BuildHeadpiece(NativeSceneRenderer &renderer, const Rig &rig, const Parameter &accessory, float scale);
     std::shared_ptr<const GpuTextureData> CutPatch(const GpuTextureData &atlas);
     bool BuildPatch(NativeSceneRenderer &renderer, const Rig &rig, const Parameter &accessory, float headScale,

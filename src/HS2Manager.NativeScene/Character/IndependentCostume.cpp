@@ -1,4 +1,5 @@
 #include "Character/IndependentCostume.h"
+#include "Character/IndependentGarment.h"
 #include "Character/IndependentAppearance.h"
 #include "Character/IndependentWearable.h"
 #include <algorithm>
@@ -20,94 +21,6 @@ namespace hs2::independent
             x = std::clamp(x, 0.f, 1.f);
             return x * x * (3 - 2 * x);
         }
-
-        struct Garment
-        {
-            std::vector<Vertex> Vertices;
-            std::vector<unsigned> Triangles;
-
-            template <class Sample> void Tube(int sides, int rings, Sample sample, bool closed = true)
-            {
-                for (int i = 0; i <= rings; ++i)
-                {
-                    unsigned start = unsigned(Vertices.size());
-                    for (int j = 0; j <= sides; ++j)
-                    {
-                        auto &v = Vertices.emplace_back();
-                        float u = float(j) / sides;
-                        sample(v, Tau * (u - .5f), u, i);
-                        if (!i || !j)
-                            continue;
-                        auto d = start + j, c = d - 1, b = d - sides - 1, a = b - 1;
-                        Triangles.insert(Triangles.end(), {a, b, c, b, d, c});
-                        auto n = Cross(Vertices[b].Position - Vertices[a].Position,
-                                       Vertices[c].Position - Vertices[a].Position);
-                        auto m = Cross(Vertices[d].Position - Vertices[b].Position,
-                                       Vertices[c].Position - Vertices[b].Position);
-                        Vertices[a].Normal += n;
-                        Vertices[b].Normal += n + m;
-                        Vertices[c].Normal += n + m;
-                        Vertices[d].Normal += m;
-                    }
-                }
-                if (!closed)
-                    return;
-                auto first = Vertices.size() - size_t(sides + 1) * (rings + 1);
-                for (int i = 0; i <= rings; ++i)
-                {
-                    auto row = first + i * (sides + 1);
-                    auto &a = Vertices[row], &b = Vertices[row + sides];
-                    a.Normal += b.Normal;
-                    b.Normal = a.Normal;
-                }
-            }
-
-            template <class Pattern>
-            void Publish(NativeSceneRenderer &renderer, const Rig &rig, const std::string &name, int width, int height,
-                         Pattern pattern)
-            {
-                for (auto &v : Vertices)
-                {
-                    v.Normal = Unit(v.Normal, {0, 0, 1});
-                    auto t = Unit(Cross({0, 1, 0}, v.Normal), {1, 0, 0});
-                    v.Tangent = {t.x, t.y, t.z, 1};
-                }
-                auto mesh = renderer.Mesh = std::make_shared<GpuMeshData>();
-                mesh->Name = name;
-                mesh->IndexSize = 4;
-                mesh->IndexBytes.resize(Triangles.size() * sizeof(unsigned));
-                std::memcpy(mesh->IndexBytes.data(), Triangles.data(), mesh->IndexBytes.size());
-                mesh->Submeshes = {{0, int(Triangles.size())}};
-                rig.SetMesh(renderer, Vertices);
-                mesh->Validate();
-                auto image = std::make_shared<GpuTextureData>();
-                image->Width = width;
-                image->Height = height;
-                image->Format = 4;
-                image->Name = name;
-                image->WrapV = 1;
-                image->Bytes.resize(width * height * 4);
-                for (int y = 0; y < height; ++y)
-                    for (int x = 0; x < width; ++x)
-                    {
-                        auto color = pattern((x + .5f) / width, (y + .5f) / height);
-                        auto p = image->Bytes.data() + 4 * (y * width + x);
-                        auto channel = [](float v)
-                        {
-                            return uint8_t(std::clamp(v, 0.f, 1.f) * 255 + .5f);
-                        };
-                        p[0] = channel(color.x);
-                        p[1] = channel(color.y);
-                        p[2] = channel(color.z);
-                        p[3] = 255;
-                    }
-                renderer.Diffuse = image;
-                auto mat = std::make_shared<GpuMaterialData>();
-                mat->Name = name;
-                mat->Colors["_Color"] = {1, 1, 1, 1};
-                renderer.Materials.push_back(mat);
-            }
-        };
 
         Vector3 Dye(const Parameter &garment, int index)
         {
@@ -631,39 +544,68 @@ namespace hs2::independent
             auto along = Unit(rig.Rest.at(arm + 1) - origin);
             auto up = Unit(Vector3{0, 1, 0} - along * along.y);
             auto forward = Unit(Cross(along, up));
-            for (int layer = 0; layer < 2; ++layer)
-                sleeves.Tube(96, 23,
+            float length = std::clamp(std::sqrt(LengthSquared(rig.Rest.at(arm + 1) - origin)), 1.74f, 2.95f);
+            // 袖筒收至肘上，褶边从肩下沿手臂向外翻。内侧只允许贴臂的小幅褶皱。
+            for (int layer = 0; layer < 3; ++layer)
+                sleeves.Tube(96, 24,
                              [&](Vertex &v, float angle, float u, int i)
                              {
-                                 float t = i / 23.f;
-                                 float c = std::cos(angle), s = std::sin(angle);
-                                 float wing = hints.Shoulders * Smooth((c + .13f) / 1.13f);
-                                 float edge = Smooth((t - .19f) / .81f);
-                                 float ridge = std::pow(std::abs(std::cos(4 * angle)), 6.f);
-                                 float bend = std::sin(Tau * .5f * t);
-                                 float run = 1.57f + .35f * layer - .69f * t + edge * (.63f - .64f * layer) * wing -
-                                             .18f * wing * bend;
-                                 run += hints.Shoulders * (.18f * bend + .094f * ridge - .099f * t) +
-                                        edge * wing * (.12f * c + .23f * s * s);
-                                 run += .22f * wing - .13f * t + .14f * bend - .08f * layer;
-                                 float radius =
-                                     .515f + .14f * edge + (1.13f - layer * .27f) * wing * edge + .043f * ridge;
-                                 radius += bend * (.18f + .37f * wing * layer) - .22f * edge * wing * layer;
-                                 radius += wing * (.35f + .29f * edge) + .14f * bend;
-                                 radius *= c < 0 ? 1 + .23f * c : 1;
-                                 v.Position = origin + along * run + up * (radius * c) + forward * (radius * s);
-                                 v.UV = {u, (layer + t * .975f) * .5f};
+                                 // 腋下仅保留袖筒。两片敞开的褶边沿内侧斜切，避免夹在肩窝和身体之间。
+                                 if (layer)
+                                     angle *= .698f;
+                                 float t = i / 24.f, c = std::cos(angle), s = std::sin(angle);
+                                 float wing = hints.Shoulders * Smooth((c + .15f) / 1.12f);
+                                 float crease = std::cos(6.f * angle + .81f * t);
+                                 float ridge = std::cos(3.f * angle - .57f * t);
+                                 float flare = std::sin(Tau * .5f * t);
+                                 float inset = Smooth(-c);
+                                 float run, rise, depth;
+                                 if (!layer)
+                                 {
+                                     run = length * (.861f - .501f * t) + .048f * crease * flare;
+                                     run += inset * (.061f * t - .117f * (1 - t));
+                                     float radius = .524f + .128f * t + flare * (.31f + .035f * crease);
+                                     rise = radius * (1.f + .211f * wing - (.203f + flare * .195f) * inset);
+                                     depth = radius * .991f;
+                                 }
+                                 else
+                                 {
+                                     // 外层保持开口。先向上托起，在自由边缘自然回落。
+                                     bool upper = layer == 2;
+                                     float turn = Smooth(t);
+                                     float radius = .555f + .214f * t + .091f * flare;
+                                     float extension = (upper ? .573f : .743f) * turn;
+                                     run = length * ((upper ? .311f : .447f) + (upper ? .126f : .223f) * t);
+                                     run += wing * ((upper ? .46f : .69f) * turn - .13f * flare + .073f * crease);
+                                     run -= .095f * wing * std::sin(Tau * t);
+                                     run += (.108f * ridge + .036f * crease) * turn;
+                                     rise = radius * (1.f - .31f * inset) + wing * (extension + .084f * ridge);
+                                     depth = radius + (.234f * wing + .223f + .081f * crease) * turn;
+                                     float facing = s * std::copysign(1.f, forward.z);
+                                     run += (upper ? .194f : .151f) * facing * turn + .24f * inset;
+                                     // 手肘弯起时前臂经过外褶的前缘，按臂长把这段褶边提回肘关节上方。
+                                     float elbow = Smooth((run / length - .72f) * 5.2f);
+                                     run -= length * .093f * elbow * Smooth((facing + .24f) * 1.37f);
+                                 }
+                                 v.Position = origin + along * run + up * (rise * c) + forward * (depth * s);
+                                 v.UV = {u, (layer + .02f + t * .96f) / 3};
                                  v.Attach(arm);
-                             });
+                             }, !layer);
         }
-        sleeves.Publish(renderer, rig, "flared_sleeves", 512, 256,
+        sleeves.Publish(renderer, rig, "flared_sleeves", 512, 384,
                         [&](float u, float v)
                         {
-                            float t = std::fmod(v, .5f) / .4875f;
-                            float seam = Smooth((t - .903f) / .088f) + Smooth((.33f - t) / .12f);
-                            float fold = std::cos(u * Tau * 4 + t);
-                            auto shade = hints.SleeveColor * ((v < .5f ? 2.19f : 1.03f) + .17f * fold);
-                            return Lerp(shade, hints.SleeveColor * .34f, seam);
+                            int layer = int(v * 3);
+                            float t = std::clamp((3 * v - layer - .02f) / .96f, 0.f, 1.f);
+                            float fold = std::cos(u * Tau * 6 + .81f * t);
+                            float edge = Smooth((t - .945f) * 36);
+                            float band = Smooth(1 - std::abs(.916f - t) * 89);
+                            float seam = Smooth((.12f - t) / .081f);
+                            if (!layer)
+                                return hints.SleeveColor * (.55f + .071f * fold - .23f * seam);
+                            auto silk = hints.SleeveColor * ((layer == 1 ? 1.68f : 1.26f) + .119f * fold);
+                            auto piping = hints.SleeveColor * (.394f + .329f * t);
+                            return Lerp(silk, piping, std::max(edge, seam)) + hints.SleeveColor * (.43f * band);
                         });
         renderer.Materials.front()->Floats["IndependentGloss"] = .47f;
         renderer.Materials.front()->Floats["IndependentMetal"] = .32f;
@@ -840,7 +782,7 @@ namespace hs2::independent
         auto key = accessory.String("parentKey");
         auto center = rig.Rest.at(Rig::Head);
         auto origin = key == "N_Hitai"       ? Vector3{0, .584f, id == 17 ? .806f : 1.03f}
-                      : key == "N_Nose"      ? Vector3{0, .06f, 1.04f}
+                      : key == "N_Nose"      ? Vector3{0, -.21f, 1.16f}
                       : key == "N_Head_top"  ? Vector3{0, id == 17 ? 1.54f : 1.46f, .13f}
                       : key == "N_Hair_pony" ? Vector3{0, 1.248f, -.121f}
                                              : Vector3{0, .10f, .14f};
@@ -849,6 +791,8 @@ namespace hs2::independent
             auto local = AccessoryPosition(p, accessory);
             if (key == "N_Head_top" && id == 17)
                 local.x *= .88f;
+            if (key == "N_Nose")
+                local.x *= .62f;
             v.Position = center + (origin + local) * scale;
             v.UV = {u, t};
             v.Attach(Rig::Head);

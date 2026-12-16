@@ -5,7 +5,7 @@ namespace hs2::ui
 {
     struct LibraryLocation
     {
-        fs::path Directory, MigrationSource;
+        fs::path Directory, MigrationSource, PreviewSource;
     };
 
     bool IsNetworkPath(fs::path const &path);

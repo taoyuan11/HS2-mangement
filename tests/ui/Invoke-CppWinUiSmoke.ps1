@@ -31,12 +31,58 @@ function Stop-VerifiedSmokeWindow([Diagnostics.Process]$Owned, [int]$ProcessNumb
     $Owned.Kill()
 }
 
-function Test-WindowStartup([string]$DataDirectory, [string]$Label, [switch]$ForceExit, [int]$SettleMilliseconds = 2500) {
+function Wait-PreviewReady([Diagnostics.Process]$Owned, [string]$Expected) {
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    $scope = [Windows.Automation.TreeScope]::Descendants
+    $fileCondition = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::NameProperty, $Expected)
+    $viewCondition = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::AutomationIdProperty, 'ActionMainWindow40')
+    $deadline = [DateTime]::UtcNow.AddSeconds(60)
+    do {
+        if ($Owned.WaitForExit(175)) { throw "WinUI exited before preview was ready ($Expected)." }
+        try {
+            $root = [Windows.Automation.AutomationElement]::FromHandle($Owned.MainWindowHandle)
+            $file = $root.FindFirst($scope, $fileCondition)
+            $view = $root.FindFirst($scope, $viewCondition)
+            if ($file -and $view -and $view.Current.IsEnabled -and !$view.Current.IsOffscreen) {
+                Write-Output "PASS rendered $Expected, camera commands enabled in process $($Owned.Id)"
+                return
+            }
+        }
+        catch [Windows.Automation.ElementNotAvailableException] {
+            # Preview controls are recreated when switching cards.
+        }
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw "Preview did not become ready for $Expected (name match $([bool]$file), camera $([bool]$view))."
+}
+
+function Send-PreviewRequest([string]$DataDirectory, [string]$Path) {
+    $other = Start-Process -WindowStyle Hidden -FilePath $exe -WorkingDirectory $package -PassThru -ArgumentList @(
+        '--preview', ('"' + $Path + '"'), '--data', ('"' + $DataDirectory + '"'))
+    try {
+        $created = $other.StartTime.ToUniversalTime()
+        Write-Output "Preview activation $($other.Id) $($created.ToString('o')) $exe"
+        if (!$other.WaitForExit(12000) -or $other.ExitCode -ne 0) { throw 'Second preview activation failed.' }
+    }
+    finally {
+        if (!$other.HasExited -and (!$other.CloseMainWindow() -or !$other.WaitForExit(5000))) {
+            Stop-VerifiedSmokeWindow $other $other.Id $created $exe
+            $other.WaitForExit()
+        }
+        $other.Dispose()
+    }
+}
+
+function Test-WindowStartup([string]$DataDirectory, [string]$Label, [switch]$ForceExit, [int]$SettleMilliseconds = 2500,
+                           [string[]]$OpenCards = @()) {
     $owned = $null
     $ownedId = 0
     try {
         # 显示真实窗口，使首次布局及封面加载参与检查。
-        $owned = Start-Process -WindowStyle Hidden -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe) -ArgumentList @('--data', ('"' + $DataDirectory + '"')) -PassThru
+        $arguments = @('--data', ('"' + $DataDirectory + '"'))
+        if ($OpenCards) { $arguments += '"' + $OpenCards[0] + '"' }
+        $owned = Start-Process -WindowStyle Hidden -FilePath $exe -WorkingDirectory $package -ArgumentList $arguments -PassThru
         $ownedId = $owned.Id
         $created = $owned.StartTime.ToUniversalTime()
         Write-Output "Smoke window $ownedId $($created.ToString('o')) $exe"
@@ -65,6 +111,10 @@ function Test-WindowStartup([string]$DataDirectory, [string]$Label, [switch]$For
         # 覆盖异步封面加载、首次扫描及结果刷新，不能只检查窗口刚创建的瞬间。
         if ($owned.WaitForExit($SettleMilliseconds)) {
             throw "WinUI 异步启动失败（$Label）：$($owned.ExitCode)"
+        }
+        for ($cardIndex = 0; $cardIndex -lt $OpenCards.Length; ++$cardIndex) {
+            if ($cardIndex) { Send-PreviewRequest $DataDirectory $OpenCards[$cardIndex] }
+            Wait-PreviewReady $owned ([IO.Path]::GetFileName($OpenCards[$cardIndex]))
         }
         if ($ForceExit) {
             Stop-VerifiedSmokeWindow $owned $ownedId $created $exe
@@ -104,6 +154,19 @@ function Test-WindowStartup([string]$DataDirectory, [string]$Label, [switch]$For
 
 try {
     Test-WindowStartup $data 'empty library'
+    $source = Join-Path $data '角色 包'
+    New-Item -ItemType Directory -Path $source | Out-Null
+    $first = Join-Path $source '预览 女.PnG'
+    $second = Join-Path $source '预览 男.png'
+    Copy-Item -LiteralPath (Join-Path $package 'Resources/Standalone/female.png') -Destination $first
+    Copy-Item -LiteralPath (Join-Path $package 'Resources/Standalone/male.png') -Destination $second
+    $inputs = @($first, $second)
+    $before = (Get-FileHash -LiteralPath $inputs).Hash
+    Test-WindowStartup $data 'open card and forward to existing preview' -OpenCards $inputs -SettleMilliseconds 0
+    if (Compare-Object $before (Get-FileHash -LiteralPath $inputs).Hash) { throw 'Preview changed a source PNG.' }
+    if (@(Get-ChildItem -LiteralPath (Join-Path $data 'TemporaryPreview') -Force).Count) {
+        throw 'Temporary preview outlived its window.'
+    }
     Test-WindowStartup $data 'forced termination' -ForceExit
     Test-WindowStartup $data 'restart after forced termination'
     $fixtureRoot = Join-Path $data 'Fixture'

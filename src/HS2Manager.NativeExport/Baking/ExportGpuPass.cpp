@@ -22,11 +22,28 @@ namespace hs2
             return code;
         };
         auto v = compile("VS", "vs_5_0"), p = compile(entry, "ps_5_0");
-        CheckHResult(g.Device()->CreateVertexShader(v->GetBufferPointer(), v->GetBufferSize(), nullptr, &vertex_),
+        Create({static_cast<const uint8_t *>(v->GetBufferPointer()), v->GetBufferSize()},
+               {static_cast<const uint8_t *>(p->GetBufferPointer()), p->GetBufferSize()});
+    }
+
+    ExportGpuPass::ExportGpuPass(GraphicsDevice &g, std::span<const uint8_t> vertex, std::span<const uint8_t> pixel,
+                                 int constantBytes)
+        : graphics_(g), constantBytes_(constantBytes)
+    {
+        Create(vertex, pixel);
+    }
+
+    void ExportGpuPass::Create(std::span<const uint8_t> vertex, std::span<const uint8_t> pixel)
+    {
+        auto &g = graphics_;
+        g.VerifyThread();
+        if (constantBytes_ < 16 || constantBytes_ % 16)
+            throw std::invalid_argument("Unaligned export shader constants.");
+        CheckHResult(g.Device()->CreateVertexShader(vertex.data(), vertex.size(), nullptr, &vertex_),
                      "Export vertex shader");
-        CheckHResult(g.Device()->CreatePixelShader(p->GetBufferPointer(), p->GetBufferSize(), nullptr, &pixel_),
+        CheckHResult(g.Device()->CreatePixelShader(pixel.data(), pixel.size(), nullptr, &pixel_),
                      "Export pixel shader");
-        constants_ = g.CreateBuffer(static_cast<UINT>(constantBytes), D3D11_BIND_CONSTANT_BUFFER);
+        constants_ = g.CreateBuffer(static_cast<UINT>(constantBytes_), D3D11_BIND_CONSTANT_BUFFER);
         D3D11_RASTERIZER_DESC rasterizer{};
         rasterizer.FillMode = D3D11_FILL_SOLID;
         rasterizer.CullMode = D3D11_CULL_NONE;

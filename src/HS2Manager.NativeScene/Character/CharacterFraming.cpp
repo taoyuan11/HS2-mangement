@@ -57,6 +57,12 @@ namespace hs2
         const float half = std::max(e.x / std::max(aspect, .001f), e.y);
         const float margin = face ? 1.64f : 1.11f;
         const float depth = std::min(half * .185f, e.z * .37f);
-        return std::max(.12f, half * margin / std::tan(17.5f * (DirectX::XM_PI / 180)) + depth);
+        const float projected = half / std::tan(17.5f * (DirectX::XM_PI / 180));
+        // 长披风和前伸手臂可使包围盒中心远离躯干。最近端的投影也必须落入画框内。
+        // 面部构图仅围绕头部，不用整身衣物和长发计算近端距离。
+        float distance = projected * margin + depth;
+        if (!face)
+            distance = std::max(distance, projected * 1.045f + e.z);
+        return std::max(.12f, distance);
     }
 }

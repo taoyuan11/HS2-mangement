@@ -5,7 +5,8 @@ import unittest
 import numpy as np
 from scipy import sparse
 
-from maker_joint_fit import CENTERS, SPREAD, projection, sample_view, slider_matrix, sparsity, symmetry
+from maker_joint_fit import (CENTERS, GROUPS, SLIDERS, SPREAD, channel_mask, projection,
+                             sample_view, slider_matrix, sparsity, symmetry)
 from maker_surface import shader_probe
 
 
@@ -24,6 +25,25 @@ class JointFitTests(unittest.TestCase):
         np.testing.assert_allclose(mat @ x, dense @ x, atol=2e-6)
         np.testing.assert_allclose(mat.T @ y, dense.T @ y, atol=2e-6)
         self.assertAlmostEqual(y @ (mat @ x), x @ (mat.T @ y), places=8)
+
+    def test_projection_enforces_slider_locality_in_both_passes(self):
+        for group, names in GROUPS.items():
+            mask, mirror = channel_mask(group), symmetry(group)
+            terms = (-1, *SLIDERS[group])
+            self.assertEqual(mask.shape, (len(terms), len(names) * 9))
+            self.assertTrue(np.all(mask[:2]))
+            if group == "spine":
+                np.testing.assert_array_equal(mask[terms.index(18), ::9], [0, 1, 0, 0])
+            else:
+                self.assertNotIn(18, terms)
+            rng = np.random.default_rng(12)
+            sliders = rng.normal(size=(2, len(terms)))
+            geometry = sparse.eye(2 * len(mirror), format="csr")
+            mat = projection(geometry, sliders, mirror, mask)
+            reference = np.kron(sliders, mirror) * mask.ravel()
+            x, y = rng.normal(size=mat.shape[1]), rng.normal(size=mat.shape[0])
+            np.testing.assert_allclose(mat @ x, reference @ x, atol=2e-6)
+            np.testing.assert_allclose(mat.T @ y, reference.T @ y, atol=2e-6)
 
     def test_mirror_and_sparsity_gradient(self):
         mirror = symmetry("upper")

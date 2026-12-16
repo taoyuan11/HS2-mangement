@@ -1,4 +1,5 @@
 #include "Common/Core.h"
+#include "Library/StandaloneLibrary.h"
 #include <windows.h>
 #include <winsqlite/winsqlite3.h>
 #include <algorithm>
@@ -199,7 +200,7 @@ namespace hs2
             card.Tags = old->Tags;
             card.Collection = old->Collection;
             card.Notes = old->Notes;
-            if (card.Size == old->Size && card.ModifiedUtcTicks == old->ModifiedUtcTicks)
+            if (card.Hash.empty() && card.Size == old->Size && card.ModifiedUtcTicks == old->ModifiedUtcTicks)
                 card.Hash = old->Hash;
         }
         Save(card);
@@ -271,15 +272,17 @@ namespace hs2
     }
 
     std::vector<fs::path> CardLibraryService::EnumerateCards(const fs::path &root, bool recursive,
-                                                             std::stop_token token)
+                                                             std::stop_token token, bool standalone)
     {
+        if (standalone && ResourceContext::InsideInstallation(root))
+            throw std::invalid_argument("独立库不扫描游戏安装目录，请将需要的角色包放在单独的目录中");
         std::vector<fs::path> result, pending{fs::absolute(root)};
         while (!pending.empty())
         {
             CheckCancelled(token);
             auto folder = pending.back();
             pending.pop_back();
-            if (Trash(folder))
+            if (Trash(folder) || (standalone && ResourceContext::Installation(folder)))
                 continue;
             for (auto &item : fs::directory_iterator(folder))
             {
@@ -287,6 +290,8 @@ namespace hs2
                 auto attributes = GetFileAttributesW(item.path().c_str());
                 if (attributes == INVALID_FILE_ATTRIBUTES)
                     throw std::system_error(GetLastError(), std::system_category(), "读取目录条目");
+                if (standalone && (attributes & FILE_ATTRIBUTE_REPARSE_POINT))
+                    continue;
                 if (attributes & FILE_ATTRIBUTE_DIRECTORY)
                 {
                     if (recursive && !(attributes & FILE_ATTRIBUTE_REPARSE_POINT))
@@ -329,7 +334,7 @@ namespace hs2
             {
                 if (progress)
                     progress({report.Candidates, 0, "正在读取目录：" + Utf8(root)});
-                files = EnumerateCards(root, recursive, token);
+                files = EnumerateCards(root, recursive, token, standalone_);
             }
             catch (const Cancelled &)
             {
@@ -365,6 +370,7 @@ namespace hs2
                 {
                     if (old && static_cast<std::uint64_t>(old->Size) == fs::file_size(path) &&
                         old->ModifiedUtcTicks == ModifiedTicks(path) && old->Status != CardStatus::Unreadable &&
+                        (old->Status != CardStatus::Valid || (old->AccessoryHintsIndexed && !old->Hash.empty())) &&
                         !old->CoverFile.empty() && fs::exists(repository_.DataPath() / Path(old->CoverFile)))
                     {
                         old->Availability = FileAvailability::Available;

@@ -8,6 +8,7 @@ include(Archive/Archive.cmake)
 add_library(
     hs2_scene STATIC
     Scene/SceneTypes.cpp
+    Geometry/StrandOcclusion.cpp
     Assets/AssetReader.cpp
     Assets/AssetWriter.cpp
     Assets/AssetStore.cpp
@@ -18,6 +19,7 @@ add_library(
     Runtime/NativeDynamics.cpp
     Runtime/ClothRuntime.cpp
     Runtime/CharacterRuntime.cpp
+    Runtime/HairSupport.cpp
     Animation/PoseControllers.cpp
     ThirdParty/Lzma/LzmaDec.c
     ThirdParty/Lz4/lz4.c

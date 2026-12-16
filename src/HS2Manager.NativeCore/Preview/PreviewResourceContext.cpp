@@ -36,12 +36,6 @@ namespace hs2
         return {};
     }
 
-    size_t PreviewResourceContext::Priority(const fs::path &path) const
-    {
-        auto found = Priorities.find(path);
-        return found == Priorities.end() ? 0 : found->second;
-    }
-
     fs::path PreviewResourceContext::File(std::string relative) const
     {
         auto key = Normalize(relative);

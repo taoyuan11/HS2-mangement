@@ -80,6 +80,23 @@ namespace hs2
         std::map<std::string, std::string> Plugins;
         std::vector<PluginFileInfo> PluginFiles;
         std::vector<std::string> Warnings;
+        // 只读单卡上下文，不进入共享索引或扫描缓存。
+        std::map<std::string, fs::path> CardBundles;
+        std::string HairSubstitute;
+        std::map<fs::path, size_t> Priorities;
+        size_t Priority(const fs::path &path) const
+        {
+            auto found = Priorities.find(path);
+            return found == Priorities.end() ? 0 : found->second;
+        }
+        size_t NextPriority() const
+        {
+            size_t next = 1;
+            for (const auto &[path, rank] : Priorities)
+                if (rank >= next)
+                    next = rank + 1;
+            return next;
+        }
     };
 
     void to_json(Json &, const ModMigration &);
@@ -143,7 +160,7 @@ namespace hs2
         }
 
         std::vector<DependencyResult> Diagnose(const CardRecord &card, const fs::path &gamePath,
-                                               bool sourceAvailable = true) const;
+                                               bool sourceAvailable = true, std::stop_token token = {}) const;
         static ModFileInfo ReadManifest(const fs::path &path);
 
     private:

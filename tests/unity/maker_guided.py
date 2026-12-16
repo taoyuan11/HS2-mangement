@@ -17,8 +17,8 @@ from maker_tune import fingerprint, reserved_families
 
 # (surface label, bind node, local movement scale, body slider indices, face slider indices)
 GROUPS = {
-    "roots": (4, "N_hair_Root", (.027, .04, .037), (0, 9, 10, 11, 18), (0, 1, 2)),
-    "mounted": (4, "N_Head", (.029, .045, .041), (0, 9, 10, 11, 18), (0, 1, 2)),
+    "roots": (4, "N_hair_Root", (.027, .04, .037), (0, 9), (0, 1, 2)),
+    "mounted": (4, "N_Head", (.029, .045, .041), (0, 9), (0, 1, 2)),
     "hair": (4, "N_hair_Root", (.03, .047, .045), (0, 9), ()),
 }
 FACE_CENTERS = np.array([.14, .34, .22])

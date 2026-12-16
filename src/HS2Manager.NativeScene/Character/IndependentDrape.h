@@ -21,12 +21,16 @@ namespace hs2::independent
             size_t Branches = 0;
             int Next = -1;
         };
+    public:
         struct Chain
         {
             size_t Begin, End;
             Vector3 Force;
             float Elasticity, Stiffness;
+            float Damping, Inertia, Radius;
         };
+
+    private:
         std::vector<Chain> chains_;
         std::vector<Link> links_;
         std::unordered_map<int64_t, int> ids_;
@@ -41,7 +45,7 @@ namespace hs2::independent
     public:
         using Palette = std::vector<int>;
 
-        explicit DrapeChains(const GpuPrefabData &prefab, const Parameter &groups = {})
+        explicit DrapeChains(const GpuPrefabData &prefab, const Parameter &groups = {}, bool animate = false)
         {
             using namespace sim;
             if (!groups.Children.empty() &&
@@ -58,6 +62,19 @@ namespace hs2::independent
                                 if (auto id = Local(bone))
                                     fixed.insert(id);
                 }
+            // 活动子链有独立的刚度。父链不能跨进另一根子链，也不能重新启用已固定的子链。
+            std::set<int64_t> roots, blocked;
+            if (animate)
+                for (const auto &c : prefab.Components)
+                {
+                    auto &d = c.Data;
+                    auto id = Local(d.Get("m_Root"));
+                    if (c.ClassId != 114 || !id || !d.Has("m_Elasticity") || !d.Has("m_Stiffness"))
+                        continue;
+                    roots.insert(id);
+                    if (!d.Int("m_Enabled", 1) || fixed.contains(c.PathId))
+                        blocked.insert(id);
+                }
             std::unordered_map<int64_t, const GpuNodeData *> nodes;
             for (auto &node : prefab.Nodes)
                 nodes.emplace(node.Id, &node);
@@ -65,14 +82,15 @@ namespace hs2::independent
             {
                 auto &d = component.Data;
                 auto root = Local(d.Get("m_Root"));
-                if (component.ClassId != 114 || !root || !nodes.contains(root) || ids_.contains(root) ||
+                if (component.ClassId != 114 || !root || !nodes.contains(root) || ids_.contains(root) || blocked.contains(root) ||
                     !d.Int("m_Enabled", 1) || fixed.contains(component.PathId) || !d.Has("m_Elasticity") ||
                     !d.Has("m_Stiffness"))
                     continue;
                 auto &f = d.Get("m_Force");
                 Vector3 force{f.Float("x"), f.Float("y"), f.Float("z")};
                 const float k = d.Float("m_Elasticity"), s = d.Float("m_Stiffness");
-                if (!(k >= 0 && k < 1 && s >= 0 && s < 1 && LengthSquared(force) > 1.e-14f &&
+                if (!(k >= 0 && (animate ? k <= 1 : k < 1) && s >= 0 && s < 1 &&
+                      (animate || LengthSquared(force) > 1.e-14f) &&
                       LengthSquared(force) <= 1.f))
                     continue;
                 std::set<int64_t> excluded;
@@ -95,16 +113,25 @@ namespace hs2::independent
                     links_.push_back(Link{parent});
                     auto node = nodes.at(id);
                     for (auto child : node->Children)
-                        if (child && nodes.contains(child) && nodes.at(child)->ParentId == id && !excluded.contains(child))
+                        if (child && nodes.contains(child) && nodes.at(child)->ParentId == id &&
+                            !excluded.contains(child) && !roots.contains(child))
                             queue.emplace_back(child, index);
                 }
-                chains_.push_back({first, links_.size(), force, k, s});
+                auto scalar = [&](const char *name, float fallback)
+                {
+                    float value = d.Float(name, fallback);
+                    return std::isfinite(value) ? std::clamp(value, 0.f, 1.f) : fallback;
+                };
+                chains_.push_back({first, links_.size(), force, k, s, scalar("m_Damping", .29f),
+                                   scalar("m_Inert", 0), scalar("m_Radius", 0)});
                 pull_ = std::max(pull_, -force.y);
             }
         }
 
         bool Empty() const { return chains_.empty(); }
         float Pull() const { return pull_; }
+        const std::vector<Chain> &Chains() const { return chains_; }
+        int Parent(size_t i) const { return links_.at(i).Parent; }
 
         Palette Bind(const GpuRendererData &source) const
         {

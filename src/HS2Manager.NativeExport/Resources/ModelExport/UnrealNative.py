@@ -174,12 +174,15 @@ def setup_scene(folder, data, imported):
         component.set_light_color(color(source["Color"]), False)
         component.set_intensity(source["Intensity"] * math.pi)
         component.set_cast_shadows(source["Shadows"])
+        if source["Type"] == 1 and "AngularDiameter" in source:
+            component.set_editor_property("light_source_angle", source["AngularDiameter"])
         if source["Type"] in (0, 2):
             component.set_editor_property("attenuation_radius", source["Range"] * 10)
             component.set_editor_property("use_inverse_squared_falloff", False)
         if source["Type"] == 0:
             component.set_editor_property("outer_cone_angle", source["SpotAngle"] * 0.5)
-    sky_cube = scene_texture(folder, data["EnvironmentTexture"], "PreviewSky") if data["EnvironmentTexture"] else None
+    backdrop = data.get("BackgroundTexture", data["EnvironmentTexture"])
+    sky_cube = scene_texture(folder, backdrop, "PreviewSky") if backdrop else None
     reflection = (
         scene_texture(folder, data["ReflectionTexture"], "PreviewReflection") if data["ReflectionTexture"] else sky_cube
     )

@@ -1,9 +1,12 @@
 #include "Library/StandaloneLibrary.h"
 #include "Library/CardPackages.h"
-#include "Mods/ModIndex.h"
+#include "Mods/ModAssets.h"
+#include <fstream>
 #include <windows.h>
 #include <algorithm>
 #include <map>
+#include <cctype>
+#include <mutex>
 #include <set>
 
 namespace hs2
@@ -119,21 +122,72 @@ namespace hs2
             return key.size() == size && key.find_first_not_of("0123456789abcdefABCDEF") == key.npos;
         }
 
+        std::mutex packageLock;
+
+        fs::path PathBinding(const fs::path &library, const CardRecord &card)
+        {
+            if (card.Path.empty())
+                return {};
+            // 库内按相对路径绑定，以便整库搬移。额外扫描目录只写路径摘要，不能把外部目录写进库。
+            auto source = fs::absolute(Path(card.Path)).lexically_normal();
+            auto relative = (Within(source, library / "UserData/chara") ||
+                             Within(source, library / ".HS2ManagerTrash"))
+                                ? RelativeTo(source, library).wstring()
+                                : source.wstring();
+            CharUpperBuffW(relative.data(), static_cast<DWORD>(relative.size()));
+            auto key = Sha256({reinterpret_cast<const std::uint8_t *>(relative.data()),
+                               relative.size() * sizeof(wchar_t)});
+            return library / "Assets/CardMods/paths" / Path(key + ".json");
+        }
+
         fs::path PackageManifest(const fs::path &library, const CardRecord &card)
         {
             if (library.empty() || !ResourceContext::Initialized(library))
                 return {};
             auto root = library / "Assets/CardMods";
+            // 路径绑定是明确的选版记录。换卡后数据库可能仍沿用同一个 ID，不能绕过内容校验。
+            auto binding = PathBinding(library, card);
+            if (!binding.empty() && fs::is_regular_file(binding))
+            {
+                NoLinks(binding);
+                auto link = Json::parse(ReadFile(binding, 4096));
+                auto id = link.value("id", "");
+                if (!HexKey(id, 32))
+                    return {};
+                auto hash = card.Hash.empty() ? HashFile(Path(card.Path)) : card.Hash;
+                if (link.value("hash", "") != hash)
+                    return {};
+                auto set = root / "sets" / Path(id + ".json");
+                NoLinks(set);
+                auto owner = root / "owners" / set.filename();
+                NoLinks(owner);
+                if (fs::is_regular_file(owner) && Json::parse(ReadFile(owner, 4096)).value("path", "") !=
+                                                      Utf8(binding.stem()))
+                    return {};
+                return set;
+            }
             if (HexKey(card.Id, 32))
             {
                 auto file = root / "sets" / Path(card.Id + ".json");
                 if (fs::is_regular_file(file))
                 {
                     NoLinks(file);
+                    // 旧版清单只有 ID，工程快照也只持有 ID。已绑定路径的新清单禁止跨路径回退。
+                    if (!binding.empty() && fs::is_regular_file(root / "owners" / file.filename()))
+                        return {};
                     return file;
                 }
             }
-            if (!HexKey(card.Hash, 64) || !Within(Path(card.Path), library / "UserData/chara"))
+            if (card.Path.empty() || !HexKey(card.Hash, 64) || !Within(Path(card.Path), library / "UserData/chara"))
+                return {};
+            // 兼容尚无路径绑定的旧索引。相同 PNG 有多个不同版本时，哈希不具备选择能力。
+            auto conflict = root / "ambiguous" / Path(card.Hash + ".json");
+            NoLinks(conflict);
+            if (fs::is_regular_file(conflict))
+                return {};
+            auto bound = root / "bound" / Path(card.Hash + ".json");
+            NoLinks(bound);
+            if (fs::is_regular_file(bound))
                 return {};
             auto file = root / "cards" / Path(card.Hash + ".json");
             if (!fs::is_regular_file(file))
@@ -142,7 +196,24 @@ namespace hs2
             return file;
         }
 
-        void BindPackage(const fs::path &library, const CardRecord &card, const Json &manifest)
+        // 调用方持有 packageLock。只在存在旧关联或旧版哈希索引时才需要写失效标记。
+        void ClearPath(const fs::path &library, const CardRecord &card)
+        {
+            auto binding = PathBinding(library, card);
+            if (binding.empty())
+                return;
+            auto root = library / "Assets/CardMods";
+            if (fs::is_regular_file(binding) ||
+                (HexKey(card.Id, 32) && fs::is_regular_file(root / "sets" / Path(card.Id + ".json"))) ||
+                (HexKey(card.Hash, 64) && fs::is_regular_file(root / "cards" / Path(card.Hash + ".json"))))
+            {
+                NoLinks(binding);
+                WriteJson(binding, {{"moved", true}});
+            }
+        }
+
+        void BindPackage(const fs::path &library, const CardRecord &card, const Json &manifest,
+                         std::string_view previousHash = {}, const fs::path &previous = {})
         {
             if (!HexKey(card.Id, 32) || !HexKey(card.Hash, 64))
                 throw std::runtime_error("配套 MOD 关联标识无效");
@@ -151,43 +222,182 @@ namespace hs2
             auto byHash = root / "cards" / Path(card.Hash + ".json");
             NoLinks(set);
             NoLinks(byHash);
-            WriteJson(set, manifest);
-            // 正常预览按持久化的卡片 ID 区分版本。直接用工具打开库内 PNG 时才按卡片内容查找。
+            std::lock_guard guard(packageLock);
+            if (card.Path.empty())
+            {
+                // 工程快照只有自己的 ID，不能反向改变同内容 PNG 的默认关联。
+                WriteJson(set, manifest);
+                return;
+            }
+            auto path = PathBinding(library, card);
+            NoLinks(path);
+            auto id = card.Id;
+            auto key = !previous.empty() && fs::is_regular_file(previous) ? previous : path;
+            NoLinks(key);
+            if (fs::is_regular_file(key))
+            {
+                auto link = Json::parse(ReadFile(key, 4096));
+                auto current = link.value("id", "");
+                auto hash = link.value("hash", "");
+                // 重新扫描会分配新 ID。相同文件沿用原专属版本，另存、换卡各自独立。
+                if (HexKey(current, 32) && (hash == card.Hash || (!previousHash.empty() && hash == previousHash)))
+                    id = current;
+                else if (current == id)
+                    id = NewId();
+            }
+            auto owner = root / "owners" / Path(id + ".json");
+            NoLinks(owner);
+            if (fs::is_regular_file(owner))
+            {
+                auto prior = Json::parse(ReadFile(owner, 4096)).value("path", "");
+                if (prior != Utf8(path.stem()) && prior != Utf8(key.stem()))
+                {
+                    id = NewId();
+                    owner = root / "owners" / Path(id + ".json");
+                    NoLinks(owner);
+                }
+            }
+            set = root / "sets" / Path(id + ".json");
+            NoLinks(set);
+            auto conflict = root / "ambiguous" / Path(card.Hash + ".json");
+            NoLinks(conflict);
             if (!fs::exists(byHash))
+            {
+                // 新建的哈希索引仅供迁移及恢复。无路径绑定的新副本不能继承他人的私有素材。
+                auto bound = root / "bound" / Path(card.Hash + ".json");
+                NoLinks(bound);
+                WriteJson(bound, {{"scoped", true}});
                 WriteJson(byHash, manifest);
+            }
+            else if (!fs::exists(conflict) &&
+                     Json::parse(ReadFile(byHash, 4 * 1024 * 1024), nullptr, false) != manifest)
+                WriteJson(conflict, {{"ambiguous", true}});
+            WriteJson(set, manifest);
+            WriteJson(owner, {{"path", Utf8(path.stem())}});
+            // 新路径在完整清单可读后才生效，重放未完成操作时不需要重新打开原 MOD。
+            WriteJson(path, {{"id", id}, {"hash", card.Hash}});
         }
 
-        Json PackageContents(const fs::path &file, std::stop_token token)
+        void ValidatePackage(const Json &manifest)
         {
-            auto manifest = Json::parse(ReadFile(file, 4 * 1024 * 1024, token));
             if (manifest.value("version", 0) != 1 || !manifest.contains("mods") || !manifest.at("mods").is_array() ||
                 manifest.at("mods").size() > 16384)
                 throw std::runtime_error("配套 MOD 索引格式无效");
             for (auto &key : manifest.at("mods"))
                 if (!key.is_string() || !HexKey(key.get_ref<const std::string &>(), 64))
                     throw std::runtime_error("配套 MOD 标识无效");
+            auto hair = manifest.value("hair", "");
+            if (hair.size() > 64 || hair.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != hair.npos ||
+                (manifest.contains("migration") && !manifest.at("migration").is_boolean()) ||
+                (manifest.contains("shared") && !manifest.at("shared").is_boolean()))
+                throw std::runtime_error("配套资源选项无效。");
+            if (manifest.contains("priorities"))
+            {
+                auto &priorities = manifest.at("priorities");
+                if (!priorities.is_object() || priorities.size() > 20480)
+                    throw std::runtime_error("配套资源优先级列表无效。");
+                for (auto &[key, value] : priorities.items())
+                    if (!HexKey(key, 64) || !value.is_number_unsigned() || value > 1000000)
+                        throw std::runtime_error("配套资源优先级无效。");
+            }
+            if (manifest.contains("bundles"))
+            {
+                auto &bundles = manifest.at("bundles");
+                if (!bundles.is_object() || bundles.size() > 4096)
+                    throw std::runtime_error("配套资源包列表无效。");
+                for (auto &[name, value] : bundles.items())
+                    if (!name.starts_with("abdata/") || !name.ends_with(".unity3d") ||
+                        name.find("..") != name.npos || name.find_first_of(":\\") != name.npos ||
+                        !value.is_string() || !HexKey(value.get_ref<const std::string &>(), 64))
+                        throw std::runtime_error("配套资源包索引无效。");
+            }
+        }
+
+        Json PackageContents(const fs::path &file, std::stop_token token)
+        {
+            auto manifest = Json::parse(ReadFile(file, 4 * 1024 * 1024, token));
+            ValidatePackage(manifest);
             return manifest;
         }
     }
 
-    void InheritCardPackage(const fs::path &library, const CardRecord &source, const CardRecord &saved)
+    fs::path CardPackageRoot(const fs::path &path)
     {
-        auto file = PackageManifest(library, source);
-        if (!file.empty())
+        auto dir = path.lexically_normal().parent_path();
+        while (dir.has_relative_path())
         {
-            // 只延续内容索引。另存不会重读来源，也不重写或复制可能很大的 zipmod。
-            auto content = PackageContents(file, {});
-            BindPackage(library, saved, {{"version", 1}, {"mods", content.at("mods")}});
+            fs::path library;
+            if (!_wcsicmp(dir.filename().c_str(), L"chara") &&
+                !_wcsicmp(dir.parent_path().filename().c_str(), L"UserData"))
+                library = dir.parent_path().parent_path();
+            else if (!_wcsicmp(dir.filename().c_str(), L".HS2ManagerTrash"))
+                library = dir.parent_path();
+            if (!library.empty() && ResourceContext::Initialized(library))
+                return library;
+            dir = dir.parent_path();
+        }
+        return {};
+    }
+
+    Json SnapshotCardPackage(const fs::path &library, const CardRecord &source)
+    {
+        std::lock_guard guard(packageLock);
+        auto file = PackageManifest(library, source);
+        return file.empty() ? Json::object() : PackageContents(file, {});
+    }
+
+    void DetachCardPackage(const fs::path &library, const CardRecord &source)
+    {
+        if (ResourceContext::Initialized(library) && !source.Path.empty() && !fs::exists(Path(source.Path)))
+        {
+            std::lock_guard guard(packageLock);
+            ClearPath(library, source);
         }
     }
 
+    void CommitCardPackage(const fs::path &library, const FileOperationRecord &operation, const CardRecord &saved)
+    {
+        if (!ResourceContext::Initialized(library) || operation.Package.is_null())
+            return;
+        if (!operation.Package.is_object() || saved.Path.empty() || saved.Hash != operation.Hash ||
+            !SamePath(Path(saved.Path), Path(operation.Destination)))
+            throw std::runtime_error("待恢复的配套资源与人物卡不符");
+        bool edit = operation.Kind == "EditOverwrite" || operation.Kind == "EditRestore";
+        bool moving = operation.Kind == "Move" || operation.Kind == "Rename" || operation.Kind == "Quarantine" ||
+                      operation.Kind == "Restore";
+        auto old = saved;
+        old.Path = operation.Source;
+        if (!operation.Package.empty())
+        {
+            ValidatePackage(operation.Package);
+            auto previousHash = edit ? std::string_view(operation.ExpectedSourceHash) : std::string_view{};
+            BindPackage(library, saved, operation.Package, previousHash, moving ? PathBinding(library, old) : fs::path{});
+        }
+        else
+        {
+            std::lock_guard guard(packageLock);
+            ClearPath(library, saved);
+        }
+        if (moving)
+            DetachCardPackage(library, old);
+    }
+
     size_t StoreCardPackage(const fs::path &library, const CardRecord &card, const ModIndex &mods,
-                            std::stop_token token)
+                            std::stop_token token, Json *staged)
     {
         if (!ResourceContext::Initialized(library) || !HexKey(card.Id, 32) || !HexKey(card.Hash, 64))
             throw std::runtime_error("无法将配套 MOD 关联到独立库");
+        if (staged)
+            *staged = Json::object();
         auto root = library / "Assets/CardMods";
         Json hashes = Json::array();
+        std::map<std::string, size_t> priorities;
+        auto remember = [&](const std::string &hash, const fs::path &source)
+        {
+            if (auto priority = mods.Priority(source))
+                priorities[hash] = std::max(priorities[hash], priority);
+        };
+        std::set<std::string> unique;
         for (auto &file : mods.Files)
         {
             CheckCancelled(token);
@@ -195,14 +405,329 @@ namespace hs2
                 continue;
             auto source = Path(file.Path);
             auto hash = HashFile(source, token);
-            Copy(source, root / "files" / Path(hash + ".zipmod"), token, hash);
-            hashes.push_back(hash);
+            remember(hash, source);
+            if (unique.insert(hash).second)
+            {
+                Copy(source, root / "files" / Path(hash + ".zipmod"), token, hash);
+                hashes.push_back(hash);
+            }
         }
-        if (hashes.empty())
+        Json manifest{{"version", 1}, {"mods", hashes}};
+        if (!mods.HairSubstitute.empty())
+            manifest["hair"] = mods.HairSubstitute;
+        for (auto &[name, source] : mods.CardBundles)
+        {
+            CheckCancelled(token);
+            auto hash = HashFile(source, token);
+            Copy(source, root / "bundles" / Path(hash + ".unity3d"), token, hash);
+            manifest["bundles"][name] = hash;
+            remember(hash, source);
+        }
+        // 空表也要保留。散卡入库时，因明确 GUID 而带入的共享包不能成为无 GUID 配饰的来源。
+        manifest["priorities"] = priorities;
+        if (!mods.MigrationEnabled)
+            manifest["migration"] = false;
+        if (hashes.empty() && !manifest.contains("bundles") && !manifest.contains("hair") && !card.Path.empty())
             return 0;
         CheckCancelled(token);
-        BindPackage(library, card, {{"version", 1}, {"mods", hashes}});
+        ValidatePackage(manifest);
+        if (staged)
+            *staged = std::move(manifest);
+        else
+            BindPackage(library, card, manifest);
         return hashes.size();
+    }
+
+    namespace
+    {
+        Json CurrentPackage(const fs::path &library, CardRecord &card, std::stop_token token)
+        {
+            if (!ResourceContext::Initialized(library) || !HexKey(card.Id, 32) || card.Path.empty())
+                throw std::runtime_error("请先将人物卡加入独立资料库。");
+            auto hash = HashFile(Path(card.Path), token);
+            if (!card.Hash.empty() && card.Hash != hash)
+                throw std::runtime_error("人物卡已在外部更改，请刷新资料库后重试。");
+            card.Hash = hash;
+            auto file = PackageManifest(library, card);
+            if (file.empty())
+                return {{"version", 1}, {"mods", Json::array()}, {"shared", true}};
+            return PackageContents(file, token);
+        }
+
+        std::string LowerGuid(std::string value)
+        {
+            for (char &c : value)
+                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            return value;
+        }
+
+        // 只修复本程序按内容散列保存的副本。损坏字节移入独立备份，用户原文件始终只读。
+        void StoreSupplement(const fs::path &source, const fs::path &target, std::stop_token token,
+                             const std::string &hash)
+        {
+            NoLinks(target);
+            if (!fs::exists(target) || HashFile(target, token) == hash)
+            {
+                if (!fs::exists(target))
+                    Copy(source, target, token, hash);
+                return;
+            }
+            auto backup = target.parent_path().parent_path() / "damaged" / Path(hash + "-" + NewId() + ".bak");
+            auto staging = target.parent_path() / Path(".repair-" + NewId() + ".tmp");
+            NoLinks(backup);
+            fs::create_directories(backup.parent_path());
+            Copy(source, staging, token, hash);
+            if (!ReplaceFileW(NativeFilePath(target).c_str(), NativeFilePath(staging).c_str(),
+                              NativeFilePath(backup).c_str(), REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr))
+            {
+                auto error = GetLastError();
+                std::error_code ignored;
+                fs::remove(staging, ignored);
+                throw std::system_error(error, std::system_category(), "无法修复配套素材副本。");
+            }
+        }
+
+        void VerifyStoredMod(const fs::path &path, const std::string &key, std::stop_token token)
+        {
+            // 缓存已校验的文件戳，避免每次预览和编辑重复读取大包。
+            static std::mutex mutex;
+            static std::map<fs::path, std::pair<std::int64_t, std::uintmax_t>> verified;
+            auto stamp = std::make_pair(ModifiedTicks(path), fs::file_size(path));
+            {
+                std::lock_guard lock(mutex);
+                if (auto found = verified.find(path); found != verified.end() && found->second == stamp)
+                    return;
+            }
+            if (HashFile(path, token) != key || stamp.first != ModifiedTicks(path))
+                throw std::runtime_error("配套 MOD 校验不符，请重新补充完整文件。");
+            std::lock_guard lock(mutex);
+            if (verified.size() >= 4096)
+                verified.clear();
+            verified[path] = stamp;
+        }
+    }
+
+    CardAdditions ReadCardAdditions(std::span<const fs::path> additions, std::stop_token token)
+    {
+        CheckCancelled(token);
+        if (additions.empty())
+            throw std::runtime_error("请选择要补充的 MOD。");
+        CardAdditions result;
+        auto &chosen = result.Mods;
+        auto include = [&](const fs::path &path)
+        {
+            CheckCancelled(token);
+            auto mod = ModDependencyService::ReadManifest(path);
+            if (!mod.Compatible || mod.Guid.empty() || !mod.Error.empty())
+                throw std::runtime_error("不是兼容的 MOD：" + Utf8(path.filename()));
+            auto guid = LowerGuid(mod.Guid);
+            auto hash = HashFile(path, token);
+            if (chosen.contains(guid) && chosen.at(guid).first != hash)
+                throw std::runtime_error("同时选择了多个版本，请只保留一个：" + mod.Guid);
+            chosen[guid] = {hash, path};
+        };
+        for (auto &file : additions)
+            if (LowerGuid(Utf8(file.extension())) == ".unity3d")
+                result.Bundles.push_back(file);
+            else
+                include(file);
+        return result;
+    }
+
+    CardAssetFiles MatchCardBundles(const CardRecord &card, const ModIndex &index,
+                                   std::span<const fs::path> bundles, std::stop_token token)
+    {
+        CheckCancelled(token);
+        if (bundles.empty())
+            return {};
+        std::set<std::string> needed;
+        auto requireBundle = [&](std::string name)
+        {
+            name = LowerGuid(name);
+            std::replace(name.begin(), name.end(), '\\', '/');
+            if (!name.starts_with("abdata/"))
+                name.insert(0, "abdata/");
+            if (name.ends_with(".unity3d") && name.find("..") == name.npos &&
+                name.find(':') == name.npos && name.find("//") == name.npos)
+                needed.insert(std::move(name));
+        };
+        for (auto &r : InspectModReferences(card, index, token))
+        {
+            if (r.State == ResourceState::MissingBundle)
+                requireBundle(r.Bundle);
+            if (!r.TextureBundle.empty() && r.TextureProvider.empty())
+                requireBundle(r.TextureBundle);
+        }
+        CardAssetFiles attached;
+        for (auto &file : bundles)
+        {
+            CheckCancelled(token);
+            auto filename = LowerGuid(Utf8(file.filename()));
+            // 保留源路径中已有的 abdata 层级，不能用其它子目录下的同名文件冒充。
+            auto full = LowerGuid(Utf8(file.lexically_normal()));
+            std::replace(full.begin(), full.end(), '\\', '/');
+            auto prefix = full.rfind("/abdata/");
+            std::string match;
+            for (auto &name : needed)
+                if (prefix == full.npos ? name.ends_with("/" + filename) : name == full.substr(prefix + 1))
+                {
+                    if (!match.empty())
+                        throw std::runtime_error("资源路径有歧义，请补充完整的 MOD 包：" + filename);
+                    match = name;
+                }
+            if (match.empty())
+                throw std::runtime_error("此卡没有对应的缺包记录：" + filename);
+            std::ifstream stream(fs::path(NativeFilePath(file)), std::ios::binary);
+            char signature[8]{};
+            if (!stream.read(signature, sizeof(signature)) || std::string_view(signature, 8) !=
+                std::string_view("UnityFS\0", 8))
+                throw std::runtime_error("资源包格式无效：" + filename);
+            auto hash = HashFile(file, token);
+            if (attached.contains(match) && attached.at(match).first != hash)
+                throw std::runtime_error("同一路径存在多份不同资源：" + filename);
+            attached[match] = {hash, file};
+        }
+        return attached;
+    }
+
+    size_t SupplementCardPackage(const fs::path &library, CardRecord card, std::span<const fs::path> additions,
+                                 const ModIndex *companions, std::stop_token token)
+    {
+        auto manifest = CurrentPackage(library, card, token);
+        auto [chosen, bundles] = ReadCardAdditions(additions, token);
+        auto folder = library / "Assets/CardMods/files";
+        auto count = chosen.size();
+        auto priorities = manifest.value("priorities", std::map<std::string, size_t>{});
+        if (!manifest.contains("priorities") && !manifest.value("shared", false))
+            for (const auto &key : manifest.at("mods"))
+                priorities[key.get<std::string>()] = 1;
+        size_t rank = 1;
+        for (auto &[key, value] : priorities)
+            rank = std::max(rank, value + 1);
+        if (companions)
+            rank = std::max(rank, companions->NextPriority());
+        for (const auto &[guid, data] : chosen)
+            priorities[data.first] = rank;
+        if (companions && manifest.at("mods").empty())
+        {
+            for (auto &file : NativeModSelection::Select(companions->Files))
+            {
+                auto guid = LowerGuid(file.Guid);
+                if (!chosen.contains(guid))
+                {
+                    auto source = Path(file.Path);
+                    auto hash = HashFile(source, token);
+                    chosen.emplace(guid, std::pair{hash, source});
+                    if (auto priority = companions->Priority(source))
+                        priorities[hash] = priority;
+                }
+            }
+            manifest.erase("shared");
+            manifest["migration"] = companions->MigrationEnabled;
+        }
+        std::set<std::string> hashes;
+        for (auto &[guid, item] : chosen)
+        {
+            auto &[hash, path] = item;
+            StoreSupplement(path, folder / Path(hash + ".zipmod"), token, hash);
+            hashes.insert(hash);
+        }
+        for (auto &item : manifest.at("mods"))
+        {
+            CheckCancelled(token);
+            auto key = item.get<std::string>();
+            auto path = folder / Path(key + ".zipmod");
+            NoLinks(path);
+            if (hashes.contains(key))
+                continue;
+            try
+            {
+                auto mod = ModDependencyService::ReadManifest(path);
+                if (chosen.contains(LowerGuid(mod.Guid)))
+                    continue;
+            }
+            catch (const std::exception &)
+            {
+                // 旧包丢失时仍保留原关联及其诊断，不能因为补充其它素材而静默删除。
+            }
+            hashes.insert(key);
+        }
+        manifest["mods"] = hashes;
+        // 仅将用户逐个明确选择的散包绑定到本卡实际缺失的清单路径，不枚举来源目录。
+        // 若同名文件对应多个不同的逻辑路径，禁止按文件名任意选择。
+        if (!bundles.empty())
+        {
+            ModIndex index;
+            index.Complete = true;
+            index.MigrationEnabled = manifest.value("migration", true);
+            for (auto &key : hashes)
+            {
+                auto file = folder / Path(key + ".zipmod");
+                if (fs::exists(file))
+                {
+                    index.Files.push_back(ModDependencyService::ReadManifest(file));
+                    if (priorities.contains(key))
+                        index.Priorities[file] = priorities.at(key);
+                }
+            }
+            if (manifest.value("shared", false))
+            {
+                auto shared = ModDependencyService::ScanTransient(library, nullptr, {}, token);
+                for (auto &file : NativeModSelection::Select(shared.Files))
+                    if (std::none_of(index.Files.begin(), index.Files.end(), [&](auto &own)
+                        { return LowerGuid(own.Guid) == LowerGuid(file.Guid); }))
+                        index.Files.push_back(std::move(file));
+            }
+            auto attached = MatchCardBundles(card, index, bundles, token);
+            for (auto &[match, data] : attached)
+            {
+                auto &[hash, file] = data;
+                StoreSupplement(file, folder.parent_path() / "bundles" / Path(hash + ".unity3d"), token, hash);
+                manifest["bundles"][match] = hash;
+                priorities[hash] = rank;
+            }
+            count += attached.size();
+        }
+        std::set<std::string> active = hashes;
+        if (manifest.contains("bundles"))
+            for (auto &value : manifest.at("bundles"))
+                active.insert(value.get<std::string>());
+        std::erase_if(priorities, [&](auto &item) { return !active.contains(item.first); });
+        // 只记录相对层级，不把用户路径写进卡的清单。反复替换同一包不会无限提升数值。
+        std::map<size_t, size_t> layers;
+        for (auto &[key, value] : priorities)
+            layers.emplace(value, 0);
+        size_t ordinal = 0;
+        for (auto &[value, number] : layers)
+            number = ++ordinal;
+        for (auto &[key, value] : priorities)
+            value = layers.at(value);
+        manifest["priorities"] = priorities;
+        ValidatePackage(manifest);
+        CheckCancelled(token);
+        BindPackage(library, card, manifest);
+        return count;
+    }
+
+    void SaveHairSubstitute(const fs::path &library, CardRecord card, std::string mesh, std::stop_token token)
+    {
+        auto manifest = CurrentPackage(library, card, token);
+        if (mesh.empty())
+            manifest.erase("hair");
+        else
+        {
+            if (mesh.size() > 64 || mesh.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != mesh.npos)
+                throw std::runtime_error("替代发型标识无效。");
+            manifest["hair"] = mesh;
+        }
+        CheckCancelled(token);
+        BindPackage(library, card, manifest);
+    }
+
+    std::string ReadHairSubstitute(const fs::path &library, const CardRecord &card, std::stop_token token)
+    {
+        auto file = PackageManifest(library, card);
+        return file.empty() ? std::string() : PackageContents(file, token).value("hair", "");
     }
 
     std::optional<ModIndex> ReadCardPackage(const fs::path &library, const CardRecord &card, std::stop_token token)
@@ -217,24 +742,85 @@ namespace hs2
         ModIndex index;
         index.GamePath = Utf8(library);
         index.Complete = true;
+        index.HairSubstitute = files.value("hair", "");
+        index.MigrationEnabled = files.value("migration", true);
+        auto priority = [&](const fs::path &path, const std::string &key)
+        {
+            if (files.contains("priorities") && files.at("priorities").contains(key))
+                index.Priorities[path] = files.at("priorities").at(key).get<size_t>();
+            else if (!files.contains("priorities") && !files.value("shared", false))
+                index.Priorities[path] = 1; // 旧版已经隔离的角色整包。
+        };
+        if (files.contains("bundles"))
+            for (auto &[name, value] : files.at("bundles").items())
+            {
+                CheckCancelled(token);
+                auto key = value.get<std::string>();
+                auto path = root / "bundles" / Path(key + ".unity3d");
+                try
+                {
+                    NoLinks(path);
+                    VerifyStoredMod(path, key, token);
+                    index.CardBundles[name] = path;
+                    priority(path, key);
+                }
+                catch (const Cancelled &)
+                {
+                    throw;
+                }
+                catch (const std::exception &e)
+                {
+                    index.Complete = false;
+                    index.Warnings.push_back("单卡补充资源不可用 " + name + " · " + e.what());
+                }
+            }
+        std::set<std::string> seen;
         for (auto &item : files.at("mods"))
         {
             CheckCancelled(token);
             auto key = item.get<std::string>();
+            if (!seen.insert(key).second)
+                continue;
             auto path = root / "files" / Path(key + ".zipmod");
             try
             {
                 NoLinks(path);
+                VerifyStoredMod(path, key, token);
                 auto mod = ModDependencyService::ReadManifest(path);
                 if (!mod.Compatible || !mod.Error.empty() || mod.Guid.empty())
                     throw std::runtime_error(mod.Error.empty() ? "清单无效或不兼容" : mod.Error);
+                priority(path, key);
                 index.Files.push_back(std::move(mod));
+            }
+            catch (const Cancelled &)
+            {
+                throw;
             }
             catch (const std::exception &e)
             {
                 index.Complete = false;
                 index.Warnings.push_back("配套 MOD 不可用 " + key.substr(0, 12) + " · " + e.what());
             }
+        }
+        if (files.value("shared", false))
+        {
+            auto shared = ModDependencyService::ScanTransient(library, nullptr, {}, token);
+            std::set<std::string> guids;
+            for (auto &file : index.Files)
+                guids.insert(LowerGuid(file.Guid));
+            // 先用私有版本覆盖同 GUID 共享版本，再解析跨包的迁移、模型和发丝纹理。
+            // 私有素材即使在本次穿戴中未显示，也须保留以便后续换装。
+            size_t privateCount = index.Files.size();
+            for (auto &file : NativeModSelection::Select(shared.Files))
+                if (!guids.contains(LowerGuid(file.Guid)))
+                    index.Files.push_back(std::move(file));
+            index.MigrationEnabled = shared.MigrationEnabled;
+            auto required = ReferencedModPaths(card, index, token);
+            auto first = index.Files.begin() + privateCount;
+            index.Files.erase(std::remove_if(first, index.Files.end(), [&](const auto &file)
+                                             { return !required.contains(file.Path); }), index.Files.end());
+            index.Complete &= shared.Complete;
+            index.Warnings.insert(index.Warnings.end(), shared.Warnings.begin(), shared.Warnings.end());
         }
         return index;
     }
@@ -329,14 +915,59 @@ namespace hs2
         return root.is_absolute() && fs::is_regular_file(root / ".hs2-library.json", ec);
     }
 
+    bool ResourceContext::Installation(const fs::path &directory)
+    {
+        if (directory.empty())
+            return false;
+        for (auto marker : {"HoneySelect2.exe", "HoneySelect2_Data", "StudioNEOV2.exe", "StudioNEOV2_Data", "abdata"})
+            if (fs::exists(directory / marker))
+                return true;
+        return false;
+    }
+
+    bool ResourceContext::InsideInstallation(fs::path directory)
+    {
+        directory = fs::absolute(directory).lexically_normal();
+        while (directory != directory.root_path())
+        {
+            if (Installation(directory))
+                return true;
+            directory = directory.parent_path();
+        }
+        return false;
+    }
+
     void ResourceContext::VerifyResources(std::stop_token token) const
     {
-        auto manifest = Json::parse(ReadFile(Builtin / "manifest.json", 4096, token));
-        for (auto name : {"character.hsm", "male.png", "female.png"})
+        // 清单解析、文件缺失和校验不符共用恢复提示。取消不应误报为文件损坏。
+        auto file = Builtin / "manifest.json";
+        try
         {
-            if (manifest.at("version") != 1 ||
-                HashFile(Builtin / name, token) != manifest.at("files").at(name).get<std::string>())
-                throw std::runtime_error(std::string("内置资源损坏，请重新解压完整程序包。文件名为 ") + name);
+            CheckCancelled(token);
+            auto manifest = Json::parse(ReadFile(file, 4096, token));
+            if (manifest.at("version") != 1 || !manifest.at("files").is_object())
+                throw std::runtime_error("清单版本或格式不兼容");
+            for (auto name : {"character.hsm", "male.png", "female.png", "classdata.tpk"})
+            {
+                const auto expected = manifest.at("files").at(name).get<std::string>();
+                if (!HexKey(expected, 64))
+                    throw std::runtime_error(std::string("清单中的校验值无效，涉及 ") + name);
+                file = std::string_view(name) == "classdata.tpk" ? Builtin.parent_path().parent_path() / name
+                                                               : Builtin / name;
+                if (HashFile(file, token) != expected)
+                    throw std::runtime_error("SHA-256 校验不符");
+                file = Builtin / "manifest.json";
+            }
+        }
+        catch (const Cancelled &)
+        {
+            throw;
+        }
+        catch (const std::exception &error)
+        {
+            throw std::runtime_error("内置资源不可用 " + Utf8(file.filename()) +
+                                     "。请将同版本完整程序包重新解压到新目录，保留原 Data 和人物库。详情：" +
+                                     error.what());
         }
     }
 
@@ -346,9 +977,8 @@ namespace hs2
             throw std::invalid_argument("新旧资源库必须使用互不包含的独立路径");
         if (!Library.is_absolute() || Library == Library.root_path() || SamePath(Library, data) ||
             Within(data, Library) || Within(Library, Builtin) || SamePath(Library, Builtin) ||
-            fs::exists(Library / "HoneySelect2.exe") || fs::exists(Library / "HoneySelect2_Data") ||
-            fs::exists(Library / "StudioNEOV2.exe") || fs::exists(Library / "abdata"))
-            throw std::invalid_argument("请选择独立的空文件夹或已有独立库");
+            InsideInstallation(Library))
+            throw std::invalid_argument("请在游戏安装目录之外选择空文件夹或已有独立库");
         NoLinks(Library);
         auto marker = Library / ".hs2-library.json";
         NoLinks(marker);

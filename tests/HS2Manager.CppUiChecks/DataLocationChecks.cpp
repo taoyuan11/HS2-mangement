@@ -46,6 +46,34 @@ int wmain(int argc, wchar_t **argv)
         auto explicitData = ResolveLibraryLocation(root, {L"--data", (root / L"explicit").wstring()}, root / L"local");
         if (!SamePath(explicitData.Directory, root / L"explicit"))
             throw std::runtime_error("explicit data changed");
+        for (auto leaf : {L"角色 1.PnG", L"资源.zip", L"人物.7Z", L"单卡.rar"})
+        {
+            auto input = source / leaf;
+            WriteAtomic(input, Bytes{1, 2});
+            auto launch = ResolveLibraryLocation(root, {input.wstring(), L"--data", destination.wstring()}, root);
+            auto manual = ResolveLibraryLocation(root, {L"--preview", input.wstring()}, root);
+            if (!SamePath(launch.Directory, destination) || !SamePath(launch.PreviewSource, input) ||
+                !SamePath(manual.Directory, local.Directory) || !SamePath(manual.PreviewSource, input))
+                throw std::runtime_error("launch preview changed data or source identity");
+        }
+        auto folder = ResolveLibraryLocation(root, {L"--data", destination.wstring(), source.wstring()}, root);
+        if (!SamePath(folder.PreviewSource, source) || !explicitData.PreviewSource.empty())
+            throw std::runtime_error("folder activation lost source");
+        for (auto args : std::vector<std::vector<std::wstring>>{
+                 {L"--preview"}, {L"--other"}, {L"--data", L"--preview"}, {L"--data", L"a", L"--data", L"b"},
+                 {source.wstring(), source.wstring()}, {root.root_path().wstring()},
+                 {(source / L"library.db").wstring()}, {(source / L"not-found.png").wstring()}})
+        {
+            try
+            {
+                ResolveLibraryLocation(root, args, root);
+            }
+            catch (const std::exception &)
+            {
+                continue;
+            }
+            throw std::runtime_error("unsupported preview argument accepted");
+        }
         // C++ 源码构建必须保留历史 C# 源码资料库标识。
         auto sourceRoot = root / L"checkout", nativeProject = sourceRoot / L"src/HS2Manager.NativeApp";
         fs::create_directories(nativeProject);

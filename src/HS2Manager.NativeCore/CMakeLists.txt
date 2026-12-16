@@ -10,6 +10,7 @@ add_library(
     Common/Core.cpp
     Serialization/MessagePack.cpp
     Serialization/CardData.cpp
+    Serialization/AccessoryData.cpp
     Library/Repository.cpp
     Library/StandaloneLibrary.cpp
     Library/FileService.cpp
@@ -17,6 +18,7 @@ add_library(
     Editing/EditRules.cpp
     Editing/EditSchema.cpp
     Mods/ModIndex.cpp
+    Mods/ModAssets.cpp
     Mods/PluginIndex.cpp
     Preview/PreviewResourceContext.cpp
     Preview/TemporaryPreviewSession.cpp

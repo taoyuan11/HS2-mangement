@@ -108,10 +108,8 @@ namespace hs2::ui
                                                                       owner->temporaryPreview_->Warnings.begin(),
                                                                       owner->temporaryPreview_->Warnings.end());
                                         owner->model_->Text(L"PreviewWarnings", JoinLines(result.Diagnostics));
-                                        owner->model_->Put(L"HasPreviewWarnings", !result.Diagnostics.empty());
-                                        owner->model_->Put(L"PreviewStatus", self->resources_
-                                                                                 ? L"独立预览 · 包内素材优先"
-                                                                                 : L"独立预览 · 内置模型");
+                                        owner->model_->Put(L"HasPreviewWarnings", !result.Diagnostics.empty() ||
+                                                                                       !owner->model_->String(L"PreviewResources").empty());
                                     }
                                     catch (hresult_error const &e)
                                     {
@@ -122,6 +120,44 @@ namespace hs2::ui
                                 }
                     }))
                 delivery->Close();
+        };
+        callbacks.Resources = [weak, queue, epoch](uint64_t generation, const std::vector<ResourceResolution> &resources)
+        {
+            int originals = 0, substitutes = 0, missing = 0, hidden = 0, partial = 0;
+            std::vector<std::string> issues, matches;
+            for (auto &r : resources)
+            {
+                const bool model = r.Role != "texture" && r.Role != "plugin";
+                if (model && r.Display == ResourceDisplay::Original)
+                    ++originals;
+                if (model && r.Display == ResourceDisplay::Substitute)
+                    ++substitutes;
+                if (r.State == ResourceState::UnsupportedPlugin || r.Display == ResourceDisplay::Partial)
+                    ++partial;
+                if (r.Display == ResourceDisplay::Hidden)
+                    ++hidden;
+                if (r.Missing())
+                    ++missing;
+                auto &group = r.Missing() || r.Display == ResourceDisplay::NotShown ||
+                                  r.State == ResourceState::UnsupportedPlugin || r.Display == ResourceDisplay::Partial
+                                  ? issues : matches;
+                group.push_back("\n" + (r.Original.Guid.empty() ? "" : r.Original.Guid + "\n") + r.Detail() + "\n");
+            }
+            auto summary = "独立预览 · 原配模型 " + std::to_string(originals) + " · 替代 " +
+                           std::to_string(substitutes) + " · 素材缺失 " + std::to_string(missing) +
+                           " · 未完全应用的扩展 " + std::to_string(partial) + " · 手动隐藏 " + std::to_string(hidden);
+            auto text = JoinLines(issues) + JoinLines(matches);
+            queue.TryEnqueue([weak, epoch, generation, summary = std::move(summary), text = std::move(text)]
+            {
+                if (auto self = weak.lock(); self && self->epoch_ == epoch && self->generation_ == generation)
+                    if (auto owner = self->owner_.lock(); owner && !owner->closing_)
+                    {
+                        owner->model_->Text(L"PreviewStatus", summary);
+                        owner->model_->Text(L"PreviewResources", text);
+                        if (!text.empty())
+                            owner->model_->Put(L"HasPreviewWarnings", true);
+                    }
+            });
         };
         callbacks.Progress = [weak, queue, epoch](uint64_t generation, WorkProgress progress)
         {
@@ -369,6 +405,8 @@ namespace hs2::ui
             first_ = true;
             playing_ = true;
             frame_ = true;
+            frameFace_ = false;
+            yaw_ = 0;
             owner->model_->Put(L"PreviewLightIntensity", 1.0);
             owner->model_->Put(L"PreviewBackgroundIndex", 0);
         }
@@ -389,6 +427,7 @@ namespace hs2::ui
         owner->model_->Put(L"HasPreviewWarnings", false);
         owner->model_->Put(L"PreviewError", L"");
         owner->model_->Put(L"PreviewWarnings", L"");
+        owner->model_->Put(L"PreviewResources", L"");
         owner->model_->Put(L"PreviewStatus", L"正在读取人物资源…");
         owner->model_->Put(L"PlaybackLabel", playing_ ? L"暂停" : L"播放");
         owner->model_->Text(L"PreviewName", card_.Name);
@@ -533,19 +572,22 @@ namespace hs2::ui
         worker_->Resize({std::clamp(static_cast<int>(std::round(width * scale)), 1, 8192),
                          std::clamp(static_cast<int>(std::round(height * scale)), 1, 8192), static_cast<float>(scale)});
         if (frame_)
-            Frame();
+            Frame(frameFace_, yaw_);
     }
 
-    void NativePreview::Frame(bool face)
+    void NativePreview::Frame(bool face, double yaw)
     {
         auto b = face ? face_ : body_;
         if (b.Extents.x <= 0 || b.Extents.y <= 0)
             return;
         center_ = b.Center;
+        if (std::abs(yaw) == 90)
+            std::swap(b.Extents.x, b.Extents.z);
         distance_ = CharacterDistance(b, float(aspect_), face);
-        yaw_ = 0;
+        yaw_ = yaw;
         pitch_ = 0;
-        frame_ = !face;
+        frame_ = true;
+        frameFace_ = face;
         Camera();
     }
 
@@ -624,10 +666,16 @@ namespace hs2::ui
             return false;
         if (name == L"Angle_Click")
         {
-            yaw_ = std::stod(to_string(unbox_value<hstring>(sender.as<Button>().Tag())));
-            pitch_ = 0;
-            frame_ = false;
-            Camera();
+            double yaw = std::stod(to_string(unbox_value<hstring>(sender.as<Button>().Tag())));
+            if (frame_)
+                Frame(frameFace_, yaw);
+            else
+            {
+                // 用户已经手动调整了缩放或平移，切换正交方向时保持构图。
+                yaw_ = yaw;
+                pitch_ = 0;
+                Camera();
+            }
         }
         else if (name == L"FocusFace_Click" || name == L"Face_Click")
             Frame(true);

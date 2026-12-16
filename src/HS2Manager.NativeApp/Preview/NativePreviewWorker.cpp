@@ -313,11 +313,13 @@ namespace hs2::ui
             bool needsDraw = true, interactiveApplied = false;
             auto last = std::chrono::steady_clock::now();
             auto nextFrame = last;
+            bool reportVisibility = false;
             auto applyVisibility = [&](CharacterPreviewVisibility visibility)
             {
                 if (prepared.Scene->Definition->Visibility == visibility)
                     return;
                 runtime->Visibility(visibility);
+                reportVisibility = true;
                 if (!prepared.Scene->Definition->Standalone)
                     pipeline->Appearance().UpdateVisibility();
                 pipeline->ResetHistory();
@@ -758,12 +760,19 @@ namespace hs2::ui
                         // 交互播放沿用原宿主的做法，每次仅推进有界的一帧；
                         // 每次编辑创建新运行状态后，不重放此前累计的全部时间。
                         runtime->AdvanceFrame(delta, time);
+                        runtime->FollowCamera(camera.Position);
                     }
                     // 精确范围只在加载、编辑和切换动作时计算。逐帧裁剪沿用缓存的骨骼范围。
                     auto bounds = Bounds(*prepared.Scene, false, {}, false);
                     camera.IncludeBounds(bounds.Center, bounds.Extents);
                     auto const &frame = pipeline->Draw(camera, size.Width, size.Height, time);
                     surface->Present(frame);
+                    if ((pendingReady || reportVisibility) && callbacks_.Resources)
+                    {
+                        prepared.RefreshResourceVisibility();
+                        callbacks_.Resources(loaded, prepared.Resources);
+                    }
+                    reportVisibility = false;
                     if (pendingReady)
                     {
                         pendingReady->MotionIndex = motionIndex;

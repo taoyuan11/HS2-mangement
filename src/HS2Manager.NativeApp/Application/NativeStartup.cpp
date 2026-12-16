@@ -4,22 +4,67 @@
 
 namespace hs2::ui
 {
+    bool NativeWindow::RequestPreview(fs::path source)
+    {
+        // 二次启动只分派预览。任何编辑、导出、迁移或模态操作都由原窗口完成。
+        if (!libraryReady_ || busy_ || closing_ || closePrompt_ || editor_ || creation_ || dialogOpen_ ||
+            librarySetupPending_ || !pendingPreview_.empty() || installRequested_)
+            return false;
+        pendingPreview_ = std::move(source);
+        if (dispatcher_.TryEnqueue([weak = weak_from_this()]
+            {
+                auto self = weak.lock();
+                if (!self || self->closing_)
+                    return;
+                auto path = std::exchange(self->pendingPreview_, fs::path{});
+                if (self->busy_ || self->editor_ || self->creation_ || self->dialogOpen_ || self->closePrompt_ ||
+                    !self->libraryReady_ || self->installRequested_)
+                {
+                    self->Report("当前操作尚未完成，请稍后重新打开人物卡。");
+                    return;
+                }
+                try
+                {
+                    if (IsIconic(self->Handle()))
+                        ShowWindow(self->Handle(), SW_RESTORE);
+                    SetForegroundWindow(self->Handle());
+                    if (self->model_->Bool(L"IsProjects"))
+                        self->Navigate("all");
+                    self->OpenTemporaryPreview(std::move(path));
+                }
+                catch (const std::exception &error)
+                {
+                    self->Report(error.what());
+                }
+                catch (const winrt::hresult_error &error)
+                {
+                    self->Report(winrt::to_string(error.message()));
+                }
+            }))
+            return true;
+        pendingPreview_.clear();
+        return false;
+    }
+
     void NativeWindow::StartLibraryScan()
     {
-        if (gameSetupPending_ || busy_ || closing_)
+        if (librarySetupPending_ || busy_ || closing_)
             return;
         auto context = ResourceContext::Resolve(settings_, dataDirectory_, ExecutableDirectory());
 
         auto pending = std::make_shared<bool>(!settings_.MigrationSource.empty());
+        auto ready = std::make_shared<bool>(false);
         settings_.Save(dataDirectory_);
-        gameSetupPending_ = true;
+        librarySetupPending_ = true;
+        libraryReady_ = false;
         auto settings = settings_;
         Work(
             "准备独立资源库",
-            [this, context, settings, pending](auto stop, auto progress) mutable
+            [this, context, settings, pending, ready](auto stop, auto progress) mutable
             {
                 context.Initialize(dataDirectory_, Path(settings.MigrationSource));
                 context.VerifyResources(stop);
+                *ready = true;
                 TemporaryPreviewStorage::CleanAbandoned(dataDirectory_);
                 std::string warning;
                 if (*pending || !ResourceContext::PendingSummary(*repository_).empty())
@@ -27,7 +72,8 @@ namespace hs2::ui
                     try
                     {
                         auto source = Path(settings.MigrationSource);
-                        if (!source.empty() && !ResourceContext::Initialized(source))
+                        if (!source.empty() && (!ResourceContext::Initialized(source) ||
+                                                ResourceContext::InsideInstallation(source)))
                             throw std::runtime_error("未连接原独立库");
                         context.Migrate(*repository_, source, progress, stop);
                         *pending = false;
@@ -56,9 +102,15 @@ namespace hs2::ui
                     result += "；" + scan.Warnings.front();
                 return result + warning;
             },
-            [this, pending]
+            [this, pending, ready]
             {
-                gameSetupPending_ = false;
+                librarySetupPending_ = false;
+                libraryReady_ = *ready;
+                if (!libraryReady_)
+                {
+                    model_->Put(L"GameConnection", L"独立库未就绪");
+                    return;
+                }
                 if (!*pending && !settings_.MigrationSource.empty())
                 {
                     settings_.MigrationSource.clear();
@@ -71,6 +123,8 @@ namespace hs2::ui
                         Report(e.what());
                     }
                 }
+                if (!pendingPreview_.empty())
+                    OpenTemporaryPreview(std::exchange(pendingPreview_, fs::path{}));
             });
     }
 }

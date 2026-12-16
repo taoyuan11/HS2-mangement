@@ -1,7 +1,10 @@
+#include "Character/CharacterFraming.h"
+#include "Library/CardPackages.h"
 #include "CreationService.h"
 #include "SharedAssets.h"
 #include "Character/CharacterAssembly.h"
 #include "Character/IndependentTexture.h"
+#include "Character/CharacterExtensions.h"
 #include "Character/IndependentAppearance.h"
 #include "Character/IndependentFitting.h"
 #include "Character/IndependentContours.h"
@@ -16,7 +19,11 @@
 #include "Character/IndependentCostume.h"
 #include "Character/IndependentDress.h"
 #include "Runtime/CharacterRuntime.h"
+#include "Runtime/HairSupport.h"
 #include "Pipeline/IndependentFrame.h"
+#include "Geometry/TransparentTriangles.h"
+#include "Animation/IndependentSprings.h"
+#include "Character/IndependentDynamics.h"
 #include "CreationRender.h"
 #include "Library/StandaloneLibrary.h"
 #include "Model/ModelExportInternal.h"
@@ -34,6 +41,96 @@ namespace
     {
         if (!ok)
             throw std::runtime_error(message);
+    }
+
+    void CheckCameraEnvelope()
+    {
+        // 深披风、横向宽袖、窄屏三类极端包围盒，校验近端八角点没有出框。
+        for (Vector3 extent : {Vector3{5.5f, 10.25f, 9.65f}, Vector3{11, 7, 4}, Vector3{2, 8, 2}})
+            for (float aspect : {.48f, 1.f, 16.f / 9.f})
+                for (int side = 0; side < 2; ++side)
+                {
+                    auto distance = CharacterDistance({{}, extent}, aspect, false);
+                    float half = (distance - extent.z) * std::tan(17.5f * DirectX::XM_PI / 180);
+                    Check(half > extent.y && half * aspect > extent.x, "auto-frame near edge clipped");
+                    std::swap(extent.x, extent.z);
+                }
+    }
+
+    void CheckAccessoryRules()
+    {
+        CharacterDefinition model;
+        model.Standalone = true;
+        auto add = [&](const char *role, int slot)
+        {
+            auto item = std::make_shared<CharacterPart>();
+            item->Role = role;
+            item->Slot = slot;
+            model.Parts.push_back(item);
+        };
+        add("clothes", 0);
+        add("clothes", 4);
+        for (int i : {1, 2, 3, 4, 5, 6, 34, 35})
+            add("accessory", i);
+        CharacterExtensionState state;
+        state.AccessoryControls[1].Rules = {{10, 11}, {10, 12}};
+        state.AccessoryControls[2].Rules = {{20, 2}};
+        state.AccessoryControls[3].Rules = {{21, 3}};
+        state.AccessoryControls[4].Rules = {{15, 12}};
+        state.AccessoryControls[5].Rules = {{14, 10}};
+        state.AccessoryControls[6].Rules = {{1, 2}};
+        state.AccessoryControls[34].Rules = {{20, 36}};
+        state.AccessoryControls[35].Rules = {{21, 35}};
+        PrepareIndependentAccessoryVisibility(model, state);
+        auto hidden = [&](int mode) { return model.ClothingStates.at(mode).HiddenAccessories; };
+        Check(hidden(0) == std::vector<int>{3, 6} && hidden(1) == std::vector<int>{1, 2, 6} &&
+                  hidden(2) == std::vector<int>{1, 2, 4, 6} && !model.Diagnostics.empty(),
+              "independent accessory visibility, reversed link or cycle handling");
+        PrepareIndependentAccessoryVisibility(model, state);
+        Check(hidden(0) == std::vector<int>{3, 6}, "accessory visibility rules accumulated");
+    }
+
+    void CheckResourceRecovery(const fs::path &runtime)
+    {
+        // Only called on the disposable runtime copy.
+        ResourceContext context{{}, runtime / "Resources/Standalone"};
+        context.VerifyResources();
+        for (auto name : {"manifest.json", "male.png", "female.png", "character.hsm", "classdata.tpk"})
+        {
+            auto file = (std::string_view(name) == "classdata.tpk" ? runtime : context.Builtin) / name;
+            auto saved = ReadFile(file);
+            for (bool missing : {false, true})
+            {
+                if (missing)
+                    fs::remove(file);
+                else
+                    WriteAtomic(file, Bytes{1, 2, 3});
+                std::string error;
+                try
+                {
+                    context.VerifyResources();
+                }
+                catch (const std::exception &e)
+                {
+                    error = e.what();
+                }
+                Check(error.find(name) != error.npos && error.find("重新解压") != error.npos &&
+                          error.find("Data") != error.npos,
+                      "missing recovery instructions for " + std::string(name));
+            }
+            WriteAtomic(file, saved);
+        }
+        context.VerifyResources();
+        std::stop_source stop;
+        stop.request_stop();
+        try
+        {
+            context.VerifyResources(stop.get_token());
+            throw std::runtime_error("resource check ignored cancellation");
+        }
+        catch (const Cancelled &)
+        {
+        }
     }
 
     void CheckStrandDye()
@@ -87,6 +184,96 @@ namespace
         Check(bytes[0] == bytes[4] && bytes[0] < bytes[8] && bytes[8] < bytes[16] && bytes[3] == 93 &&
                   bytes[8] >= 121 && bytes[8] <= 124,
               "root, shaft and tip colors are out of order or changed strand coverage");
+        {
+            GpuMaterialData locks;
+            locks.Floats["_HighLight"] = 3.5f;
+            locks.Floats["_Ringoff"] = 1.f;
+            NativeAssetEntry item;
+            independent::SetStrandSettings(locks, item, {});
+            Check(locks.Floats.at("_Ringoff") == 1.f, "missing RingOff reset the material");
+            item.Values["RingOff"] = "0";
+            independent::SetStrandSettings(locks, item, {true, false, true});
+            Check(locks.Floats.at("_Ringoff") == 0.f, "catalog did not enable the hair ring");
+            locks.Colors["_TopColor"] = {.88f, .11f, .04f, 1};
+            locks.Colors["_UnderColor"] = {.03f, .91f, .11f, 1};
+            auto colors = atlas;
+            Parameter params;
+            independent::SetHairFinish(locks, params);
+            for (const char *field : {"baseColor", "topColor", "underColor"})
+            {
+                auto &c = params.Children.emplace_back();
+                c.Name = field;
+                c.Children.resize(3);
+                c.Children[2].Number = .71f;
+            }
+            independent::ApplyHairDye(colors, &zones, locks, params, {}, "hair", 0, -1);
+            Check(locks.Floats.at("IndependentHairCoverage") == 1.f, "default hair coverage");
+            Check(colors.Bytes[0] > 130 && colors.Bytes[16] == 0 && colors.Bytes[17] == 0 &&
+                      colors.Bytes[18] == colors.Bytes[10] && colors.Bytes[3] == 93,
+                  "disabled root color did not keep the original material dye");
+            item.Values["RingOff"] = "1";
+            independent::SetStrandSettings(locks, item, {true, true, false});
+            Check(locks.Floats.at("_Ringoff") == 1.f, "catalog did not disable the hair ring");
+            colors = atlas;
+            CharacterDefinition cutting;
+            auto &type = cutting.Hair.Children.emplace_back();
+            type.Name = "shaderType";
+            type.Number = 1;
+            independent::ApplyHairDye(colors, &zones, locks, params, cutting, "hair", 0, -1);
+            Check(locks.Floats.at("IndependentHairCoverage") == 2.f, "cutout hair coverage");
+            Check(!colors.Bytes[0] && colors.Bytes[17] > 100 && colors.Bytes[3] == 93,
+                  "disabled tip dye changed coverage or received the card color");
+            CharacterDefinition edits;
+            MaterialEdit property;
+            property.Kind = "float";
+            property.Slot = 0;
+            property.Name = locks.Name = "gloss";
+            property.ObjectType = 3;
+            for (auto [key, value] : {std::pair{"_Ringoff", 0.f}, {"_Ringcontrolr_onoff", 1.f}, {"_Rimpower", 7.f}})
+            {
+                property.Property = key;
+                property.Number = value;
+                edits.MaterialEdits.push_back(property);
+            }
+            independent::Surface sample{std::make_shared<GpuTextureData>(atlas), std::make_shared<GpuMaterialData>(locks)};
+            independent::ApplyMaterialEdits(sample, edits, "hair", 0);
+            const auto &finish = sample.Material->Floats;
+            Check(finish.at("_Ringoff") == 0 && finish.at("_Ringcontrolr_onoff") == 1 &&
+                      finish.at("_Rimpower") == 7 && edits.UsedMaterialEdits.size() == 3,
+                  "material edits were not applied after the catalog settings");
+            edits.MaterialEdits.clear();
+            edits.UsedMaterialEdits.clear();
+            for (auto [key, value] : {std::pair{"_DitherScale", .7f}, {"_Anisotropy", 1.3f},
+                                      {"_AnisotropyContrast", -.1f}})
+            {
+                property.Property = key;
+                property.Number = value;
+                edits.MaterialEdits.push_back(property);
+            }
+            independent::ApplyMaterialEdits(sample, edits, "hair", 0);
+            Check(edits.UsedMaterialEdits.empty(), "unrelated hair material reported Bayer parameters as applied");
+            sample.Material->Keywords.push_back("_SHADERTYPE_HAIRBAYER");
+            independent::ApplyMaterialEdits(sample, edits, "hair", 0);
+            Check(finish.at("_DitherScale") == .7f && finish.at("_Anisotropy") == 1 &&
+                      finish.at("_AnisotropyContrast") == 0 && edits.UsedMaterialEdits.size() == 3,
+                  "ordered strand parameters were not applied or bounded");
+            sample.Normal = std::make_shared<GpuTextureData>(atlas);
+            auto &binding = sample.Material->Textures["_BumpMap"];
+            binding.Scale = {3, 1};
+            property.Kind = "texture";
+            property.Property = "_BumpMap";
+            property.Offset = {.13f, .41f};
+            edits.MaterialEdits.push_back(property);
+            property.Offset.clear();
+            property.Scale = {-.75f, 2};
+            edits.MaterialEdits.push_back(property);
+            property.Scale = {1, 2048};
+            edits.MaterialEdits.push_back(property);
+            independent::ApplyMaterialEdits(sample, edits, "hair", 0);
+            Check(binding.Scale.x == -.75f && binding.Scale.y == 2 && binding.Offset.x == .13f &&
+                      binding.Offset.y == .41f && edits.UsedMaterialEdits.size() == 5,
+                  "normal UV changes lost an offset or accepted invalid repetition");
+        }
         std::swap(atlas.Width, atlas.Height);
         std::swap(zones.Width, zones.Height);
         Check(bytes == tint(&zones), "rotating a strand atlas changed its dye");
@@ -165,6 +352,14 @@ namespace
             painted.Bytes[i + 1] = painted.Bytes[i] + 4;
             painted.Bytes[i + 2] = painted.Bytes[i] + 42;
         }
+        auto neutral = map;
+        for (size_t i = 0; i < neutral.Bytes.size(); i += 4)
+            neutral.Bytes[i] = neutral.Bytes[i + 1] = neutral.Bytes[i + 2] = 155 + i % 100;
+        GpuMaterialData pale;
+        pale.Floats["_HighLight"] = 3.5f;
+        independent::ApplyHairDye(neutral, nullptr, pale, platinum, {}, "hair", 0, -1);
+        Check(pale.Floats.contains("IndependentStrandMask") && !neutral.Bytes[3] && neutral.Bytes[67] == 223,
+              "grayscale strand mask changed when dyeing hair white");
         GpuMaterialData paintedMat, idsMat;
         paintedMat.Floats["_HighLight"] = idsMat.Floats["_HighLight"] = 1;
         independent::ApplyHairDye(map, nullptr, idsMat, platinum, {}, "hair", 0, -1);
@@ -177,8 +372,103 @@ namespace
               "painted highlights were stripped from silver strands");
     }
 
+    void CheckMeshOcclusion()
+    {
+        NativeSceneRenderer item;
+        item.Mesh = std::make_shared<GpuMeshData>();
+        auto &mesh = *item.Mesh;
+        auto material = std::make_shared<GpuMaterialData>();
+        item.Materials.push_back(material);
+        material->Name = "trim";
+        std::vector<independent::Vertex> vertices;
+        for (int i = 0; i < 2; ++i)
+        {
+            for (auto p : {Vector2{0, 0}, Vector2{-1, -1}, Vector2{1, -1}, Vector2{1, 1}, Vector2{-1, 1}})
+            {
+                auto &vertex = vertices.emplace_back();
+                vertex.Position = {p.x, p.y, i * .29f};
+                vertex.Normal = {0, 0, 1};
+                vertex.UV = {.25f + i * .5f + p.x * .24f, .5f + .49f * p.y};
+            }
+            mesh.Submeshes.push_back({int(mesh.IndexBytes.size() / 2), 12, 5 * i});
+            for (int j = 1; j <= 4; ++j)
+                mesh.IndexBytes.insert(mesh.IndexBytes.end(), {0, 0, uint8_t(j), 0, uint8_t(j % 4 + 1), 0});
+        }
+        mesh.VertexCount = int(vertices.size());
+        mesh.VertexBytes.resize(vertices.size() * sizeof(independent::Vertex));
+        std::memcpy(mesh.VertexBytes.data(), vertices.data(), mesh.VertexBytes.size());
+        ResourceResolution record;
+        record.State = ResourceState::IncompleteMaterial;
+        independent::MeshOcclusion baker;
+        Check(baker.Apply(item, record) && item.FinishMap && item.FinishMap->Width == 256 &&
+                  record.State == ResourceState::IncompleteMaterial && record.FallbackTextures.size() == 1 &&
+                  !material->Floats.contains("IndependentOcclusionOnly") &&
+                  item.Materials.front()->Floats.contains("IndependentOcclusionOnly"),
+              "geometry fallback changed source material or reported an original map");
+        const auto &bytes = item.FinishMap->Bytes;
+        const int mid = 4 * 256 * 128 + 2;
+        Check(bytes[mid + 4 * 64] > 40 && bytes[mid + 4 * 192] == 0, "outward-facing projection reversed layers");
+        auto zones = std::make_shared<GpuTextureData>();
+        zones->Width = zones->Height = 64;
+        zones->Format = 4;
+        zones->Srgb = false;
+        zones->Bytes.assign(64 * 64 * 4, 177);
+        item.FinishMap = zones;
+        item.Materials.front() = material;
+        Check(baker.Apply(item, record) && item.FinishMap != zones && !material->Floats.contains("IndependentOcclusionOnly"),
+              "geometry fallback shared its output with another material");
+        for (size_t i = 0; i < zones->Bytes.size(); ++i)
+            Check(zones->Bytes[i] == 177 && (i % 4 == 2 || item.FinishMap->Bytes[i] == 177),
+                  "geometry fallback changed unrelated dye channels");
+        item.FinishMap = zones;
+        material->Floats["IndependentOcclusionOverride"] = 1;
+        Check(!baker.Apply(item, record) && item.FinishMap == zones, "card supplied AO replaced by a fallback");
+        material->Floats.clear();
+        mesh.IndexBytes[0] = 70;
+        Check(!baker.Apply(item, record) && item.FinishMap == zones, "out-of-range triangle altered material");
+        mesh.IndexBytes[0] = 0;
+        vertices[0].UV.x = std::numeric_limits<float>::quiet_NaN();
+        std::memcpy(mesh.VertexBytes.data(), vertices.data(), mesh.VertexBytes.size());
+        Check(!baker.Apply(item, record) && item.FinishMap == zones, "invalid UV reached projection");
+        std::stop_source stop;
+        stop.request_stop();
+        bool cancelled = false;
+        try
+        {
+            baker.Apply(item, record, stop.get_token());
+        }
+        catch (const Cancelled &)
+        {
+            cancelled = true;
+        }
+        Check(cancelled && item.FinishMap == zones, "occlusion fallback skipped cancellation");
+    }
+
     void CheckIndependentTextures()
     {
+        CheckMeshOcclusion();
+        {
+            ResourceResolution report;
+            report.State = ResourceState::Loaded;
+            GpuMaterialData material;
+            material.Name = "stitched trim";
+            material.Textures["_NormalMap"] = {};
+            independent::MissingMaterialChannel(report, material, "_NormalMap");
+            independent::MissingMaterialChannel(report, material, "_OcclusionMap");
+            Check(report.State == ResourceState::Loaded, "unassigned optional texture reported as missing");
+            material.Textures["_MetallicGlossMap"].Texture.PathId = 45;
+            material.Textures["_BumpMap"].Texture = {{}, 3, 91};
+            for (int pass = 0; pass < 2; ++pass)
+            {
+                independent::MissingMaterialChannel(report, material, "_MetallicGlossMap", "missing object");
+                independent::MissingMaterialChannel(report, material, "_BumpMap");
+            }
+            Check(report.State == ResourceState::IncompleteMaterial && report.Missing() &&
+                      report.Reason.find("stitched trim _MetallicGlossMap #45") != std::string::npos &&
+                      report.Reason.find("_BumpMap #91") != std::string::npos &&
+                      report.Reason.find("missing object") == report.Reason.rfind("missing object"),
+                  "one unresolved map overwrote another or was duplicated");
+        }
         {
             GpuTextureData mask;
             mask.Format = 4;
@@ -367,6 +657,34 @@ namespace
             slope.Bytes.pop_back();
             Check(!independent::ApplyStrandCoverage(strand, slope), "accepted a truncated normal");
         }
+        {
+            independent::Surface foil;
+            foil.Material = std::make_shared<GpuMaterialData>();
+            foil.Material->Name = "crown";
+            auto &f = foil.Material->Floats;
+            f = {{"IndependentVeil", 1.f}, {"IndependentDyeRegions", 1.f}, {"_Metallic", 1.f},
+                 {"_Translucency", 1.f}, {"_TransDirect", .1f}, {"_TransShadow", .5f}};
+            CharacterDefinition definition;
+            MaterialEdit setting;
+            setting.Kind = "float";
+            setting.Name = "crown";
+            setting.ObjectType = 2;
+            setting.Slot = 4;
+            for (auto [key, value] : {std::pair{"_TransmissionStrength", 5.f}, {"_Translucency", 0.f},
+                                      {"_TransDirect", .67f}, {"_TransShadow", 2.f}})
+            {
+                setting.Property = key;
+                setting.Number = value;
+                definition.MaterialEdits.push_back(setting);
+            }
+            independent::ApplyMaterialEdits(foil, definition, "accessory", 1);
+            Check(definition.UsedMaterialEdits.empty(), "transmission edit escaped accessory slot");
+            independent::ApplyMaterialEdits(foil, definition, "accessory", 4);
+            Check(f.at("_TransmissionStrength") == 5 && f.at("_Translucency") == 0 &&
+                      f.at("_TransDirect") == .67f && f.at("_TransShadow") == 1 &&
+                      definition.UsedMaterialEdits.size() == 4,
+                  "thin metallic transmission was clamped as cloth");
+        }
         cloth.Width = 4;
         cloth.Height = 1;
         cloth.Format = 4;
@@ -490,6 +808,66 @@ namespace
             Check(map && map->Bytes[8] == 128 && !combined.Floats.contains("IndependentLayeredDye"),
                   "a multicolor mask was interpreted as a single background with a print");
         }
+        {
+            auto dyes = colors;
+            auto &parts = dyes.Children[1].Children;
+            parts[0].Children[3].Number = .5;
+            auto &pigment = parts.emplace_back();
+            pigment.Name = "patternColor";
+            for (double v : {.13, .16, .93, 1.})
+                pigment.Children.emplace_back().Number = v;
+            auto &layout = parts.emplace_back();
+            layout.Name = "layout";
+            for (double v : {1., 1., .5, .5})
+                layout.Children.emplace_back().Number = v;
+            auto swatch = cloth;
+            swatch.Bytes.assign(16, 255);
+            auto block = swatch;
+            block.Bytes[4] = block.Bytes[5] = block.Bytes[6] = 0;
+            independent::FabricPatterns patterns;
+            patterns.Masks[1] = &block;
+            Bytes printed;
+            GpuMaterialData silk;
+            independent::ApplyDyeMask(swatch, zones, silk, dyes, {}, "clothes", 0, {}, &patterns, &printed);
+            Check(printed == Bytes{0, 2, 0, 0} && swatch.Bytes[0] == 255 && swatch.Bytes[4] == 33 &&
+                      swatch.Bytes[6] == 237 && swatch.Bytes[7] == 128 && swatch.Bytes[8] == 255,
+                  "pattern tinted an unrelated region or changed opacity");
+            auto black = cloth;
+            black.Bytes.assign(16, 0);
+            for (size_t i = 3; i < black.Bytes.size(); i += 4)
+                black.Bytes[i] = 255;
+            independent::ApplyDyeMask(black, zones, silk, dyes, {}, "clothes", 0, {}, &patterns, &printed);
+            Check(printed == Bytes(4, 0), "a pattern without any visible contrast counted as applied");
+            auto render = [&](double scale, double offset, double angle, int x, int y)
+            {
+                auto &fields = dyes.Children[1].Children;
+                fields.resize(4);
+                fields[2].Children[0].Number = scale;
+                fields[2].Children[2].Number = offset;
+                fields[3].Name = "rotation";
+                fields[3].Number = angle;
+                independent::FabricPrint patch(patterns, dyes, 4, 4);
+                std::array<Vector4, 4> tints{};
+                return patch.Apply(x, y, {255,0,0}, 255, tints);
+            };
+            Check(render(1,.5,.5,1,1) == 2 && !render(1,.5,.5,0,1) && render(1,.625,.5,0,1) == 2 &&
+                      render(1,.125,.5,0,1) == 2 && render(1,.5,.75,3,1) == 2 &&
+                      !render(1,.5,.75,3,2) && render(-.8,.5,.5,2,2) == render(0,.5,.5,2,2),
+                  "pattern layout ignored tile wrapping, rotation or clamping");
+            block.Bytes[7] = 0;
+            Check(!render(1,.5,.5,1,1), "transparent pattern texel changed the garment");
+            block.Bytes.pop_back();
+            Check(!render(1,.5,.5,1,1), "truncated pattern texel was read");
+            for (auto id : {4, 14, 27, 29, 40, 41})
+            {
+                auto image = independent::IndependentPattern(id);
+                Check(image && independent::HasRgbaPixels(*image) &&
+                          *std::min_element(image->Bytes.begin(), image->Bytes.end()) < 96,
+                      "builtin geometric pattern is empty");
+            }
+            Check(!independent::IndependentPattern(0) && !independent::IndependentPattern(100001),
+                  "unknown textile id incorrectly became a local pattern");
+        }
         GpuTextureData bc;
         bc.Width = 5;
         bc.Height = 3;
@@ -530,6 +908,18 @@ namespace
         Check(independent::StrandDetailBinding(fiber, detailUV, amplitude) && detailUV.x == -2 && detailUV.y == 3 &&
                   detailUV.z == .4f && detailUV.w == -.3f && amplitude == .83f,
               "hair detail did not preserve scale and offset");
+        auto shaded = fiber;
+        auto &shade = shaded.Textures["_Occlusion"] = fiberMap;
+        Check(independent::StrandOcclusionBinding(shaded, detailUV) && detailUV.x == -2 && detailUV.z == .4f,
+              "occlusion UV transformed incorrectly");
+        shaded.Floats["IndependentStrandRidges"] = 1;
+        Check(!independent::StrandOcclusionBinding(shaded, detailUV), "recovered hair occluded twice");
+        shaded.Floats.erase("IndependentStrandRidges");
+        shade.Texture.FileId = 1;
+        Check(!independent::StrandOcclusionBinding(shaded, detailUV), "external occlusion binding");
+        shade.Texture.FileId = 0;
+        shade.Offset.y = std::numeric_limits<float>::infinity();
+        Check(!independent::StrandOcclusionBinding(shaded, detailUV), "invalid occlusion UV accepted");
         fiberMap.Texture.FileId = 1;
         Check(!independent::StrandDetailBinding(fiber, detailUV, amplitude), "external hair texture binding");
         fiberMap.Texture.FileId = 0;
@@ -541,16 +931,88 @@ namespace
         Check(!independent::StrandDetailNormal(bc), "truncated detail normal accepted");
         bc.Bytes = {128, 128, 0, 0, 0, 0, 0, 0, 247, 253, 247, 253, 0, 0, 0, 0};
         Check(independent::HasEncodedNormalY(bc), "gamma encoded BC3 normal not recognized");
+        {
+            auto mask = bc;
+            Check(independent::UsesGlossAlpha(mask), "constant mid gloss in BC3 discarded");
+            mask.Bytes[0] = 254;
+            mask.Bytes[1] = 255;
+            Check(!independent::UsesGlossAlpha(mask), "opaque metallic map would erase scalar gloss");
+            mask.Bytes[2] = 6;
+            Check(independent::UsesGlossAlpha(mask), "BC3 selector alpha missing");
+            mask.Bytes.resize(15);
+            Check(!independent::UsesGlossAlpha(mask), "truncated BC3 gloss accepted");
+            mask.Format = 5;
+            mask.Width = mask.Height = 1;
+            mask.Bytes = {255, 0, 0, 0};
+            Check(!independent::UsesGlossAlpha(mask), "ARGB blue used as gloss");
+            mask.Format = 4;
+            Check(independent::UsesGlossAlpha(mask), "zero RGBA gloss ignored");
+            mask.Dimension = 4;
+            Check(!independent::UsesGlossAlpha(mask), "cube map treated as gloss");
+        }
         Check(independent::StrandDetailNormal(bc), "gamma encoded strand normal not recognized");
         bc.Bytes[8] = 16;
         bc.Bytes[9] = 252;
         Check(!independent::HasEncodedNormalY(bc), "linear BC3 normal would be gamma corrected");
         Check(independent::StrandDetailNormal(bc), "linear strand normal not recognized");
+        GpuMaterialData fabricDetail;
+        auto &stitch = fabricDetail.Textures["_DetailGlossMap2"];
+        stitch.Texture.PathId = 7;
+        stitch.Scale = {-4, 12};
+        stitch.Offset = {.25f, .75f};
+        fabricDetail.Floats["_DetailNormalMapScale2"] = .8f;
+        fabricDetail.Floats["_DetailGlossScale2"] = .4f;
+        fabricDetail.Floats["_DetailUV2Rotator"] = .25f;
+        NativeClothDetail::Layer grain;
+        Check(independent::ClothDetailBinding(fabricDetail, "_DetailGlossMap2", bc, grain) &&
+                  grain.UV.x == -4 && grain.UV.w == .75f && grain.Relief.x == .8f &&
+                  grain.Relief.z == 1 && std::abs(grain.Relief.w - 1.5708f) < .0001f,
+              "secondary fabric layer lost its own UV, rotation, scale or encoding");
         bc.Bytes[8] = 247;
         bc.Bytes[9] = 253;
         bc.Bytes[0] = 255;
         Check(!independent::HasEncodedNormalY(bc), "opaque color pixels mistaken for DXT5nm");
         Check(!independent::StrandDetailNormal(bc), "opaque mask mistaken for strand normal");
+        Check(independent::ClothDetailBinding(fabricDetail, "_DetailGlossMap2", bc, grain) &&
+                  grain.Relief.x == 0 && grain.Relief.y == .4f && grain.Relief.z == 3,
+              "packed gloss changed surface normals");
+        fabricDetail.Colors["_DetailUV2"] = {8, 3, .125f, 0};
+        Check(independent::ClothDetailBinding(fabricDetail, "_DetailGlossMap2", bc, grain) && grain.UV.x == -4,
+              "authored binding lost priority over fallback repeat");
+        stitch.Scale = {1, 1};
+        stitch.Offset = {};
+        Check(independent::ClothDetailBinding(fabricDetail, "_DetailGlossMap2", bc, grain) &&
+                  grain.UV.x == 8 && grain.UV.y == 3 && grain.UV.z == .125f,
+              "separate fabric repeat ignored");
+        fabricDetail.Colors["_DetailUV2"].z = NAN;
+        Check(independent::ClothDetailBinding(fabricDetail, "_DetailGlossMap2", bc, grain) &&
+                  grain.UV.x == 1 && grain.UV.z == 0, "unsafe repeat escaped into fabric material");
+        {
+            GpuTextureData lace;
+            lace.Width = lace.Height = 1;
+            lace.Format = 4;
+            lace.Bytes = {255, 215, 182, 154};
+            GpuMaterialData fabricLace;
+            fabricLace.Queue = 3000;
+            fabricLace.Floats = {{"_Mode", 0.f}, {"_AlphaMaster", 1.f}, {"_CullMode", 0.f}};
+            Check(independent::UsesFabricBlend(fabricLace, lace), "queued lace treated as solid");
+            fabricLace.Floats["_BlendSCR"] = 5;
+            fabricLace.Floats["_BlendDST"] = 10;
+            Check(!independent::UsesFabricBlend(fabricLace, lace), "unconfirmed blend");
+            fabricLace.Floats["_DitherSwitch"] = 1;
+            Check(independent::UsesFabricBlend(fabricLace, lace), "dithered fabric blend");
+            lace.Bytes[3] = 255;
+            Check(!independent::UsesFabricBlend(fabricLace, lace), "opaque lace treated as transparent");
+            lace.Bytes.pop_back();
+            Check(!independent::UsesFabricBlend(fabricLace, lace), "truncated lace map read");
+        }
+        stitch.Texture.FileId = 2;
+        Check(!independent::ClothDetailBinding(fabricDetail, "_DetailGlossMap2", bc, grain),
+              "foreign detail map matched by path id");
+        stitch.Texture.FileId = 0;
+        stitch.Offset.x = NAN;
+        Check(!independent::ClothDetailBinding(fabricDetail, "_DetailGlossMap2", bc, grain),
+              "invalid fabric UV accepted");
         bc.Width = 3;
         bc.Height = 5;
         bc.Format = 25;
@@ -717,6 +1179,51 @@ namespace
         Check(slit[pupil + 2] > slit[pupil] + 64 && slit[pupil + 2 + 128 * 8] > slit[pupil + 128 * 8] + 48 &&
                   round[pupil + 8 + 2] > slit[pupil + 8 + 2] + 48,
               "independent pupil ignored width, height or ink");
+        {
+            auto testFace = face;
+            auto &eye = testFace.Children[3].Children[0].Children;
+            eye.emplace_back().Name = "blackId";
+            auto &id = eye.back().Number;
+            eye[2].Number = .972;
+            eye[3].Number = .92;
+            auto ink = [&](const independent::AppearanceMaps &layers)
+            {
+                GpuTextureData ball;
+                ball.Width = ball.Height = 128;
+                ball.Format = 4;
+                ball.Bytes.assign(128 * 128 * 4, 255);
+                layers.Eyes(ball, testFace);
+                return ball.Bytes;
+            };
+            std::set<Bytes> masks;
+            for (int i = 0; i < 8; ++i)
+            {
+                id = i;
+                masks.insert(ink(maps));
+            }
+            Check(masks.size() == 8, "independent pupil shapes collapsed");
+            id = 6;
+            auto gradient = ink(maps);
+            eye[2].Number = 1.44;
+            Check(ink(maps) != gradient, "extended pupil width ignored");
+            eye[2].Number = .972;
+            independent::AppearanceMaps local;
+            std::map<std::string, ResourceResolution> records;
+            for (std::string key : {"ChaFileFace.EyeBlack1", "ChaFileFace.EyeBlack2"})
+            {
+                auto &inkRecord = records[key] = ResourceResolution::For({"missing.ink", 6, 318, key});
+                inkRecord.Fail(ResourceState::MissingBundle, "missing custom mask");
+            }
+            local.DescribeEyes(testFace, records);
+            auto &primary = records.at("ChaFileFace.EyeBlack1"), &secondary = records.at("ChaFileFace.EyeBlack2");
+            Check(primary.Missing() && primary.Display == ResourceDisplay::Substitute &&
+                      primary.Original.Guid == "missing.ink" && !primary.FallbackTextures.empty() &&
+                      secondary.Missing() && secondary.Display == ResourceDisplay::Inactive &&
+                      secondary.Reason.find("missing custom mask") != std::string::npos && ink(local) != gradient,
+                  "external pupil mistaken for a builtin or synchronized side claimed as rendered");
+            id = 0;
+            Check(ink(maps) == ink(local), "missing custom pupil does not match its reported fallback");
+        }
         first[2].Number = first[3].Number = .5;
         swatch.Bytes = {0, 0, 0, 0};
         maps.Store("ChaFileFace.EyeBlack1", swatch);
@@ -754,13 +1261,19 @@ namespace
             for (int col = 14; col <= 17; ++col)
                 std::fill_n(dot.Bytes.data() + 4 * (row * 32 + col), 4, uint8_t(255));
         independent::AppearanceMaps eyeMaps;
+        std::shared_ptr<GpuTextureData> cornea;
         auto lens = [&]
         {
             GpuTextureData ball;
             ball.Width = ball.Height = 256;
             ball.Format = 4;
             ball.Bytes.resize(256 * 256 * 4, 137);
-            eyeMaps.Eyes(ball, glintFace);
+            eyeMaps.Eyes(ball, glintFace, &cornea);
+            Check(cornea && cornea->Width == ball.Width && cornea->Height == ball.Height &&
+                      cornea->Bytes.size() == ball.Bytes.size(), "cornea lost its eye atlas");
+            auto combined = ball;
+            eyeMaps.Eyes(combined, glintFace);
+            Check(combined.Bytes == ball.Bytes, "dynamic reflection damaged the exported eye");
             return ball.Bytes;
         };
         auto unlit = lens();
@@ -768,11 +1281,15 @@ namespace
         Check(lens() == unlit, "transparent corneal highlight modified the underlying eye");
         glint.Children[3].Number = 1;
         auto bright = lens();
+        auto high = cornea;
         layout.Children[3].Number = .68;
         auto below = lens();
         for (int at : {4 * (65 * 256 + 183), 4 * (167 * 256 + 72)})
         {
             int down = at + 4 * 256 * 10;
+            Check(high->Bytes[at + 3] > 180 && cornea->Bytes[at + 3] == 0 && cornea->Bytes[down + 3] > 180 &&
+                      high->Bytes[at + 1] == unlit[at + 1] && cornea->Bytes[down + 1] == unlit[down + 1],
+                  "reflection did not move independently of the iris");
             Check(bright[at + 1] > unlit[at + 1] + 80 && bright[at + 1] > bright[at] + 80 &&
                       below[at + 1] == unlit[at + 1] && below[down + 1] > bright[down + 1] + 80 &&
                       bright[at + 3] == 137 && below[down + 3] == 137,
@@ -1005,6 +1522,38 @@ namespace
         Check(dots(1) < 8 && dots(99999999) == 192 && dots(0) == 192, "incorrect independent facial mark");
     }
 
+    void CheckEyelids()
+    {
+        // 两边使用不同开度，首个下睑在 UV 接缝处有两个面角，移动时不能累计。
+        std::array<Vector3, 5> positions{
+            {{.31f, .05f, 0}, {.31f, -.06f, 0}, {-.31f, .02f, 0}, {-.31f, -.03f, 0}, {.30f, .08f, 0}}};
+        std::array<Vector3, 5> blink{
+            {{0, -.1f, .002f}, {}, {0, -.1f, .002f}, {}, {0, -.02f, 0}}};
+        std::array<independent::Corner, 6> samples{{{0, {854.5f / 1024, 496.f / 1024}},
+                                                   {1, {863.1f / 1024, 495.f / 1024}},
+                                                   {1, {863.1f / 1024, 495.f / 1024}},
+                                                   {2, {854.5f / 1024, 562.f / 1024}},
+                                                   {3, {863.1f / 1024, 563.f / 1024}},
+                                                   {4, {.1f, .2f}}}};
+        auto unique = positions;
+        auto oneBlink = blink;
+        auto distinct = std::vector(samples.begin(), samples.end());
+        distinct.erase(distinct.begin() + 2);
+        independent::FitEyelids(unique, distinct, oneBlink, true);
+        independent::FitEyelids(positions, samples, blink, true);
+        Check(positions[1].y < -.063f && positions[1].y == unique[1].y && oneBlink[0].y == blink[0].y &&
+                  std::abs((positions[3].y - positions[1].y) - .03f) < .0001f &&
+                  positions[4].y == .08f && blink[4].y == -.02f,
+              "eyelid fitting deformed a seam twice or moved unrelated skin");
+        for (int i : {0, 2})
+        {
+            float space = positions[i].y - positions[i + 1].y;
+            Check(space + blink[i].y < 0 && space + blink[i].y > -.013f &&
+                      space + .5f * blink[i].y > .35f * space && blink[i].z == .002f,
+                  "asymmetric blink failed to meet each lid at the end of its own travel");
+        }
+    }
+
     void CheckLashStrips()
     {
         independent::AppearanceMaps maps;
@@ -1052,11 +1601,18 @@ namespace
         Check(!independent::FitLashStrips(corners, bad, positions) && corners[0].UV.y == .5f &&
                   positions[12].z == .5f,
               "invalid grid partly rewrote lashes");
-        Check(independent::FitLashStrips(corners, indices, positions) && corners[0].UV.y > .3f &&
+        std::vector<Vector3> travel(positions.size());
+        travel[6].y = -.10f;
+        travel[65 + 5].y = -.012f;
+        Check(!independent::FitLashStrips(corners, indices, positions, std::span(travel).subspan(1)),
+              "lash strips accepted mismatched blink deltas");
+        Check(independent::FitLashStrips(corners, indices, positions, travel) && corners[0].UV.y > .3f &&
                   corners[12].UV.x > .99f && corners[64].UV.y > .99f && corners[65].UV.y < .3f &&
                   corners[124].UV.y < .01f && std::abs(positions[64].x + positions[189].x) < 1.e-5f &&
                   positions[64].y > positions[12].y && positions[124].y < positions[76].y,
               "upper and lower eyelashes no longer follow both eyelids symmetrically");
+        Check(travel[58].y < -.1f && travel[58].z > 0 && travel[118].y == -.012f && travel[183].y == 0,
+              "eyelash tips no longer pivot around the root of the corresponding strip");
     }
 
     void CheckSkinSurface(const independent::Rig &rig)
@@ -1184,6 +1740,80 @@ namespace
                   inner->Read(0, 1, 1) == -.15f && strands->Mesh->VertexBytes == fringe,
               "hair cap moved through the outer strands");
 
+        {
+            NativeSceneRenderer section, roots;
+            section.Mesh = std::make_shared<GpuMeshData>();
+            roots.Mesh = std::make_shared<GpuMeshData>();
+            std::array<independent::Vertex, 6> shape{};
+            shape[0].Position = {-1, 0, 0};
+            shape[1].Position = {1, 0, 0};
+            shape[2].Position = {0, 0, -.80f};
+            shape[3].Position = {0, 0, .80f};
+            shape[4].Position = {0, -1, 0};
+            shape[5].Position = {0, 1, 0};
+            for (auto &v : shape)
+                v.Attach(independent::Rig::Head);
+            rig.SetMesh(section, shape);
+            std::array<independent::Vertex, 4> layers{};
+            layers[0].Position = {0, 0, -.793f};
+            layers[1].Position = {0, 0, -.816f};
+            layers[2].Position = {.68f, 0, -.53f};
+            layers[3].Position = {0, 0, -2};
+            for (auto &v : layers)
+                v.Attach(independent::Rig::HairRoot);
+            rig.SetMesh(roots, layers);
+            independent::FitHairRoots(*section.Mesh, roots, {});
+            float innerZ = roots.Mesh->Read(0, 0, 2), outerZ = roots.Mesh->Read(0, 1, 2);
+            Check(innerZ < -.8f && innerZ - outerZ > .004f && roots.Mesh->Read(0, 3, 2) == -2,
+                  "hair roots lost clearance or collapsed to a shared radius");
+            Check(std::abs(roots.Mesh->Read(0, 2, 0) - .68f) < .014f, "side hair used back radius");
+        }
+
+        {
+            NativeCharacterScene combined;
+            auto layer = std::make_shared<NativeSceneRenderer>();
+            layer->Mesh = std::make_shared<GpuMeshData>();
+            layer->Role = "hair";
+            layer->Part = std::make_shared<CharacterPart>();
+            layer->Part->Prefab.Bundle = "private";
+            layer->Slot = 0;
+            auto yarn = std::make_shared<GpuMaterialData>();
+            yarn->Floats["IndependentHair"] = 1;
+            layer->Materials.push_back(yarn);
+            combined.Renderers.push_back(layer);
+            combined.Renderers.push_back(layer);
+            std::array<independent::Vertex, 10> strips{};
+            for (int j = 0; j < 10; ++j)
+            {
+                auto &v = strips[j];
+                v.Position = {(j - 3.5f) * .098f, .175f, .4f};
+                v.Normal = {0, 0, 1};
+                v.Tangent = {1, 0, 0, -1};
+                v.Attach(independent::Rig::HairRoot);
+            }
+            strips[8].Position = {.49f, -.4f, .32f};
+            strips[9].Position = {0, 1.1f, .36f};
+            auto fit = [&]
+            {
+                rig.SetMesh(*layer, strips);
+                auto before = layer->Mesh->VertexBytes;
+                independent::FitCombinedFringe(combined, {.28f, 0, 0}, {-.28f, 0, 0}, 1, {});
+                return before;
+            };
+            fit();
+            float middle = layer->Mesh->Read(0, 4, 1);
+            Check(middle > .065f && middle < .13f && layer->Mesh->Read(0, 8, 1) == -.4f &&
+                      layer->Mesh->Read(0, 9, 1) == 1.1f && layer->Mesh->Read(2, 4, 3) == -1.f,
+                  "combined bangs flattened the crown or crossed an eye");
+            strips[3].Position.y = .54f;
+            auto unchanged = fit();
+            Check(layer->Mesh->VertexBytes == unchanged, "parted fringe moved");
+            strips[3].Position.y = .175f;
+            yarn->Floats["IndependentOrnament"] = 1;
+            unchanged = fit();
+            Check(layer->Mesh->VertexBytes == unchanged, "hair ornament mistaken for a fringe");
+        }
+
         strands->Materials.push_back(std::make_shared<GpuMaterialData>());
         auto &floats = strands->Materials.front()->Floats;
         floats["IndependentHair"] = 1;
@@ -1204,6 +1834,60 @@ namespace
                   strands->Mesh->Read(13, 0, 0) == vertices[0].Indices[0] &&
                   strands->Mesh->Read(12, 0, 0) == vertices[0].Weights[0],
               "thick hair lost its forehead contour or skin weights");
+    }
+
+    void CheckHeadband(const independent::Rig &rig)
+    {
+        using namespace sim;
+        NativeCharacterScene scene;
+        auto make = [&](int slot, std::vector<independent::Vertex> vertices)
+        {
+            auto r = std::make_shared<NativeSceneRenderer>();
+            r->Role = slot < 0 ? "hair" : "accessory";
+            r->Slot = std::max(0, slot);
+            r->Mesh = std::make_shared<GpuMeshData>();
+            r->Part = std::make_shared<CharacterPart>();
+            auto &parent = r->Part->Parameters.Children.emplace_back();
+            parent.Name = "parentKey";
+            parent.Text = "N_Head_top";
+            r->Materials.push_back(std::make_shared<GpuMaterialData>());
+            for (auto &v : vertices)
+            {
+                v.Attach(independent::Rig::Head);
+                v.Normal = {0, 1, 0};
+                v.Tangent = {1, 0, 0, -1};
+            }
+            rig.SetMesh(*r, vertices);
+            scene.Renderers.push_back(r);
+            return r->Mesh;
+        };
+        auto ring = [](float width)
+        {
+            std::vector<independent::Vertex> strip;
+            for (int i = 0; i < 72; ++i)
+            {
+                float angle = (i + .5f) * (2 * std::numbers::pi_v<float> / 72);
+                strip.emplace_back().Position = {width * std::sin(angle), .884f,
+                                                  .1f - width * std::cos(angle) / .84f};
+            }
+            return strip;
+        };
+        auto band = make(2, ring(.75f));
+        std::vector<independent::Vertex> pin(1);
+        pin[0].Position = {0, .62f, 1.18f};
+        auto stone = make(2, pin), separate = make(4, pin), large = make(5, ring(1.f));
+        auto initial = band->VertexBytes, free = large->VertexBytes;
+        auto point = [](const GpuMeshData &m) { return Vector3{m.Read(0,0,0),m.Read(0,0,1),m.Read(0,0,2)}; };
+        float distance = Length(point(*stone) - point(*band));
+        independent::SeatHeadbands(scene, {}, 1, {});
+        Check(band->VertexBytes == initial, "headband moved without any hair");
+        make(-1, ring(.83f));
+        independent::SeatHeadbands(scene, {}, 1, {});
+        Check(point(*band).y > .91f && point(*stone).y < .62f &&
+                  std::abs(Length(point(*stone) - point(*band)) - distance) < .0001f &&
+                  Length(point(*separate) - pin[0].Position) < .0001f && large->VertexBytes == free &&
+                  band->Read(2, 0, 3) == -1 && band->Read(12, 0, 0) == 1,
+              "headband contact broke rigid slot, unaffected mounts or skin attributes");
     }
 
     void CheckSlotEnvelopes(const independent::Rig &rig)
@@ -2105,12 +2789,12 @@ namespace
         Check(std::abs(Dot(at(1, 0), at(2, 0))) < .00001f && m.Read(2, 0, 3) == -1,
               "non-uniform fitting damaged the tangent frame");
 
-        auto adjustLeg = [&](float slider)
+        auto adjustWaist = [&](float slider, int joint)
         {
             auto &shape = scene.Definition->Body.Children.front();
             shape.Children[18].Number = slider;
-            samples[0].Position = rig.Rest.at(9) + Vector3{.08f, .08f, -.13f};
-            samples[0].Attach(9);
+            samples[0].Position = rig.Rest.at(joint) + Vector3{.08f, .08f, -.13f};
+            samples[0].Attach(joint);
             samples[3] = samples[0];
             samples[3].Position += Vector3{.1f, .2f, .3f};
             frame.Positions[0] = {.1f, .2f, .3f};
@@ -2121,12 +2805,17 @@ namespace
             return at(0, 0);
         };
         scene.Definition = std::make_shared<CharacterDefinition>();
-        auto &length = scene.Definition->Body.Children.emplace_back();
-        length.Name = "shapeValueBody";
-        length.Children.resize(19);
-        auto shortLeg = adjustLeg(-.25f);
-        Check(shortLeg.y > adjustLeg(.5f).y && coincident(shortLeg, adjustLeg(-2)),
-              "leg length adjustment is reversed or extrapolates without a bound");
+        auto &waist = scene.Definition->Body.Children.emplace_back();
+        waist.Name = "shapeValueBody";
+        waist.Children.resize(19);
+        // 卡片第 18 项是腰椎高度。核对上下限以及原来错误跟随的膝、踝。
+        auto low = adjustWaist(-.25f, 1), high = adjustWaist(.9f, 1);
+        Check(low.y < adjustWaist(.5f, 1).y && low.y < high.y && coincident(low, adjustWaist(-2, 1)) &&
+                  coincident(high, adjustWaist(2, 1)), "waist height reversed or extrapolated without a bound");
+        for (int joint : {9, 10, 15, 16})
+            Check(coincident(adjustWaist(-.25f, joint), adjustWaist(.5f, joint)) &&
+                      coincident(adjustWaist(-2, joint), adjustWaist(2, joint)),
+                  "waist height changed a knee or shoe");
 
         auto chest = rig.Rest.at(2);
         auto drape = [&](float offset)
@@ -2173,8 +2862,8 @@ namespace
         samples[3].Position += Vector3{.1f, .2f, .3f};
         auto adjustMount = [&](float size)
         {
-            length.Children[0].Number = .64;
-            length.Children[9].Number = size;
+            waist.Children[0].Number = .64;
+            waist.Children[9].Number = size;
             frame.Positions[0] = {.1f, .2f, .3f};
             rig.SetMesh(*renderer, samples);
             independent::FitBodyProportions(rig, scene, {});
@@ -2190,7 +2879,7 @@ namespace
         values["IndependentHair"] = 1;
         auto mountedStrand = adjustMount(.42f);
         independent::IndependentContours contours;
-        contours.Configure(rig, length);
+        contours.Configure(rig, waist);
         independent::LocalDeformation strand;
         contours.Strands(samples[0].Position, 0, 1, strand);
         Check(coincident(mountedStrand, samples[0].Position + strand.Move) &&
@@ -2603,7 +3292,7 @@ namespace
         {
             return independent::FitClothes(rig, scene, body, {}, {}, hidden, {});
         };
-        auto tube = [&](int ankle, float bottom = 1.55f, float top = 4.7f)
+        auto tube = [&](int ankle, float bottom = 1.55f, float top = 4.7f, float flare = 1.f)
         {
             auto r = std::make_shared<NativeSceneRenderer>();
             r->Role = "clothes";
@@ -2627,7 +3316,9 @@ namespace
                     }
                     else
                     {
-                        v.Position = {1.38f * std::cos(angle), y, 1.04f * std::sin(angle)};
+                        v.Position = {1.38f * flare * std::cos(angle), y, 1.04f * flare * std::sin(angle)};
+                        v.Normal = {std::cos(angle), 0, std::sin(angle)};
+                        v.Tangent = {0, 1, 0, -1};
                         v.Attach(0);
                     }
                 }
@@ -2666,6 +3357,42 @@ namespace
             }
             independent::CoverSuitTorso(suit, scene, torso, slots, {});
             Check(slots == std::vector<int>({0, -1, -1, 1}), "body mask lost an arm, neck or existing coverage");
+            scene.Renderers.clear();
+        }
+        {
+            float y = rig.Rest[0].y;
+            auto hem = tube(0, y - .64f, y + 1.25f, 1.53f);
+            hem->Slot = 0;
+            hem->Part->Prefab.Bundle = "dress";
+            auto lining = tube(0, y - .89f, y + .73f);
+            lining->Part->Prefab = {"builtin", "under_shorts"};
+            auto other = tube(0, y - .89f, y + .73f);
+            other->Part->Prefab = {"external", "under_shorts"};
+            const auto original = hem->Mesh->VertexBytes;
+            auto cut = std::make_shared<GpuTextureData>();
+            cut->Width = cut->Height = 1;
+            cut->Bytes = {190, 80, 30, 128};
+            hem->Diffuse = cut;
+            independent::FitShortDress(rig, scene, {});
+            Check(hem->Mesh->VertexBytes == original, "sheer layer stretched with opaque skirt");
+            cut->Bytes[3] = 255;
+            hem->Mesh->Submeshes.front().IndexCount -= 18;
+            independent::FitShortDress(rig, scene, {});
+            Check(hem->Mesh->VertexBytes == original && lining->Part->CoveredBySlot < 0,
+                  "open panel treated as closed short dress");
+            hem->Mesh->Submeshes.front().IndexCount += 18;
+            auto shared = std::make_shared<NativeSceneRenderer>(*hem);
+            scene.Renderers.push_back(shared);
+            auto belt = tube(0, y - .05f, y + .53f, 1.51f);
+            belt->Slot = 0;
+            auto prior = belt->Mesh->VertexBytes;
+            independent::FitShortDress(rig, scene, {});
+            auto h = hem->Mesh->Read(0, 0, 1);
+            Check(lining->Part->CoveredBySlot == 0 && other->Part->CoveredBySlot < 0,
+                  "dress overwrote user lining or failed to cover the matching substitute");
+            Check(h < y - .69f && h > y - .775f && hem->Mesh->Read(0, 1, 1) == y + 1.25f &&
+                      hem->Mesh->Read(2, 0, 3) == -1 && belt->Mesh->VertexBytes == prior,
+                  "short dress failed to drape once or disturbed belt, tangent sign or waist");
             scene.Renderers.clear();
         }
         tube(10);
@@ -2736,6 +3463,26 @@ namespace
         BuildBodice(bodice, rig, {}, hints);
         BuildSkirt(skirt, rig, {}, {}, hints);
         BuildSleeves(cuffs, rig, hints);
+        {
+            using namespace sim;
+            // 袖筒和肩部褶边由同侧上臂带动，检查相对手臂轴线的距离和三个层次。
+            auto &mesh = *cuffs.Mesh;
+            std::array<float, 3> extent{};
+            for (int i = 0; i < mesh.VertexCount; ++i)
+            {
+                int bone = int(mesh.Read(13, i, 0));
+                Check(bone == Rig::LeftArm || bone == Rig::RightArm, "sleeve pulled by torso");
+                auto origin = rig.Rest.at(bone);
+                auto axis = Unit(rig.Rest.at(bone + 1) - origin);
+                auto offset = Vector3{mesh.Read(0, i, 0), mesh.Read(0, i, 1), mesh.Read(0, i, 2)} - origin;
+                float distance = Dot(offset, axis);
+                float radius = std::sqrt(LengthSquared(offset - axis * distance));
+                Check(distance > 0 && radius < 2.02f, "sleeve extends beyond the shoulder");
+                auto &layer = extent.at(size_t(mesh.Read(4, i, 1) * 3));
+                layer = std::max(layer, radius);
+            }
+            Check(extent[0] < 1.25f && extent[1] > extent[2] && extent[2] > 1.33f, "sleeve layers merged");
+        }
         BuildCrest(crest, rig, hints, .97f);
         NativeSceneRenderer pins;
         hints.Ribbon = {.8f, .08f, .02f};
@@ -2980,6 +3727,31 @@ namespace
         id.Number = 52;
         Check(FrontShape(style) == FrontStyle::Swept, "swept fringe missing");
         BuildFrontHair(sweptLocks, rig, head, style, FrontShape(style));
+        {
+            auto sweptStyle = style;
+            auto &controls = sweptStyle.Children.front().Children;
+            controls.resize(6, controls.front());
+            NativeSceneRenderer original;
+            BuildFrontHair(original, rig, head, sweptStyle, FrontStyle::Swept);
+            for (int bundle = 3; bundle < 6; ++bundle)
+            {
+                auto &height = controls[bundle].Children.front().Children[1].Number;
+                auto previous = height;
+                height = .95;
+                NativeSceneRenderer edited;
+                BuildFrontHair(edited, rig, head, sweptStyle, FrontStyle::Swept);
+                height = previous;
+                int lifted = 0;
+                Check(edited.Mesh->VertexCount == original.Mesh->VertexCount, "fringe edit changed topology");
+                for (int i = 0; i < edited.Mesh->VertexCount; ++i)
+                {
+                    float delta = edited.Mesh->Read(0, i, 1) - original.Mesh->Read(0, i, 1);
+                    Check(std::isfinite(delta) && std::isfinite(edited.Mesh->Read(4, i, 1)), "invalid fringe geometry");
+                    lifted += delta > .006f;
+                }
+                Check(lifted > 100 && lifted < int(original.Mesh->VertexCount) / 2, "fringe control not isolated");
+            }
+        }
         id.Number = 0;
         Check(FrontShape(style) == FrontStyle::None, "adding hair to an empty slot");
         auto &hairMaterial = *centerLocks.Materials.front();
@@ -2998,6 +3770,18 @@ namespace
         BuildLayeredHair(bob, rig, head, split, true, false, HairShape::Bob, .7f);
         BuildLayeredHair(gathered, rig, head, split, true, false, HairShape::Gathered);
         BuildLayeredHair(curls, rig, head, split, false, false, HairShape::TwinCurls);
+        for (auto key : {"curve_bob", "curve_ponytail", "curve_twins", "curve_wave", "curve_braids", "curve_bun"})
+        {
+            NativeSceneRenderer variant;
+            auto shape = AlternativeHairShape(key);
+            Check(shape != HairShape::Natural, "generated fallback disappeared");
+            BuildLayeredHair(variant, rig, head, {}, true, false, shape);
+            Check(variant.Mesh && variant.Mesh->VertexCount > 3000 && variant.Diffuse && !variant.Materials.empty(),
+                  "missing independent hairstyle without bundle metadata");
+            for (int k = 0; k < variant.Mesh->VertexCount; ++k)
+                for (int axis = 0; axis < 3; ++axis)
+                    Check(std::isfinite(variant.Mesh->Read(0, k, axis)), "generated hair contains a non-finite vertex");
+        }
         // 额前按发束透光，内衬与后发不应继承同一系数。不同发型共用的第一组 UV 保持原有布局。
         for (auto *renderer : {&bob, &gathered})
         {
@@ -3181,6 +3965,406 @@ namespace
         fs::remove(source);
     }
 
+    void CheckSprings()
+    {
+        using namespace hs2::sim;
+        IndependentSpring spring;
+        spring.Length = 3;
+        auto turn = independent::SpringRotation(spring, "look", .9f);
+        Check(LengthSquared(turn) > .01f && LengthSquared(turn) < 625,
+              "secondary bone did not react to head motion");
+        Check(LengthSquared(independent::SpringRotation(spring, "look", 0)) == 0 &&
+                  LengthSquared(independent::SpringRotation(spring, "mannequin", 1.4f)) == 0,
+              "secondary animation changed the rest pose");
+        Check(std::abs(turn.y + 33.f * std::sin(.9f * 1.45f)) < 10.f,
+              "long hair rotated through the shoulders");
+        spring.Profile.Stiffness = .92f;
+        auto stiff = independent::SpringRotation(spring, "wave", .8f);
+        spring.Profile.Stiffness = 0;
+        Check(LengthSquared(stiff - independent::SpringRotation(spring, "wave", .8f)) > .0001f,
+              "dynamic stiffness was ignored");
+        spring.Profile.Fixed = true;
+        Check(LengthSquared(independent::SpringRotation(spring, "wave", 1.1f)) == 0,
+              "noShake was ignored");
+        spring.Profile.Fixed = false;
+        spring.Profile.Stiffness = .34f;
+        for (auto t : {0.f, 9.f, 2.f, 10111.f})
+        {
+            auto angle = independent::SpringRotation(spring, "look", t);
+            Check(std::isfinite(LengthSquared(angle)) && LengthSquared(angle) < 625, "unbounded pendulum");
+        }
+        Check(LengthSquared(turn - independent::SpringRotation(spring, "look", .9f)) == 0,
+              "secondary animation accumulated drift");
+    }
+
+    void CheckShoulderSupport()
+    {
+        using namespace hs2::sim;
+        using namespace hs2::independent;
+        NativeCharacterScene scene;
+        scene.Definition = std::make_shared<CharacterDefinition>();
+        Rig rig;
+        auto add = [&](std::string name, NativeSceneNode *parent, Vector3 position)
+        {
+            auto &node = scene.Nodes.emplace_back(std::make_unique<NativeSceneNode>(name, "body"));
+            node->SetParent(parent);
+            node->Position(position);
+            scene.Bones[name] = node.get();
+            return node.get();
+        };
+        auto neck = add("cf_J_Neck", scene.Root.get(), {0, 15, 0});
+        auto head = add("cf_J_Head", neck, {0, 16, 0});
+        auto lock = add("Secondary_Hair_Link_1", head, {0, 15.4f, -.72f});
+        rig.Bones.assign(Rig::Head + 1, neck);
+        rig.Bones[Rig::Head] = head;
+        rig.Bones.push_back(lock);
+        auto mesh = [&](std::string role, Vector3 position, int joint)
+        {
+            auto &r = scene.Renderers.emplace_back(std::make_shared<NativeSceneRenderer>());
+            r->Role = role;
+            r->Mesh = std::make_shared<GpuMeshData>();
+            hs2::independent::Vertex v{};
+            v.Position = position;
+            v.Attach(joint);
+            rig.SetMesh(*r, std::span(&v, 1));
+        };
+        mesh("body", {.48f, 14.4f, -.91f}, 0);
+        mesh("hair", {.48f, 14.4f, -.73f}, Rig::Head + 1);
+        mesh("hair", {.48f, 14.4f, .74f}, Rig::Head + 1);
+        auto &s = scene.Definition->Springs.emplace_back();
+        s.Bone = lock->Name;
+        s.Length = 2.f;
+        HairSupport support;
+        support.Bind(scene);
+        auto initial = lock->Position();
+        auto base = neck->Position();
+        auto anchor = head->Position();
+        support.Resolve();
+        auto shifted = lock->Position();
+        Check(support.Samples() == 1 && shifted.z < initial.z - .12f && shifted.z > initial.z - .51f &&
+                  Length(neck->Position() - base) < .00001f && Length(head->Position() - anchor) < .00001f,
+              "hair support moved the skeleton, picked a bang, or missed the shoulder");
+        lock->Position(initial);
+        scene.Root->LocalPosition({1, 2, -.7f});
+        support.Resolve();
+        Check(Length(lock->Position() - shifted - scene.Root->Position()) < .00001f,
+              "hair support depends on character translation");
+        lock->Position(initial + scene.Root->Position() + Vector3{1, 0, 0});
+        auto aside = lock->Position();
+        support.Resolve();
+        Check(Length(lock->Position() - aside) < .00001f, "hair outside the shoulder was moved");
+        s.Profile.Fixed = true;
+        support.Bind(scene);
+        lock->Position(initial + scene.Root->Position());
+        support.Resolve();
+        Check(!support.Samples() && Length(lock->Position() - initial - scene.Root->Position()) < .00001f,
+              "fixed hair was moved on rebind");
+    }
+
+    void CheckLockChains()
+    {
+        using namespace hs2::sim;
+        using namespace hs2::independent;
+        NativeCharacterScene scene;
+        scene.Definition = std::make_shared<CharacterDefinition>();
+        NativeScenePart skeleton;
+        auto &root = *scene.Nodes.emplace_back(std::make_unique<NativeSceneNode>("N_hair_Root", "hair"));
+        root.SetParent(scene.Root.get());
+        root.LocalPosition({.1f, 15, .3f});
+        Rig rig;
+        rig.Bones.assign(Rig::HairRoot + 1, &root);
+        rig.Rest.assign(rig.Bones.size(), root.Position());
+        GpuPrefabData prefab;
+        prefab.RootId = 1;
+        for (int i = 0; i < 7; ++i)
+        {
+            auto &node = prefab.Nodes.emplace_back();
+            node.Id = i + 1;
+            node.ParentId = i == 3 ? 2 : i == 4 ? 1 : i == 6 ? 5 : i;
+            if (node.ParentId)
+                prefab.Nodes.at(node.ParentId - 1).Children.push_back(i + 1);
+        }
+        auto prop = [](Parameter &p, std::string name, double value = 0.) -> Parameter &
+        {
+            auto &field = p.Children.emplace_back();
+            field.Name = std::move(name);
+            field.Number = value;
+            return field;
+        };
+        auto chain = [&](int id, float stiff, bool enabled) -> Parameter &
+        {
+            auto &c = prefab.Components.emplace_back();
+            c.ClassId = 114;
+            c.PathId = 100 + id;
+            prop(prop(c.Data, "m_Root"), "m_PathID", id);
+            prop(c.Data, "m_Enabled", enabled);
+            prop(c.Data, "m_Stiffness", stiff);
+            prop(c.Data, "m_Elasticity", .2);
+            prop(c.Data, "m_Inert", .31);
+            prop(c.Data, "m_Radius", .12);
+            return c.Data;
+        };
+        auto &first = chain(2, .1f, true);
+        prop(prop(prop(first, "m_Exclusions"), "data"), "m_PathID", 4);
+        chain(5, .8f, true);
+        chain(7, .2f, false);
+        std::vector<DrapeBatch> batches;
+        auto &batch = batches.emplace_back(prefab, Parameter{}, 0.f, true);
+        auto layer = std::make_shared<NativeSceneRenderer>();
+        layer->Role = "hair";
+        layer->Mesh = std::make_shared<GpuMeshData>();
+        layer->Node = scene.Root.get();
+        layer->Part = std::make_shared<CharacterPart>();
+        layer->Source.NodeId = 33;
+        layer->Source.Mesh.PathId = 34;
+        std::array<hs2::independent::Vertex, 8> points{};
+        std::vector<Vector3> anchors;
+        for (int i = 0; i < int(points.size()); ++i)
+        {
+            bool left = i < 3;
+            points[i].Position = root.Position() + Vector3{left ? -.74f : .75f, i == 0 || i == 3 ? 0.f : -1.9f, -.5f};
+            points[i].Normal = {0, 0, 1};
+            points[i].Attach(i);
+            anchors.push_back(points[i].Position + Vector3{0, .4f, 0});
+            layer->Source.Bones.push_back({{}, i == 6 ? 1 : 0, i == 6 ? 6 : i + 2});
+        }
+        points[7].Weights[0] = .25f;
+        points[7].Indices[0] = 1;
+        points[7].Weights[1] = .75f;
+        points[7].Indices[1] = 6;
+        points[7].Position = points[1].Position;
+        rig.SetMesh(*layer, points);
+        batch.Capture(layer->Source, *layer->Mesh);
+        batch.CapturePivots(layer->Source, anchors);
+        for (auto &v : points)
+            v.Attach(Rig::HairRoot);
+        rig.SetMesh(*layer, points);
+        auto copy = std::make_shared<NativeSceneRenderer>(*layer);
+        auto lining = std::make_shared<NativeSceneRenderer>(*layer);
+        lining->Mesh = std::make_shared<GpuMeshData>(*layer->Mesh);
+        scene.Renderers = {layer, copy, lining};
+        for (auto &r : scene.Renderers)
+            batch.Track(r);
+        root.LocalScale({1.1f, .81f, 1.16f});
+        root.LocalPosition({.1f, 15.2f, -.04f});
+        auto before = layer->BakeReferenceMesh().Positions;
+        PrepareIndependentDynamics(scene, rig, skeleton, {}, batches);
+        PrepareIndependentDynamics(scene, rig, skeleton, {}, batches);
+        const auto &springs = scene.Definition->Springs;
+        Check(springs.size() == 4 && skeleton.Nodes.size() == 4 && layer->Bones == copy->Bones &&
+                  layer->Bones == lining->Bones && layer->Bones.size() == layer->Mesh->BindPoses.size(),
+              "hair chain roots, disabled subtrees or material layers duplicated");
+        Check(springs[1].Chain == springs[0].Chain && springs[3].Chain == springs[2].Chain &&
+                  springs[1].Chain != springs[2].Chain && springs[0].Profile.Stiffness == .1f &&
+                  springs[2].Profile.Stiffness == .8f && springs[2].Radius == .12f && springs[0].Inertia == .31f &&
+                  springs[1].ParentArc == springs[0].Arc && springs[1].Arc > springs[0].Arc,
+              "per-strand controls or chain order lost");
+        Check(skeleton.Nodes[1]->Parent() == skeleton.Nodes[0] && skeleton.Nodes[3]->Parent() == skeleton.Nodes[2],
+              "hair chains were flattened");
+        auto rest = layer->BakeReferenceMesh().Positions;
+        for (size_t i = 0; i < rest.size(); ++i)
+            Check(Length(rest[i] - before[i]) < .00001f, "hair palette reapplied ABMX");
+        skeleton.Nodes.at(0)->LocalRotation(AngleAxisDegrees(15, {0, 0, 1}));
+        auto after = layer->BakeReferenceMesh().Positions;
+        auto follow = after[1] - rest[1];
+        Check(Length(follow) > .15f && Length(after[7] - rest[7] - follow * .25f) < .00001f &&
+                  Length(lining->BakeReferenceMesh().Positions[1] - after[1]) < .00001f,
+              "original strand weights or material seams diverged");
+        for (auto i : {2, 3, 4, 5, 6})
+            Check(Length(after[i] - rest[i]) < .00001f, "disabled, excluded or foreign strand moved");
+        for (const auto &s : springs)
+        {
+            auto a = SpringRotation(s, "look", .78f);
+            Check(LengthSquared(a) > 0 && LengthSquared(a) < 1000 && LengthSquared(SpringRotation(s, "look", 0)) == 0 &&
+                      LengthSquared(SpringRotation(s, "mannequin", 2.1f)) == 0 &&
+                      LengthSquared(a - SpringRotation(s, "look", .78f)) == 0,
+                  "per-link spring drift or invalid response");
+        }
+    }
+
+    void CheckSpringSkin()
+    {
+        using namespace hs2::sim;
+        NativeCharacterScene scene;
+        scene.Definition = std::make_shared<CharacterDefinition>();
+        auto &head = *scene.Nodes.emplace_back(std::make_unique<NativeSceneNode>("N_hair_Root", "head"));
+        head.SetParent(scene.Root.get());
+        head.LocalPosition({.03f, 14.8f, .17f});
+        independent::Rig rig;
+        rig.Bones = {&head};
+        rig.Rest.resize(independent::Rig::Head + 1);
+        rig.Rest.back() = {.03f, 14.7f, 0};
+        NativeScenePart skeleton;
+        auto layer = std::make_shared<NativeSceneRenderer>();
+        layer->Part = std::make_shared<CharacterPart>();
+        layer->Node = scene.Root.get();
+        layer->Mesh = std::make_shared<GpuMeshData>();
+        layer->Role = "hair";
+        std::vector<independent::Vertex> hair(5);
+        for (size_t i = 0; i < hair.size(); ++i)
+        {
+            hair[i].Position = {.13f, i ? 11.f : 14.7f, -.9f};
+            hair[i].Normal = {0, 0, -1};
+            hair[i].Attach(0);
+        }
+
+        // 两束头发、一束禁用、一束活动，包含跨界混合顶点和外部文件中重复的路径编号。
+        Parameter settings, empty;
+        auto field = [](Parameter &p, std::string name, double number = 0.) -> Parameter &
+        {
+            auto &child = p.Children.emplace_back();
+            child.Name = std::move(name);
+            child.Number = number;
+            return child;
+        };
+        GpuPrefabData prefab;
+        prefab.RootId = 1;
+        prefab.Nodes = {{1, 0, "root"}, {2, 1, "fixed"}, {3, 1, "moving"}, {4, 3, "tip"}};
+        prefab.Components.resize(3);
+        prefab.Components[0].ClassId = 114;
+        auto &groups = field(prefab.Components[0].Data, "boneInfo");
+        auto &saved = field(settings, "dictBundle");
+        for (int i = 0; i < 2; ++i)
+        {
+            field(field(saved, std::to_string(i)), "noShake", i == 0);
+            auto &pointer = field(field(field(groups, "data"), "dynamicBone"), "data");
+            field(pointer, "m_PathID", i + 31);
+            auto &component = prefab.Components[i + 1];
+            component.PathId = i + 31;
+            component.ClassId = 114;
+            field(field(component.Data, "m_Root"), "m_PathID", i + 2);
+            field(component.Data, "m_Elasticity", .25);
+            field(component.Data, "m_Stiffness", i ? .375 : .75);
+        }
+        independent::Wearable wearable(prefab, rig, "hair", 0, settings, empty);
+        layer->Part->Spring = wearable.Spring();
+        layer->Part->Parameters = settings;
+        Check(wearable.Spring().Samples == 1 && wearable.Spring().Stiffness == .375f && !wearable.Spring().Fixed,
+              "disabled hair bundle changed the other bundle stiffness");
+        auto source = hair;
+        source[0].Attach(1);
+        source[2].Attach(1);
+        source[3].Weights[0] = .75f;
+        source[3].Weights[1] = .25f;
+        source[3].Indices[1] = 1;
+        source[4].Attach(2);
+        rig.SetMesh(*layer, source);
+        layer->Source.Bones = {{{}, 0, 2}, {{}, 0, 4}, {{}, 1, 4}};
+        auto &mask = layer->Part->SpringWeights;
+        mask = wearable.SpringWeights(layer->Source, *layer->Mesh);
+        Check(mask == std::vector<float>{1, 0, 1, .25f, 0}, "incorrect per-strand motion weights");
+        auto disabled = prefab;
+        field(disabled.Components[1].Data, "m_Enabled", 0);
+        independent::Wearable mixed(disabled, rig, "hair", 0, empty, empty);
+        Check(!mixed.Spring().Fixed && mixed.SpringWeights(layer->Source, *layer->Mesh) == mask,
+              "inactive prefab chain entered the fallback spring");
+        field(disabled.Components[2].Data, "m_Enabled", 0);
+        independent::Wearable stopped(disabled, rig, "hair", 0, empty, empty);
+        Check(stopped.Spring().Fixed, "fully inactive hair gained a fallback spring");
+        rig.SetMesh(*layer, hair);
+        auto shared = std::make_shared<NativeSceneRenderer>(*layer);
+        auto lining = std::make_shared<NativeSceneRenderer>(*layer);
+        lining->Mesh = std::make_shared<GpuMeshData>(*layer->Mesh);
+        auto fixed = std::make_shared<NativeSceneRenderer>(*lining);
+        fixed->Mesh = std::make_shared<GpuMeshData>(*layer->Mesh);
+        fixed->Part = std::make_shared<CharacterPart>();
+        field(fixed->Part->Parameters, "noShake", 1);
+        fixed->Slot = 1;
+        scene.Renderers = {layer, shared, lining, fixed};
+        // 绑定之后再改变头部位置和比例，模拟已叠加的 ABMX。
+        head.LocalScale({1.2f, .91f, .84f});
+        head.LocalPosition({.3f, 14.6f, .4f});
+        auto before = layer->BakeReferenceMesh().Positions;
+        independent::PrepareIndependentDynamics(scene, rig, skeleton, {});
+        independent::PrepareIndependentDynamics(scene, rig, skeleton, {});
+        Check(scene.Definition->Springs.size() == 1 && skeleton.Nodes.size() == 1 &&
+                  shared->Bones == layer->Bones && lining->Bones == layer->Bones && layer->Bones.size() == 2 &&
+                  layer->Mesh->BindPoses.size() == 2 && fixed->Bones.size() == 1, "duplicate or frozen spring");
+        auto rest = layer->BakeReferenceMesh().Positions;
+        for (size_t i = 0; i < rest.size(); ++i)
+            Check(Length(rest[i] - before[i]) < .00001f, "spring reapplied ABMX");
+        skeleton.Nodes.front()->LocalRotation({0, .1f, 0, std::sqrt(.99f)});
+        auto pose = layer->BakeReferenceMesh().Positions;
+        auto delta = pose.at(2) - rest.at(2);
+        Check(Length(delta) > .1f && Length(pose[0] - rest[0]) < .00001f &&
+                  Length(pose[1] - rest[1]) < .00001f && Length(pose[4] - rest[4]) < .00001f &&
+                  Length(pose[3] - rest[3] - delta * .25f) < .00001f &&
+                  Length(lining->BakeReferenceMesh().Positions.at(2) - pose[2]) < .00001f,
+              "spring split displaced a pinned strand, hair root or material seam");
+    }
+
+    void CheckWearableTangents()
+    {
+        for (int size : {2, 4})
+        {
+            GpuMeshData mesh;
+            mesh.IndexSize = size;
+            mesh.VertexCount = 10;
+            mesh.Submeshes = {{0, 3, 1, 0}, {3, 3, 4, 0}, {6, 3, 7, 0}};
+            for (uint32_t index : {0u, 1u, 2u, 0u, 1u, 2u, 0u, 1u, 2u})
+            {
+                auto p = reinterpret_cast<const uint8_t *>(&index);
+                mesh.IndexBytes.insert(mesh.IndexBytes.end(), p, p + size);
+            }
+            std::vector<independent::Vertex> v(10);
+            for (auto &point : v)
+                point.Normal = {0, 0, 1};
+            for (int k : {1, 4, 7})
+            {
+                v[k + 1].Position = {0, 3, 0};
+                v[k + 2].Position = {-1, 0, 0};
+                v[k + 1].UV = {k == 4 ? -1.f : 1.f, 0};
+                v[k + 2].UV = {0, k == 7 ? 0.f : 1.f};
+            }
+            independent::RebuildWearableTangents(mesh, v);
+            Check(v[0].Tangent.w == 0 && v[1].Tangent.y > .99f && v[2].Tangent.w == 1 &&
+                      v[4].Tangent.y < -.99f && v[6].Tangent.w == -1 && v[7].Tangent.w == 0,
+                  "UV rotation, mirrored clothing or degenerate triangle changed tangent sign");
+            mesh.Submeshes[1].BaseVertex = 9;
+            bool invalid = false;
+            try
+            {
+                independent::RebuildWearableTangents(mesh, v);
+            }
+            catch (const std::exception &)
+            {
+                invalid = true;
+            }
+            Check(invalid, "accepted invalid submesh in tangent reconstruction");
+        }
+    }
+
+    void CheckTransparentTriangles()
+    {
+        for (auto size : {2, 4})
+        {
+            GpuMeshData mesh;
+            mesh.IndexSize = size;
+            mesh.VertexCount = 8;
+            mesh.Submeshes = {{0, 3, 0, 0}, {3, 9, 2, 0}};
+            for (uint32_t index : {1u, 2u, 0u, 0u, 1u, 2u, 3u, 4u, 5u, 5u, 3u, 4u})
+            {
+                auto bytes = reinterpret_cast<const uint8_t *>(&index);
+                mesh.IndexBytes.insert(mesh.IndexBytes.end(), bytes, bytes + size);
+            }
+            independent::TransparentTriangles order;
+            order.Depth = {1, 1, -2, -3, -4, -6, -5, -7};
+            Check(order.Order(mesh), "failed to order a translucent mesh");
+            auto sorted = mesh;
+            sorted.IndexBytes = order.Bytes;
+            Check(sorted.Index(0) == 1 && sorted.Index(3) == 3 && sorted.Index(6) == 5 && sorted.Index(9) == 0 &&
+                      mesh.Index(3) == 0, "layer order crossed submesh boundaries, lost stability or mutated source");
+            for (auto &depth : order.Depth)
+                depth = -depth;
+            Check(order.Order(mesh) && order.Bytes == mesh.IndexBytes, "reversing the view kept the old order");
+            order.Depth.at(3) = std::numeric_limits<float>::quiet_NaN();
+            Check(!order.Order(mesh), "invalid triangle depth");
+            order.Depth.at(3) = -2;
+            mesh.Submeshes.back().BaseVertex = 4;
+            Check(!order.Order(mesh), "accepted invalid draw indices");
+        }
+    }
+
     void CheckIndependentRig(const fs::path &runtime, const fs::path &data, const CharacterDocument &doc)
     {
         AppSettings settings;
@@ -3266,6 +4450,55 @@ namespace
         auto atBrow = deep.x - shallow.x, atChin = deep.y - shallow.y;
         Check(atBrow > .03f && atBrow > atChin + .019f && std::abs(atChin) < .065f,
               "upper-face depth edit moved the entire head or lost the brow adjustment");
+        // 下颌整体升降、绕耳前倾斜和颏尖缩放需要在同一个窄脸上仍能分别工作。
+        auto jawSamples = [&](float height, float tilt, float width, float baseHeight = 1.32f)
+        {
+            using namespace sim;
+            auto value = doc.WithValue("face.shapeValueFace[6]", height)
+                            .WithValue("face.shapeValueFace[8]", tilt)
+                            .WithValue("face.shapeValueFace[9]", baseHeight)
+                            .WithValue("face.shapeValueFace[10]", width);
+            auto figure = service.Prepare({}, &value);
+            for (const auto &r : figure.Scene->Renderers)
+                if (r->Role == "head")
+                {
+                    auto &m = *r->Mesh;
+                    std::array<Vector3, 3> sample{};
+                    std::array<int, 3> count{};
+                    for (int i = 0; i < m.VertexCount; ++i)
+                    {
+                        float u = m.Read(4, i, 0) * 1024, x = std::abs(m.Read(4, i, 1) * 1024 - 529.24f);
+                        if (u < 962 || u > 985 || x > 110)
+                            continue;
+                        int bin = x < 19 ? 0 : x < 47 ? 1 : x > 81 ? 2 : -1;
+                        if (bin < 0)
+                            continue;
+                        sample[bin] += Vector3{std::abs(m.Read(0, i, 0)), m.Read(0, i, 1), m.Read(0, i, 2)};
+                        ++count[bin];
+                    }
+                    for (int j = 0; j < 3; ++j)
+                    {
+                        Check(count[j] > 1, "missing mandible samples");
+                        sample[j] = sample[j] / float(count[j]);
+                    }
+                    return sample;
+                }
+            throw std::runtime_error("missing jaw");
+        };
+        auto raised = jawSamples(-.28f, .12f, -.15f);
+        auto lowered = jawSamples(.97f, .12f, -.15f);
+        auto tilted = jawSamples(-.28f, .97f, -.15f);
+        auto broad = jawSamples(-.28f, .12f, 1.05f);
+        auto lowEdge = jawSamples(-.28f, .12f, -.15f, .10f);
+        Check(raised[2].y > lowEdge[2].y + .015f && raised[1].y > lowEdge[1].y + .011f,
+              "jaw bottom height reversed");
+        Check(raised[0].y > lowered[0].y + .023f && raised[1].y > lowered[1].y + .023f,
+              "jaw height missed the center or edge");
+        Check(tilted[0].y > raised[0].y + .012f && tilted[2].y < raised[2].y,
+              "jaw angle changed the width instead of pivoting");
+        Check(raised[1].x > raised[0].x && broad[1].x > raised[1].x + .017f &&
+                  std::abs(broad[2].x - raised[2].x) < .012f,
+              "chin width collapsed the tip or scaled the entire jaw");
         // 细分后的共享边既要重合，也要有连续的表面法线。
         auto vectorAt = [](const GpuMeshData &m, int channel, int index)
         {
@@ -3301,13 +4534,69 @@ namespace
                 ++blended;
         }
         Check(blended > 100, "rigid skinning at joints");
+        std::map<std::string, float> digitWeights;
+        for (int i = 0; i < mesh.VertexCount; ++i)
+            for (int k = 0; k < 4; ++k)
+            {
+                auto weight = mesh.Read(12, i, k);
+                if (weight > 0)
+                    digitWeights[model->Bones.at(size_t(mesh.Read(13, i, k)))->Name] += weight;
+            }
+        for (const std::string side : {"_L", "_R"})
+            for (const std::string digit : {"Thumb", "Index", "Middle", "Ring", "Little"})
+            {
+                auto parent = scene.Bones.at("cf_J_Hand" + side);
+                for (int link = 1; link <= 3; ++link)
+                {
+                    auto name = "cf_J_Hand_" + digit + "0" + std::to_string(link) + side;
+                    if (!scene.Bones.contains(name) || digitWeights[name] < 1.f)
+                        throw std::runtime_error("no finger weights " + name + " " + std::to_string(digitWeights[name]));
+                    auto joint = scene.Bones.at(name);
+                    Check(joint->Parent() == parent && sim::Length(joint->LocalPosition()) > .015f,
+                          "bad finger hierarchy");
+                    parent = joint;
+                }
+            }
+        // 局部缩短上臂后，待机时肩背应配合手腕目标下沉，不能把脚底也向下平移。
+        {
+            using namespace hs2::sim;
+            auto verify = service.Prepare({}, &doc);
+            auto &bones = verify.Scene->Bones;
+            auto skull = bones.at("cf_J_Head"), ankle = bones.at("cf_J_Foot01_L");
+            auto wrist = bones.at("cf_J_Hand_L");
+            auto l = bones.at("cf_J_ArmUp00_L"), r = bones.at("cf_J_ArmUp00_R");
+            auto left = l->LocalScale(), right = r->LocalScale();
+            NativeCharacterRuntime rest(verify.Scene, verify.Assets);
+            rest.Update(0);
+            auto start = skull->Position(), planted = ankle->Position(), goal = wrist->Position();
+            rest.Motion({"builtin", "mannequin"});
+            l->LocalScale(left * .94f);
+            r->LocalScale(right * .94f);
+            NativeCharacterRuntime shortArms(verify.Scene, verify.Assets);
+            shortArms.Motion({"builtin", "idle"});
+            shortArms.Update(0);
+            auto drop = start.y - skull->Position().y;
+            auto idle = wrist->Position();
+            Check(drop > .03f && drop < .25f && Length(ankle->Position() - planted) < .0001f &&
+                      Length(idle - goal) < .2f, "shorter arms detached wrist target or moved planted foot");
+            shortArms.Motion({"builtin", "wave"});
+            shortArms.Update(.71f);
+            Check(wrist->Position().y > idle.y + 2, "resting wrist pinned in wave");
+            shortArms.Motion({"builtin", "idle"});
+            shortArms.Update(0);
+            Check(Length(wrist->Position() - idle) < .0001f, "reach accumulated between motions");
+        }
         NativeCharacterRuntime player(prepared.Scene, prepared.Assets);
         player.Update(0);
         auto hand = scene.Bones.at("cf_J_Hand_L");
         auto y = hand->Position().y;
+        auto distal = scene.Bones.at("cf_J_Hand_Index03_L");
+        auto fingerTip = [&] { return hand->InverseTransformPoint(distal->Position()); };
+        auto idleFinger = fingerTip();
         player.Motion({"builtin", "wave"});
         player.Update(.7f);
         Check(hand->Position().y > y + 2, "wave did not move hand");
+        Check(sim::Length(sim::operator-(fingerTip(), idleFinger)) > .02f, "wave did not extend the index finger");
         player.Motion({"builtin", "idle"});
         player.Update(2.4f);
         auto blink = [&](auto renderer)
@@ -3316,6 +4605,35 @@ namespace
                    renderer->BlendWeights.back() > 95;
         };
         Check(blink(find("head", 0)) && blink(find("face", 2)), "blink detached from eyelashes");
+        auto &lids = find("head", 0)->Mesh->BlendShapes.back().Frames.at(0);
+        Check(lids.Normals.size() == lids.Positions.size() &&
+                  std::any_of(lids.Normals.begin(), lids.Normals.end(),
+                              [](auto n) { return sim::LengthSquared(n) > .04f; }),
+              "eyelid normals still point into the socket after blinking");
+        auto *leftEye = scene.Bones.at("EyeAim_L"), *rightEye = scene.Bones.at("EyeAim_R");
+        auto *headBone = scene.Bones.at("cf_J_Head");
+        Check(leftEye->Parent() == headBone && rightEye->Parent() == headBone, "eyes are not attached to the skull");
+        auto *orb = find("face", 0)->Mesh.get();
+        for (int i = 0; i < orb->VertexCount; ++i)
+        {
+            auto *target = orb->Read(0, i, 0) > 0 ? leftEye : rightEye;
+            Check(find("face", 0)->Bones.at(size_t(orb->Read(13, i, 0))) == target, "eye bound to wrong pivot");
+        }
+        player.Motion({"builtin", "look"});
+        player.Update(.83f);
+        auto front = headBone->TransformPoint({3, .6f, 9});
+        player.FollowCamera(front);
+        auto angle = leftEye->LocalRotation().y;
+        Check(angle > .02f && angle < .10f && rightEye->LocalRotation().y > angle, "eye target or convergence");
+        player.FollowCamera(headBone->TransformPoint({-40, .4f, 10}));
+        Check(leftEye->LocalRotation().y < 0 && leftEye->LocalRotation().y > -.10f, "eye range limit");
+        player.FollowCamera(headBone->TransformPoint({-3, .2f, -5}));
+        Check(std::abs(leftEye->LocalRotation().y) < .00001f, "eyes looked behind their skull");
+        player.FollowCamera(front);
+        Check(std::abs(leftEye->LocalRotation().y - angle) < .00001f, "eye motion drift");
+        player.Motion({"builtin", "idle"});
+        player.FollowCamera(front);
+        Check(std::abs(leftEye->LocalRotation().y) < .00001f, "eye target persisted across motions");
         model->GlowLayer = std::make_shared<NativeGlowLayer>();
         player.Update(.625f);
         Check(model->MaterialTime == .625f, "scrolling material did not follow playback");
@@ -3323,6 +4641,7 @@ namespace
         Check(model->MaterialTime == 0, "scrolling material accumulated time across seeks");
         model->GlowLayer.reset();
         Check(std::abs(hand->Position().y - y) < .001f, "wave pose persisted after reset");
+        Check(sim::Length(sim::operator-(fingerTip(), idleFinger)) < .0001f, "finger pose persisted after reset");
         auto idleSpine = scene.Bones.at("cf_J_Spine02"), knee = scene.Bones.at("cf_J_LegLow01_L");
         auto back = idleSpine->LocalPosition(), calf = knee->LocalPosition();
         auto shoulderMount = scene.Bones.at("N_Back"), beltMount = scene.Bones.at("N_Waist_b");
@@ -3502,6 +4821,90 @@ namespace
         edit.Texture = EmbeddedTextureReference{ctx.Builtin / "female.png", 0, 0};
         edits.MaterialEdits.push_back(edit);
         {
+            GpuMaterialData jacket;
+            jacket.Name = "coat (Instance)";
+            jacket.Floats["_DetailOcclusionContrast"] = 0;
+            CharacterDefinition textile;
+            auto map = edit;
+            map.Name = "coat";
+            map.ObjectType = 1;
+            map.Slot = 3;
+            map.Property = "_DetailGlossMap";
+            auto uv = map, gloss = map;
+            uv.Kind = "color";
+            uv.Property = "_DetailUV";
+            uv.Values = {48, -48, 12, -.25f};
+            gloss.Kind = "float";
+            gloss.Property = "_DetailGlossScale";
+            gloss.Number = .7f;
+            auto absent = gloss;
+            absent.Property = "_DetailGlossScale2";
+            textile.MaterialEdits = {map, uv, gloss, absent};
+            int loads = 0;
+            auto fallback = std::make_shared<GpuTextureData>();
+            fallback->Width = fallback->Height = 4;
+            fallback->Bytes.resize(64, 128);
+            fallback->Format = 4;
+            auto fetch = [&](GpuAssetPointer)
+            {
+                ++loads;
+                return fallback;
+            };
+            auto detail = [&](int slot, std::string_view role = "clothes")
+            {
+                return independent::ResolveClothDetail(jacket, textile, role, slot, fetch, nullptr);
+            };
+            Check(!detail(2) && !detail(3, "accessory") && !detail(3, "hair") && textile.UsedMaterialEdits.empty(),
+                  "cloth details leaked to a different slot or category");
+            auto &binding = jacket.Textures[map.Property];
+            binding.Texture.PathId = 319;
+            binding.Texture.FileId = 1;
+            auto result = detail(3);
+            Check(result && result->Layers[0].Map && !result->Layers[0].Map->Srgb && !result->Layers[1].Map &&
+                      result->Layers[0].Map->MipCount > 1 && result->Layers[0].Map->Anisotropy > 1 &&
+                      result->Layers[0].UV.y == -48 && result->Layers[0].UV.z == 12 &&
+                      result->Layers[0].Relief.y == .7f && result->Layers[0].Relief.z == 5 && !loads &&
+                      textile.UsedMaterialEdits == std::set<size_t>{0, 1, 2} &&
+                      jacket.Colors.empty() && jacket.Textures.at(map.Property).Texture.FileId == 1,
+                  "embedded textile override, UV range, inactive layer or immutable source");
+            textile.UsedMaterialEdits.clear();
+            textile.MaterialEdits[0].Texture = EmbeddedTextureReference{data / "does-not-exist.png", 0, 0};
+            Check(!detail(3) && !loads && !textile.Diagnostics.empty() && textile.UsedMaterialEdits.empty(),
+                  "failed embedded image read foreign path or claimed success");
+            binding.Texture.FileId = 0;
+            binding.Scale = {-5, 3};
+            jacket.Floats.clear();
+            jacket.Floats["_DetailOcculusionScale"] = .28f;
+            jacket.Floats["_DetailMetallicScale"] = .8f;
+            auto &next = jacket.Textures["_DetailGlossMap2"];
+            next.Texture.PathId = 321;
+            jacket.Floats["_DetailUVRotator2"] = .25f;
+            result = detail(3);
+            Check(result && loads == 2 && result->Layers[0].Map == fallback && result->Layers[0].UV.x == 48 &&
+                      result->Layers[0].Relief.z == 4 && result->Layers[0].Response.x == .8f &&
+                      result->Layers[0].Response.y == .28f && result->Layers[1].Map == fallback &&
+                      std::abs(result->Layers[1].Relief.w - 1.5708f) < .0001f &&
+                      textile.UsedMaterialEdits == std::set<size_t>{1, 2, 3},
+                  "failed override suppressed original or dual packed details lost channel identity");
+            jacket.Textures.clear();
+            jacket.Colors["_DetailTilingOffset"] = {5, 4, 0, .2f};
+            jacket.Floats["_DetailBumpScale"] = 1.2f;
+            jacket.Textures["_DetailNormalMap"].Texture.PathId = 320;
+            result = detail(1);
+            Check(result && result->Layers[0].UV.x == 5 && result->Layers[0].UV.w == .2f &&
+                      result->Layers[0].Relief.x == 1.2f, "detail normal tiling offset and strength");
+            jacket.Textures["_MainTex"].Texture.PathId = 320;
+            Check(!detail(1), "diffuse used as a detail normal");
+            for (size_t i = 0; i < 64; i += 4)
+                for (int c = 0; c < 3; ++c)
+                    fallback->Bytes[i+c] = i % 8 ? 255 : 127;
+            Check(std::abs(independent::GrayDetailCenter(*fallback).value_or(0) - 191.f/255) < .0001f,
+                  "repeating gray pattern changed average reflectance");
+            for (size_t i = 0; i < 64; i += 4)
+                fallback->Bytes[i+2] = 0;
+            Check(!independent::GrayDetailCenter(*fallback), "packed metallic response mistaken for grayscale");
+        }
+        {
             CharacterDefinition strand;
             auto replacement = edit;
             replacement.Name = "short_locks";
@@ -3549,13 +4952,44 @@ namespace
             change("_BumpScale", .12f);
             change("_IOR", 1.49f);
             change("_Reflect2Strenth", 1.f);
+            p["_RimBias"] = p["_RimPower"] = p["_RimStrength"] = 0;
+            gem.Material->Colors["_RimColor"] = {};
+            change("_RimBias", -.31f);
+            change("_RimPower", -100);
+            change("_RimStrength", 9);
+            auto rim = card.MaterialEdits.back();
+            rim.Property = "_RimColor";
+            rim.Kind = "color";
+            rim.Values = {.73f, .26f, .14f, 1};
+            card.MaterialEdits.push_back(rim);
             change("_BumpScale", std::numeric_limits<float>::infinity());
             independent::ApplyMaterialEdits(gem, card, "accessory", 0);
-            Check(p.at("_ReflectInt") == 2, "crystal edit leaked to another slot");
+            Check(p.at("_ReflectInt") == 2 && card.UsedMaterialEdits.empty(), "crystal edit leaked to another slot");
             independent::ApplyMaterialEdits(gem, card, "accessory", 1);
             Check(p.at("_ReflectInt") == 4 && p.at("_RefractInt") == 0 && p.at("_BumpScale") == .12f &&
                       p.at("_IOR") == 1.49f && !p.contains("_Reflect2Strenth"),
                   "crystal material overrides did not preserve layer properties");
+            Check(p.at("_RimBias") == -.31f && p.at("_RimPower") == .05f && p.at("_RimStrength") == 4 &&
+                      gem.Material->Colors.at("_RimColor").x == .73f,
+                  "crystal rim controls ignored the card overrides");
+            const auto used = card.UsedMaterialEdits.size();
+            independent::ApplyMaterialEdits(gem, card, "accessory", 1);
+            Check(used >= 4 && used < card.MaterialEdits.size() && used == card.UsedMaterialEdits.size(),
+                  "unsupported property or duplicate material edit counted");
+            CharacterExtensionState info;
+            for (const char *id : {"com.deathweasel.bepinex.materialeditor", "mikke.pushUpAI", "KKABMPlugin.ABMData"})
+            {
+                auto &r = info.PluginRecords.emplace_back();
+                r.Original.Guid = id;
+                r.State = ResourceState::Decoded;
+            }
+            card.BoneModifiers.resize(3);
+            DescribeIndependentEffects(card, info, 1, false, 0);
+            Check(info.PluginRecords[0].Display == ResourceDisplay::Partial &&
+                      info.PluginRecords[0].Reason.find("_Reflect2Strenth") != std::string::npos &&
+                      info.PluginRecords[1].Display == ResourceDisplay::Inactive &&
+                      info.PluginRecords[2].Reason.find("2 / 3") != std::string::npos,
+                  "independent plugin coverage is inaccurate");
             change("_NormalScale", 0.f);
             auto shader = card.MaterialEdits.back();
             shader.Kind = "shader";
@@ -3570,7 +5004,8 @@ namespace
                   "alpha shader kept the previous coating");
         }
         independent::ApplyMaterialEdits(surface, edits, "clothes", 0);
-        Check(!surface.Texture && surface.Material->Colors.empty(), "wrong material edited");
+        Check(!surface.Texture && surface.Material->Colors.empty() && edits.UsedMaterialEdits.empty(),
+              "wrong material edited or counted");
         independent::ApplyMaterialEdits(surface, edits, "clothes", 2);
         Check(surface.Material->Floats.at("IndependentCutoff") == .013f &&
                   surface.Material->Floats.at("IndependentExtraGloss") == .56f &&
@@ -3611,6 +5046,7 @@ namespace
         independent::ApplyMaterialEdits(surface, edits, "clothes", 2);
         Check(surface.Properties && !surface.Material->Floats.contains("IndependentSurfaceChannels"),
               "original channel layout remained after a standard material override");
+        surface.MissingOcclusion = true;
         edit.Property = "_OcclusionMap";
         edits.MaterialEdits = {edit};
         edit.Kind = "float";
@@ -3621,7 +5057,8 @@ namespace
         Check(surface.Finish && surface.Finish->Width == 504 && surface.Finish->Height == 512 &&
                   !surface.Finish->Srgb && surface.Finish->Bytes[2] == 255 - surface.Texture->Bytes[1] &&
                   surface.Material->Floats.at("_OcclusionStrength") == 1.f &&
-                  surface.Material->Floats.contains("IndependentOcclusionOnly"),
+                  surface.Material->Floats.contains("IndependentOcclusionOnly") && !surface.MissingOcclusion &&
+                  surface.Material->Floats.contains("IndependentOcclusionOverride"),
               "occlusion did not preserve independent color and material controls");
         {
             auto packedCloth = surface;
@@ -3681,6 +5118,45 @@ namespace
                 Check(r->Visible(), "accessory visibility on");
             }
         Check(checked, "missing independent wrist accessory");
+        {
+            using namespace sim;
+            auto fingerStyle = jewellery.WithValue("accessory.parts[0].id", 2)
+                                   .WithValue("accessory.parts[0].parentKey", std::string("N_Middle_R"))
+                                   .WithValue("accessory.parts[0].addMove[2][1][1]", 90.f)
+                                   .WithValue("accessory.parts[1].type", 361)
+                                   .WithValue("accessory.parts[1].id", 1)
+                                   .WithValue("accessory.parts[1].parentKey", std::string("N_Index_L"));
+            auto fingerScene = service.Prepare({}, &fingerStyle);
+            NativeCharacterRuntime gesture(fingerScene.Scene, fingerScene.Assets);
+            gesture.Motion({"builtin", "wave"});
+            gesture.Update(1.07f);
+            int count = 0;
+            for (auto &r : fingerScene.Scene->Renderers)
+                if (r->Mesh->Name == "bead_ring" || r->Mesh->Name == "twin_ring")
+                {
+                    ++count;
+                    const bool bead = r->Mesh->Name == "bead_ring";
+                    auto finger = fingerScene.Scene->Bones.at(bead ? "cf_J_Hand_Middle01_L" : "cf_J_Hand_Index01_R");
+                    auto next = fingerScene.Scene->Bones.at(bead ? "cf_J_Hand_Middle02_L" : "cf_J_Hand_Index02_R");
+                    auto axis = Unit(next->Position() - finger->Position());
+                    auto positions = r->BakeReferenceMesh().Positions;
+                    float lo = 10, hi = -10, width = 0;
+                    for (size_t j = 0; j < positions.size(); ++j)
+                    {
+                        auto point = r->Node->TransformPoint(positions[j]) - finger->Position();
+                        Check(r->Bones.at(int(r->Mesh->Read(13, int(j), 0))) == finger &&
+                                  r->Mesh->Read(12, int(j), 0) == 1.f,
+                              "ring is not rigid on its proximal knuckle");
+                        float distance = Dot(point, axis);
+                        lo = std::min(lo, distance);
+                        hi = std::max(hi, distance);
+                        width = std::max(width, Length(point - axis * distance));
+                    }
+                    Check(lo > -.025f && hi < Length(next->Position() - finger->Position()) + .025f &&
+                              hi - lo < .14f && width > .06f && width < .21f, "finger ring is off axis");
+                }
+            Check(count == 2, "either hand is missing its finger ring");
+        }
         auto pick = [&](const CharacterDocument &source, const std::string &path, int category, int id)
         {
             auto choices = service.Catalog().Query(category);
@@ -3712,6 +5188,19 @@ namespace
                 Check(m.Read(0, 0, 0) * (r->Slot ? 1.f : -1.f) > .4f, "earring on the wrong side");
             }
         Check(earCount == 2, "paired earring preview missing");
+        auto lobes = [&](float length)
+        {
+            auto changed = pair.WithValue("face.shapeValueFace[58]", length);
+            auto preview = service.Prepare({}, &changed);
+            std::array<float, 2> peaks{};
+            for (auto &r : preview.Scene->Renderers)
+                if (r->Mesh->Name == "earring")
+                    peaks.at(r->Slot) = r->Mesh->Read(0, 0, 1);
+            return peaks;
+        };
+        auto shortLobes = lobes(.06f), longLobes = lobes(.96f);
+        for (int side : {0, 1})
+            Check(shortLobes[side] - longLobes[side] > .019f, "earring did not move with the earlobe");
         auto pointed = pair.WithValue("face.shapeValueFace[56]", 1.56f).WithValue("face.shapeValueFace[57]", 1.8f);
         auto elongated = service.Prepare({}, &pointed);
         auto width = [](const auto &scene)
@@ -3781,6 +5270,7 @@ namespace
         CheckSkinSurface(rig);
         CheckHairCoverage(rig);
         CheckGeneratedParts(rig, head);
+        CheckHeadband(rig);
         CheckSlotEnvelopes(rig);
         CheckLongSkirt(bindRig);
         CheckDrapeChains(bindRig);
@@ -4516,6 +6006,24 @@ namespace
         Check(replaced.Card.Hash != copy.Card.Hash && replaced.Card.Id == copy.Card.Id &&
                   HashFile(stored) == original.Hash,
               "overwrite changed the wrong imported card");
+        // 以新的数据库 ID 再保存草稿、覆盖并恢复备份，不允许沿用旧摘要或改写其它副本。
+        auto linked = replaced.Card;
+        SaveHairSubstitute(first, linked, "bob02");
+        auto fresh = data / "FreshIndex";
+        CardRepository rebuilt(fresh);
+        auto rescanned = rebuilt.SaveScan(CardParser().Parse(Path(linked.Path)));
+        auto freshEdit = CardEditService(rebuilt, first);
+        auto overwrite = freshEdit.Save(replaced.Document.WithValue("face.shapeValueFace[0]", .314f), rescanned, true);
+        Check(overwrite.PackageWarning.empty() && ReadHairSubstitute(first, overwrite.Card) == "bob02" &&
+                  ReadHairSubstitute(first, CardParser().Parse(Path(linked.Path))) == "bob02" &&
+                  ReadHairSubstitute(first, original).empty(), "overwriting after a fresh scan detached private hair");
+        auto operations = CardFileService(rebuilt, first).Operations();
+        auto found = std::find_if(operations.begin(), operations.end(), [&](auto &op)
+                                  { return op.Id == overwrite.OperationId; });
+        Check(found != operations.end(), "overwritten card has no restore point");
+        auto restoredCopy = freshEdit.RestoreBackup(*found);
+        Check(restoredCopy.PackageWarning.empty() && restoredCopy.Card.Hash == linked.Hash &&
+                  ReadHairSubstitute(first, restoredCopy.Card) == "bob02", "backup restore detached private hair");
         WriteAtomic(first / "Assets/CardMods/sets/test.json", Bytes{1});
         WriteAtomic(first / "Assets/Maker/profile.json", Bytes{2});
         WriteAtomic(first / "BepInEx/plugins/unused.dll", Bytes{3});
@@ -4526,6 +6034,9 @@ namespace
         auto moved = ResourceContext::Resolve(s, data, runtime);
         moved.Initialize(data, first);
         moved.Migrate(repo, first);
+        auto movedCopy = repo.FindById(linked.Id).value();
+        Check(ReadHairSubstitute(moved.Library, CardParser().Parse(Path(movedCopy.Path))) == "bob02",
+              "standalone relocation lost a previous database's scoped association");
         Check(fs::exists(moved.Library / "Assets/CardMods/sets/test.json") &&
                   !fs::exists(moved.Library / "Assets/Maker") && !fs::exists(moved.Library / "BepInEx") &&
                   fs::is_regular_file(moved.Library / "UserData/chara/female/original.png") &&
@@ -4684,13 +6195,23 @@ int wmain(int argc, wchar_t **argv)
             fs::copy(runtime / "Standalone", temp / "Runtime/Resources/Standalone", fs::copy_options::recursive);
             fs::copy_file(runtime / "classdata.tpk", temp / "Runtime/classdata.tpk");
             runtime = temp / "Runtime";
+            CheckResourceRecovery(runtime);
             CheckUpgrade(temp / "Upgrade", runtime);
             CheckApplicationLibrary(temp / "ApplicationData", runtime);
+            CheckCameraEnvelope();
+            CheckWearableTangents();
+            CheckTransparentTriangles();
+            CheckSprings();
+            CheckSpringSkin();
+            CheckLockChains();
+            CheckShoulderSupport();
+            CheckAccessoryRules();
             CheckIndependentTextures();
             CheckStrandDye();
             CheckEyePaint();
             CheckLipFinish();
             CheckFaceDecal();
+            CheckEyelids();
             CheckLashStrips();
         }
         {
@@ -4741,6 +6262,19 @@ int wmain(int argc, wchar_t **argv)
                 blocked = true;
             }
             Check(blocked, "a library marker allowed a Studio installation as the independent resource library");
+            blocked = false;
+            try
+            {
+                ResourceContext{studio / "Data/Library", context.Builtin}.Initialize(data);
+            }
+            catch (const std::invalid_argument &)
+            {
+                blocked = true;
+            }
+            Check(blocked && !fs::exists(studio / "Data"), "nested Studio installation accepted");
+            auto isolated = CardLibraryService(repo, true).Scan({old / "UserData/chara/female"}, {}, {}, true);
+            Check(!isolated.Warnings.empty() && !isolated.Candidates && repo.All().empty(),
+                  "independent scan ingested an installation");
             auto card = CardParser().Parse(path);
             Check(card.Status == CardStatus::Valid, card.Error);
             card.Favorite = true;
@@ -4772,6 +6306,21 @@ int wmain(int argc, wchar_t **argv)
             s.Save(data);
             Check(AppSettings::Load(data).ScanRoots().size() == 2, "library roots");
             Check(CardLibraryService(repo).Scan(s.ScanRoots()).Valid == 1, "scan");
+            {
+                auto source = repo.All().front();
+                SaveHairSubstitute(lib, source, "bob02");
+                auto project = service.Create("关联", "character", source.Sex, Path(source.Path));
+                auto directory = project->Directory();
+                auto key = project->State().ResourceSet;
+                Check(!key.empty() && key != source.Id, "project failed to freeze its own resource set");
+                project.reset();
+                SaveHairSubstitute(lib, source, "short02");
+                auto restored = creation::CreationProject::Open(directory);
+                auto resources = service.Resources(&restored->State());
+                Check(resources->PackageOnly && resources->Index.HairSubstitute == "bob02" &&
+                          ReadHairSubstitute(lib, source) == "short02", "project lost independent hair after reopen");
+                SaveHairSubstitute(lib, source, "");
+            }
             for (int sex : {0, 1})
             {
                 auto doc = service.DefaultCharacter(sex);
@@ -4852,6 +6401,31 @@ int wmain(int argc, wchar_t **argv)
                                       counts.at("background") > 1000,
                                   "standalone D3D coverage failed");
                             Check(before == render(), "part coverage altered the regular preview");
+                            auto start = camera;
+                            camera.Position = {31, 10, 6};
+                            auto rotated = render();
+                            Check(rotated != before, "rotating camera did not change preview");
+                            camera = start;
+                            Check(before == render(), "camera-dependent shadows accumulated after rotation");
+
+                            std::vector<std::pair<int *, int>> hairShadows;
+                            for (auto &item : scene.Renderers)
+                                if (item->Visible() && item->Role == "hair" && item->ShadowCasting == 1)
+                                {
+                                    hairShadows.emplace_back(&item->ShadowCasting, item->ShadowCasting);
+                                    item->ShadowCasting = 0;
+                                }
+                            Check(!hairShadows.empty(), "no hair shadow casters in preview");
+                            auto unshadowed = render();
+                            IndependentFrame alternate(graphics, scene, {});
+                            auto fresh = [&]()
+                            {
+                                return graphics.Readback(alternate.Draw(camera, 320, 360).Texture.Get());
+                            };
+                            Check(unshadowed == fresh(), "disabled shadows retained stale depth");
+                            for (auto [value, saved] : hairShadows)
+                                *value = saved;
+                            Check(before == fresh() && before == render(), "re-enabled hair shadows changed preview");
                         }
                         auto baseline =
                             ExportNativeCharacter(graphics, *result.Scene, *result.Assets, argv[3], folder / "FBX", 0);

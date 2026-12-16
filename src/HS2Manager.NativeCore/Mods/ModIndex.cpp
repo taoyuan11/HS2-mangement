@@ -1,3 +1,5 @@
+#include "Mods/ModAssets.h"
+#include "Preview/TemporaryPreviewSession.h"
 #include "Mods/ModIndex.h"
 #include "Library/CardPackages.h"
 #include "Library/StandaloneLibrary.h"
@@ -260,7 +262,7 @@ namespace hs2
         std::map<std::string, std::vector<const ModFileInfo *>> groups;
         for (auto &file : files)
             if (file.Compatible && file.Error.empty() && !file.Guid.empty())
-                groups[file.Guid].push_back(&file);
+                groups[Lower(file.Guid)].push_back(&file);
         std::vector<ModFileInfo> result;
         for (auto &[guid, group] : groups)
         {
@@ -545,112 +547,41 @@ namespace hs2
     }
 
     std::vector<DependencyResult> ModDependencyService::Diagnose(const CardRecord &card, const fs::path &game,
-                                                                 bool available) const
+                                                                 bool available, std::stop_token token) const
     {
-        auto package = available ? ReadCardPackage(game, card) : std::optional<ModIndex>{};
-        auto &effective = package ? package : index_;
-        bool usable = available && effective && SamePath(Path(effective->GamePath), game);
-        std::map<std::string, ModFileInfo> selected;
-        std::map<std::string, std::vector<ModMigration>> migrations;
-        if (effective)
-            for (auto &mod : NativeModSelection::Select(effective->Files))
-            {
-                selected.emplace(Lower(mod.Guid), mod);
-                for (auto &migration : mod.Migrations)
-                    migrations[Lower(migration.OldGuid)].push_back(migration);
-            }
-        std::function<DependencyState(const ModReference &, std::set<std::string>)> resolve =
-            [&](const ModReference &reference, std::set<std::string> visited)
-        {
-            auto guid = Lower(reference.Guid);
-            if (selected.contains(guid))
-                return DependencyState::Found;
-            if (!visited.insert(guid).second || visited.size() > 16)
-                return DependencyState::Unknown;
-            if (!effective || !effective->MigrationEnabled || !migrations.contains(guid))
-                return DependencyState::Missing;
-            bool unknown = false;
-            for (auto &rule : migrations.at(guid))
-            {
-                bool all = Lower(rule.Kind).ends_with("all");
-                if (!all)
-                {
-                    if (rule.OldSlot != reference.Slot)
-                        continue;
-                    auto category = NativeModCategories::Parse(rule.Category);
-                    if (!category)
-                    {
-                        unknown = true;
-                        continue;
-                    }
-                    if (*category != reference.Category)
-                        continue;
-                }
-                if (rule.Kind == "Strip" || rule.Kind == "StripAll")
-                    return DependencyState::Found;
-                if (rule.Kind != "Migrate" && rule.Kind != "MigrateAll")
-                {
-                    unknown = true;
-                    continue;
-                }
-                auto state =
-                    resolve({rule.NewGuid, all ? reference.Slot : rule.NewSlot, reference.Category, reference.Property},
-                            visited);
-                if (state == DependencyState::Found)
-                    return state;
-                unknown = unknown || state == DependencyState::Unknown;
-            }
-            return unknown ? DependencyState::Unknown : DependencyState::Missing;
-        };
-        std::map<std::string, std::vector<ModReference>> groups;
-        for (auto &ref : card.Dependencies)
-            groups[Lower(ref.Guid)].push_back(ref);
+        auto context = available ? TemporaryPreviewSession::CardResources(card, game, repository_.DataPath(), {}, token)
+                                 : PreviewResources{};
+        auto effective = context ? &context->Index :
+                         (available && index_ && SamePath(Path(index_->GamePath), game) ? &*index_ : nullptr);
         std::vector<DependencyResult> result;
-        if (package)
-            for (auto &warning : package->Warnings)
-                result.push_back({"配套 MOD", DependencyState::Unknown, warning});
-        for (auto &[guid, references] : groups)
+        if (effective && !context && ResourceContext::Initialized(game) &&
+            std::any_of(effective->Files.begin(), effective->Files.end(), [&](auto &mod)
+            { return !Within(Path(mod.Path), game / "mods"); }))
+            effective = nullptr;
+        if (effective)
         {
-            auto name = references.front().Guid;
-            if (!usable)
+            for (auto &r : InspectModReferences(card, *effective, token, context.get()))
             {
-                result.push_back({name, DependencyState::Unknown, "请先更新 MOD 索引，或检查独立库是否可用"});
-                continue;
+                auto state = r.State == ResourceState::Available ? DependencyState::Found :
+                             r.Missing() ? DependencyState::Missing : DependencyState::Unknown;
+                auto label = r.Original.Guid;
+                if (label.empty() && r.Role == "accessory")
+                    label = "配饰 " + std::to_string(r.Slot + 1);
+                result.push_back({std::move(label), state, r.Detail()});
             }
-            if (auto found = selected.find(guid); found != selected.end())
-            {
-                result.push_back({name, DependencyState::Found, found->second.Name + " " + found->second.Version});
-                continue;
-            }
-            bool found = true, unknown = false;
-            for (auto &reference : references)
-            {
-                auto state = resolve(reference, {});
-                found = found && state == DependencyState::Found;
-                unknown = unknown || state == DependencyState::Unknown;
-            }
-            if (found)
-                result.push_back({name, DependencyState::Found, "已通过 MOD 迁移映射满足依赖"});
-            else if (unknown || !effective->Complete)
-                result.push_back({name, DependencyState::Unknown, "清单扫描不完整，或无法确认迁移规则"});
-            else
-                result.push_back({name, DependencyState::Missing, "当前已扫描的 MOD 清单中未找到"});
+            for (auto &warning : effective->Warnings)
+                result.push_back({"配套 MOD", DependencyState::Unknown, warning});
+        }
+        else
+        {
+            for (auto &ref : card.Dependencies)
+                result.push_back({ref.Guid, DependencyState::Unknown, "请先更新 MOD 索引，或检查独立库是否可用"});
+            for (const auto &hint : card.AccessoryHints)
+                result.push_back({"配饰 " + std::to_string(hint.Slot + 1), DependencyState::Unknown,
+                                  AccessoryLookup(hint).Record.Detail() + "\n请打开此卡的配套素材进行核实。"});
         }
         for (auto &id : card.PluginDataIds)
-        {
-            auto guid = Lower(PluginFileIndex::PluginGuid(id));
-            std::string file;
-            if (usable)
-                for (auto &[key, path] : effective->Plugins)
-                    if (Lower(key) == guid)
-                    {
-                        file = path;
-                        break;
-                    }
-            result.push_back(
-                {id, file.empty() ? DependencyState::Unknown : DependencyState::Found,
-                 file.empty() ? "扩展数据标识；无法仅凭标识确认插件依赖" : "插件文件：" + file + "（未验证启用状态）"});
-        }
+            result.push_back({id, DependencyState::Unknown, "卡内扩展数据。实际应用结果请查看预览诊断。"});
         if (!card.DependenciesComplete)
             result.push_back({"部分扩展数据", DependencyState::Unknown, card.Error});
         return result;

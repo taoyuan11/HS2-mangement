@@ -32,8 +32,9 @@ $required = @(
 )
 $builtin = Join-Path $root 'Resources/Standalone'
 $manifest = Get-Content -LiteralPath (Join-Path $builtin 'manifest.json') -Raw | ConvertFrom-Json
-foreach ($name in 'character.hsm', 'male.png', 'female.png') {
-    $hash = (Get-FileHash -LiteralPath (Join-Path $builtin $name) -Algorithm SHA256).Hash
+foreach ($name in 'character.hsm', 'male.png', 'female.png', 'classdata.tpk') {
+    $directory = if ($name -eq 'classdata.tpk') { $root } else { $builtin }
+    $hash = (Get-FileHash -LiteralPath (Join-Path $directory $name) -Algorithm SHA256).Hash
     if ($manifest.version -ne 1 -or $manifest.files.$name -ne $hash) {
         $failures.Add("Invalid standalone resource: $name")
     }
@@ -227,7 +228,9 @@ foreach ($file in Get-PackageFiles $root) {
     }
     if (!$DevelopmentOutput -and (($dataFile -and $relative -ne 'Data\README.txt') -or
             $file.Extension -in '.db', '.sqlite', '.sqlite3', '.pdb', '.ilk', '.lib', '.exp', '.iobj', '.ipdb', '.log' -or
-            $file.Name -match '^(HS2MakerImport\.exe|settings\.json|agent\.json|library\.db.*|hs2_.*_(checks|fixtures)\.exe|native-.*error.*)$')) {
+            $file.Name -match '^(HS2MakerImport\.exe|settings\.json|agent\.json|library\.db.*|hs2_.*\.(exe|dll)|native-.*error.*|INDEPENDENT-DEVELOPMENT-PLAN\.md)$' -or
+            $relative -match '(^|[\\/])(artifacts|__pycache__|TemporaryPreview|CardMods|Assets[\\/]Maker|HoneySelect2_Data|StudioNEOV2_Data)[\\/]' -or
+            ($relative -match '^Resources[\\/]Standalone[\\/]' -and $relative -notmatch '^Resources[\\/]Standalone[\\/](character\.hsm|manifest\.json|male\.png|female\.png)$'))) {
         $failures.Add("Development/user data: $relative")
     }
     if ($file.Name -match '^(coreclr|clr|hostfxr|hostpolicy|mscoree|UnityPlayer|GameAssembly|Assembly-CSharp|mono.*|HS2Manager\.(App|Core|Rendering|Export|Bridge|Preview\.Contracts))\.dll$' -or

@@ -273,6 +273,20 @@ namespace hs2
     };
 
     // 独立预览的流光层。原始色带和图案独立平移，导出仍使用零时刻的合成纹理。
+    // 随卡服装可用独立 UV 平铺两层微法线，并由另一张遮罩指定纤维覆盖区域。
+    struct NativeClothDetail
+    {
+        struct Layer
+        {
+            std::shared_ptr<const GpuTextureData> Map;
+            Vector4 UV{}, Relief{}; // 法线强度、光泽强度、编码、绕中心的转角（弧度）
+            Vector4 Response{};   // 金属度、遮蔽强度、遮蔽对比度
+        };
+        Layer Layers[2];
+        std::shared_ptr<const GpuTextureData> Mask;
+        Vector4 MaskUV{1, 1, 0, 0};
+    };
+
     struct NativeGlowLayer
     {
         std::shared_ptr<const GpuTextureData> Color, Mask, Ramp;
@@ -304,10 +318,11 @@ namespace hs2
         std::vector<std::shared_ptr<GpuMaterialData>> Materials;
         std::shared_ptr<const GpuTextureData> Diffuse;
         // 独立管线直接采样来自包内材质的线性法线和表面属性贴图。
-        std::shared_ptr<const GpuTextureData> NormalMap, SurfaceMap, FinishMap;
-        std::shared_ptr<const GpuTextureData> StrandDetail;
-        Vector4 StrandDetailUV{}, StrandRelief{};
+        std::shared_ptr<const GpuTextureData> NormalMap, SurfaceMap, FinishMap, EmissiveMap;
+        std::shared_ptr<const GpuTextureData> StrandDetail, StrandOcclusion;
+        Vector4 StrandDetailUV{}, StrandRelief{}, StrandOcclusionUV{};
         std::shared_ptr<const NativeGlowLayer> GlowLayer;
+        std::shared_ptr<const NativeClothDetail> ClothDetail;
         float MaterialTime = 0;
         // 只绑定当前人物包在材质上显式引用的立方贴图。
         std::shared_ptr<const GpuTextureData> ReflectionCube, RefractionCube;

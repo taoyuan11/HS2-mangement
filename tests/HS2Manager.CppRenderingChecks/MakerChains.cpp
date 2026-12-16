@@ -37,13 +37,26 @@ namespace
                 for (const auto &bone : r.Bones)
                     if (!bone.FileId && nodes.contains(bone.PathId))
                         ++influences[bone.PathId];
-        auto chains = Json::array();
+        auto chains = Json::array(), handles = Json::array();
         std::map<std::string, int> categories;
         for (const auto &component : prefab.Components)
         {
             if (component.ClassId != 114)
                 continue;
             const auto &d = component.Data;
+            for (auto &group : d.Get("boneInfo").Array())
+            {
+                auto &correct = group.Get("trfCorrect");
+                auto id = correct.Int("m_PathID");
+                if (correct.Int("m_FileID") || !id || !nodes.contains(id))
+                    continue;
+                auto &n = *nodes.at(id);
+                handles.push_back({{"node", n.Name}, {"chains", group.Get("dynamicBone").Array().size()},
+                                   {"position", {n.Position.x,n.Position.y,n.Position.z}},
+                                   {"low", Coordinate(group.Get("posMin"))}, {"high", Coordinate(group.Get("posMax"))},
+                                   {"lowAngles", Coordinate(group.Get("rotMin"))},
+                                   {"highAngles", Coordinate(group.Get("rotMax"))}});
+            }
             if (!d.Has("m_Elasticity") || !d.Has("m_Stiffness"))
             {
                 if (d.Has("m_Gravity") || d.Has("m_Force") || d.Has("m_Root"))
@@ -92,11 +105,12 @@ namespace
                               {"skinned", matched}, {"damping", d.Float("m_Damping")},
                               {"elasticity", d.Float("m_Elasticity")}, {"stiffness", d.Float("m_Stiffness")},
                               {"inert", d.Float("m_Inert")}, {"radius", d.Float("m_Radius")},
+                              {"colliders", d.Get("m_Colliders").Array().size()}, {"exclusions", excluded.size()},
                               {"rate", d.Float("m_UpdateRate")}, {"force", Coordinate(d.Get("m_Force"))},
                               {"gravity", Coordinate(d.Get("m_Gravity"))}});
         }
         return {{"renderers", prefab.Renderers.size()}, {"bones", influences.size()},
-                {"other", categories}, {"chains", std::move(chains)}};
+                {"other", categories}, {"handles", std::move(handles)}, {"chains", std::move(chains)}};
     }
 
     Json Channels(NativeGpuAssetReader &reader, int64_t id)

@@ -131,9 +131,14 @@
                         x:Name="ActionCharacterEditorView10"
                         IsEnabled="{Binding CanControlPreview}"/>
                     <Button
-                        Content="侧面"
+                        Content="左侧"
                         Tag="90"
                         x:Name="ActionCharacterEditorView11"
+                        IsEnabled="{Binding CanControlPreview}"/>
+                    <Button
+                        Content="右侧"
+                        Tag="-90"
+                        x:Name="CharacterEditorViewOppositeSide"
                         IsEnabled="{Binding CanControlPreview}"/>
                     <Button
                         Content="背面"
@@ -225,9 +230,12 @@
                         <Button Content="重新连接" x:Name="ActionCharacterEditorView17"/>
                     </InfoBar.ActionButton>
                 </InfoBar>
-                <Expander Header="预览兼容性说明" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
-                    <ScrollViewer MaxHeight="90">
-                        <TextBlock Text="{Binding PreviewWarnings}" TextWrapping="Wrap" FontSize="12"/>
+                <Expander Header="素材诊断与替代明细" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                    <ScrollViewer MaxHeight="184" VerticalScrollBarVisibility="Auto">
+                        <StackPanel Margin="6" Spacing="8">
+                            <TextBlock Text="{Binding PreviewWarnings}" TextWrapping="Wrap" FontSize="12" IsTextSelectionEnabled="True"/>
+                            <TextBlock Text="{Binding PreviewResources}" TextWrapping="Wrap" FontSize="12" IsTextSelectionEnabled="True"/>
+                        </StackPanel>
                     </ScrollViewer>
                 </Expander>
             </StackPanel>

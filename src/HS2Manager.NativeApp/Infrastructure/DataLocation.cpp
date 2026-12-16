@@ -351,19 +351,41 @@ namespace hs2::ui
                                            fs::path localAppData)
     {
         std::optional<fs::path> explicitData;
+        fs::path preview;
         for (size_t i = 0; i < arguments.size(); ++i)
         {
-            if (arguments[i] != L"--data")
+            const auto &option = arguments[i];
+            const bool data = option == L"--data";
+            if (data || option == L"--preview")
+            {
+                if (++i >= arguments.size() || arguments[i].empty() || arguments[i].starts_with(L"--"))
+                    throw std::runtime_error(data ? "--data 后需要指定本地数据目录。"
+                                                  : "--preview 后需要指定人物卡、角色包或文件夹。");
+            }
+            else if (option.empty() || option.starts_with(L"-"))
                 throw std::runtime_error("无法识别的启动参数。");
-            if (++i >= arguments.size() || arguments[i].empty())
-                throw std::runtime_error("--data 后需要指定本地数据目录。");
-            explicitData = fs::absolute(arguments[i]).lexically_normal();
+            if (data)
+            {
+                if (explicitData)
+                    throw std::runtime_error("只能指定一个资料库目录。");
+                explicitData = NormalizeDirectory(arguments[i]);
+                continue;
+            }
+            if (!preview.empty())
+                throw std::runtime_error("一次只能打开一个来源。要批量预览，请打开人物卡所在的文件夹。");
+            preview = NormalizeDirectory(arguments[i]);
+            const auto suffix = Upper(preview.extension().wstring());
+            if (preview == preview.root_path() ||
+                (!fs::is_directory(preview) &&
+                 (!fs::is_regular_file(preview) ||
+                  (suffix != L".PNG" && suffix != L".ZIP" && suffix != L".7Z" && suffix != L".RAR"))))
+                throw std::runtime_error("无法打开预览来源。请选择现有的 PNG 人物卡、ZIP、7Z、RAR 角色包或角色文件夹。");
         }
         if (explicitData)
         {
             if (IsNetworkPath(*explicitData))
                 throw std::runtime_error("资料库必须位于本地磁盘；人物卡和独立资源库可位于 NAS。");
-            return {*explicitData, {}};
+            return {*explicitData, {}, preview};
         }
         auto sourceLength = GetEnvironmentVariableW(L"HS2MANAGER_SOURCE_OUTPUT", nullptr, 0);
         std::wstring source(sourceLength, L'\0');
@@ -380,7 +402,7 @@ namespace hs2::ui
         base = fs::absolute(base).lexically_normal();
         auto configuration = SourceConfiguration(base), adjacent = Adjacent(base, configuration);
         if (!IsNetworkPath(base))
-            return {adjacent, {}};
+            return {adjacent, {}, preview};
         auto destination = LocalCache(configuration.empty() ? base : configuration,
                                       configuration.empty() ? L"Portable" : L"Source", localAppData) /
                            L"Data";
@@ -395,7 +417,7 @@ namespace hs2::ui
                 installation = native;
         }
         (void)fs::directory_iterator(installation);
-        return {destination, adjacent};
+        return {destination, adjacent, preview};
     }
 
     void CopyLibrary(fs::path const &source, fs::path const &destination)

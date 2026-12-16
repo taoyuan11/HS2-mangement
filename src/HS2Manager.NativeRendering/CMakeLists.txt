@@ -12,10 +12,10 @@ add_library(
     Shaders/ShaderReader.cpp
     Materials/NativeMaterialPass.cpp
     Geometry/NativeGpuMeshDeformer.cpp
-    Geometry/StrandOcclusion.cpp
     PostProcessing/NativeFullscreenPass.cpp
     Materials/GpuMaterialComposer.cpp
     Materials/GpuCharacterAppearance.cpp
+    Materials/IndependentMaterial.cpp
     Lighting/NativeSkybox.cpp
     Lighting/NativeDirectionalShadows.cpp
     Pipeline/FrameBindings.cpp
@@ -50,7 +50,7 @@ set(hs2_bytecode "${CMAKE_CURRENT_BINARY_DIR}/independent")
 file(MAKE_DIRECTORY "${hs2_bytecode}")
 set(hs2_blob_source "typedef unsigned char BYTE;\n")
 set(hs2_blob_api "#pragma once\nextern \"C\" {\n")
-foreach(entry VS BackVS PS BackPS DepthPS ReducePS BrightPS SoftPS LensPS ContactPS CoveragePS)
+foreach(entry VS BackVS PS BackPS StudioPS BakePS DepthPS FiberFrontPS FiberDensityPS ReducePS BrightPS SoftPS LensPS ContactPS CoveragePS)
     if(entry MATCHES "VS$")
         set(profile vs_5_0)
     else()

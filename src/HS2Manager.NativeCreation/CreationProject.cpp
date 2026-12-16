@@ -82,7 +82,7 @@ namespace hs2::creation
     }
 
     std::shared_ptr<CreationProject> CreationProject::Create(const fs::path &root, std::string name, std::string kind,
-                                                             CharacterDocument character)
+                                                             CharacterDocument character, std::string resourceSet)
     {
         auto id = NewId();
         fs::create_directories(root / Path(id));
@@ -93,6 +93,7 @@ namespace hs2::creation
         state->Name = std::move(name);
         state->Kind = std::move(kind);
         state->Character = character.WithName(state->Name);
+        state->ResourceSet = std::move(resourceSet);
         Validate(*state);
         project->state_ = std::move(state);
         project->Save();
@@ -203,6 +204,8 @@ namespace hs2::creation
 
     void CreationProject::Validate(const CreationState &state)
     {
+        if (!state.ResourceSet.empty() && !Identifier(state.ResourceSet))
+            throw std::runtime_error("工程配套资源标识无效。");
         if (state.Name.empty() || state.Name.size() > 1024 || state.Name.find('\0') != std::string::npos ||
             (state.Kind != "character" && state.Kind != "mod") || !state.Character)
             throw std::invalid_argument("工程名称、类型或角色数据无效");
@@ -398,6 +401,7 @@ namespace hs2::creation
                 {"kind", state.Kind},
                 {"token", state.Token},
                 {"character", Json::binary(state.Character->ToBytes())},
+                {"resource_set", state.ResourceSet},
                 {"assets", assets},
                 {"overlays", overlays},
                 {"cover_settings", state.CoverSettings},
@@ -413,6 +417,7 @@ namespace hs2::creation
         s.Name = j.at("name");
         s.Kind = j.at("kind");
         s.Token = j.at("token");
+        s.ResourceSet = j.value("resource_set", "");
         const auto &binary = j.at("character").get_binary();
         s.Character = CharacterDocument::FromBytes(Bytes(binary.begin(), binary.end()), source);
         for (const auto &a : j.at("assets"))

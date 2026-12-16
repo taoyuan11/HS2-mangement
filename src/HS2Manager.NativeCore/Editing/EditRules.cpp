@@ -1,4 +1,5 @@
 #include "Common/Core.h"
+#include "Editing/ClothingPattern.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -12,8 +13,6 @@ namespace hs2
         const std::array<std::string, 2> Resolvers{"com.bepis.sideloader.universalautoresolver",
                                                    "EC.Core.Sideloader.UniversalAutoResolver"};
         const std::array<std::string, 4> Hair{"HairBack", "HairFront", "HairSide", "HairOption"};
-        const std::array<std::string, 8> Clothes{"ClothesTop",    "ClothesBot",       "ClothesBra",   "ClothesShorts",
-                                                 "ClothesGloves", "ClothesPantyhose", "ClothesSocks", "ClothesShoes"};
         using ReferenceEntry = std::pair<MessagePack, MessagePack>;
 
         std::vector<ReferenceEntry> ReadReferences(const MessagePack *plugin)
@@ -129,11 +128,11 @@ namespace hs2
             path = path.substr(7);
         int sex = sexValue == 0 ? 100 : 200;
         std::smatch match;
-        if (std::regex_match(path, match, std::regex(R"(^face\.pupil\[(\d+)\]\.(pupilId|blackId)$)")))
+        if (std::regex_match(path, match, std::regex(R"(^face\.pupil\[(\d{1,9})\]\.(pupilId|blackId)$)")))
             return CharacterAssetBinding{match[2] == "pupilId" ? 317 : 318,
                                          "ChaFileFace." + std::string(match[2] == "pupilId" ? "Eye" : "EyeBlack") +
                                              std::to_string(std::stoi(match[1]) + 1)};
-        if (std::regex_match(path, match, std::regex(R"(^(face\.makeup|body)\.paintInfo\[(\d+)\]\.(id|layoutId)$)")))
+        if (std::regex_match(path, match, std::regex(R"(^(face\.makeup|body)\.paintInfo\[(\d{1,9})\]\.(id|layoutId)$)")))
         {
             bool face = match[1] != "body", layout = match[3] == "layoutId";
             return CharacterAssetBinding{layout ? (face ? 7 : 8) : 313,
@@ -141,7 +140,7 @@ namespace hs2
                                              (layout ? "PaintLayoutID" : "PaintID") +
                                              std::to_string(std::stoi(match[2]) + 1)};
         }
-        if (std::regex_match(path, match, std::regex(R"(^(hair|clothes|accessory)\.parts\[(\d+)\]\.(.+)$)")))
+        if (std::regex_match(path, match, std::regex(R"(^(hair|clothes|accessory)\.parts\[(\d{1,9})\]\.(.+)$)")))
         {
             int slot = std::stoi(match[2]);
             std::string field = match[3];
@@ -153,12 +152,11 @@ namespace hs2
                 if (field == "id")
                     return CharacterAssetBinding{
                         ((slot == 2 || slot == 3 || slot == 5 || slot == 6) ? 200 : sex) + 40 + slot,
-                        "outfit.ChaFileClothes." + Clothes[slot] +
+                        "outfit.ChaFileClothes." + std::string(ClothingNames[slot]) +
                             ((sexValue == 0 && (slot == 0 || slot == 1 || slot == 4 || slot == 7)) ? "M" : "")};
                 std::smatch pattern;
-                if (std::regex_match(field, pattern, std::regex(R"(^colorInfo\[(\d+)\]\.pattern$)")))
-                    return CharacterAssetBinding{348, "outfit.ChaFileClothes." + Clothes[slot] + "Pattern" +
-                                                          pattern[1].str()};
+                if (std::regex_match(field, pattern, std::regex(R"(^colorInfo\[([0-2])\]\.pattern$)")))
+                    return CharacterAssetBinding{348, ClothingPattern{slot, *pattern[1].first - '0'}.Property()};
             }
             if (match[1] == "accessory" && field == "id")
                 return CharacterAssetBinding{accessory, "outfit.accessory" + std::to_string(slot) +

@@ -39,7 +39,7 @@ def material_kind(record):
     return "Surface"
 
 
-def make_material(folder, record):
+def make_material(folder, record, images=None):
     kind = material_kind(record)
     material = bpy.data.materials.new(record["Id"] + " · " + record.get("Name", kind))
     material.use_nodes = True
@@ -62,9 +62,17 @@ def make_material(folder, record):
         relative = record.get(key)
         if not relative:
             return None
-        image = bpy.data.images.load(str(package_path(folder, relative)), check_existing=False)
-        image.colorspace_settings.name = "sRGB" if color else "Non-Color"
-        image.alpha_mode = "STRAIGHT"
+        # 同一张图集可能被几十个子网格共享。缓存限制在本次导入内，绝不改动已有场景中的图像。
+        # 图像颜色空间是 Blender 数据块属性，线性遮罩和 sRGB 颜色不能共享同一数据块。
+        path = str(package_path(folder, relative))
+        encoding = "sRGB" if color else "Non-Color"
+        image = images.get((path, encoding)) if images is not None else None
+        if image is None:
+            image = bpy.data.images.load(path, check_existing=False)
+            image.colorspace_settings.name = encoding
+            image.alpha_mode = "STRAIGHT"
+            if images is not None:
+                images[path, encoding] = image
         node = nodes.new("ShaderNodeTexImage")
         node.name = "HS2 " + key
         node.label = key + (" · sRGB" if color else " · Non-Color")
@@ -262,6 +270,7 @@ def import_character(directory):
     bpy.context.scene.collection.children.link(collection)
     collection["HS2_Package"] = str(folder)
     materials = {}
+    images = {}
     for obj in imported:
         for old_collection in list(obj.users_collection):
             old_collection.objects.unlink(obj)
@@ -286,7 +295,7 @@ def import_character(directory):
             if ident not in ids:
                 raise ValueError("FBX material absent from materials.json: " + name)
             if ident not in materials:
-                materials[ident] = make_material(folder, records[ids.index(ident)])
+                materials[ident] = make_material(folder, records[ids.index(ident)], images)
             record = records[ids.index(ident)]
             if record.get("HairStreakMask") and len(obj.data.uv_layers) <= record.get("HairStreakUv", 1):
                 raise ValueError("挑染材质缺少所需 UV 通道：" + obj.name)

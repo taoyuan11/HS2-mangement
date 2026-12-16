@@ -1,6 +1,9 @@
 #include "Pipeline/IndependentFrame.h"
+#include "Pipeline/IndependentLighting.h"
+#include "Materials/IndependentMaterial.h"
 #include "Character/IndependentEnvelope.h"
 #include "Geometry/StrandOcclusion.h"
+#include "Geometry/TransparentTriangles.h"
 #include "IndependentBytecode.h"
 #include <algorithm>
 #include <array>
@@ -18,50 +21,27 @@ namespace hs2
             uint32_t Indices[4]{};
             // 服饰的垂片权重、独立刘海的透光系数或原发片的局部遮蔽量。
             float Drape = 0;
+            int16_t Tangent[4]{};
         };
+        static_assert(offsetof(Vertex, Tangent) == 68);
 
-        struct Constants
-        {
-            Matrix4x4 VP;
-            Vector4 Eye, Tint, Settings;
-            Matrix4x4 LightVP;
-            Vector4 Surface, Roughness{}, Finish{}, Emission{}, Head{};
-            Vector4 FabricResponse{};
-            Vector4 Weave{}, FabricTint{};
-            Vector4 NailColor{}, SkinResponse{}, LipResponse{}, HairSpecular{}, Environment{}, Sampling{}, StrandResponse{};
-            Vector4 Flow{}, ColorUV{}, MaskUV{}, StrandMap{}, Shape{}, Shape2{};
-            Matrix4x4 HeadwearVP{};
-            Vector4 ScalpSpace{}, Layers{};
-            Vector4 BindMin{}, BindMax{};
-            Vector4 StrandDetailUV{}, StrandRelief{};
-        };
+        using Constants = independent::MaterialConstants;
 
-        struct Item
+        struct Item : independent::MaterialState
         {
             std::shared_ptr<NativeSceneRenderer> Renderer;
             std::shared_ptr<GpuTexture> Texture, Normal, Surface, Finish, Reflection, Refraction, GlowMask, GlowRamp;
-            std::shared_ptr<GpuTexture> StrandDetail;
-            Vector4 Flow{};
-            Vector4 Environment{}, Roughness{};
-            Vector4 FinishParams{0, -1, 0, 0};
-            Vector4 Emission{};
-            Vector4 FabricResponse{.040f, .042f, 0, 0};
-            Vector4 Weave{}, FabricTint{};
-            Vector4 NailColor{}, SkinResponse{}, LipResponse{}, HairSpecular{}, StrandResponse{}, StrandMap{};
-            Vector4 ScalpSpace{}, Layers{-1, -1, -1, -1};
+            std::shared_ptr<GpuTexture> StrandDetail, StrandOcclusion, ClothDetail[2], ClothMask;
             Vector4 BindMin{}, BindMax{};
-            float StrandHighlight = 0;
-            bool StrandRidges = false, ShadeStrands = false;
-            float Locks = 0;
-            float Gloss = .24f, Metal = 0, NormalScale = .57f, SurfaceChannels = 0;
-            bool Translucent = false, Glow = false, MetallicMap = false, Inlay = false, Silk = false;
-            ComPtr<ID3D11Buffer> Vertices, Indices;
+            bool ShadeStrands = false, CastStrands = false;
+            ComPtr<ID3D11Buffer> Vertices, Indices, Ordered;
+            std::vector<Vector4> LastDepthAxes;
+            bool OrderTriangles = false;
             std::vector<Vertex> Data;
+            std::vector<std::pair<int, float>> Eyelids;
             std::vector<float> Weights;
             bool Skinned = false;
-            bool Ornament = false;
-            bool ArmVeil = false, Headwear = false;
-            float FabricMode = 0;
+            bool Headwear = false, HeadOrnament = false;
             int Queue = 0;
             // 各骨骼对网格质心的线性贡献。保存骨骼局部坐标后，相机和动画变化时只需更新这些点。
             struct Center
@@ -83,15 +63,99 @@ namespace hs2
                 return std::isfinite(depth) ? depth : 0;
             }
 
+            ID3D11Buffer *TransparentIndices(GraphicsDevice &graphics, independent::TransparentTriangles &scratch,
+                                             const Matrix4x4 &view, std::span<const Matrix4x4> matrices)
+            {
+                if (!OrderTriangles)
+                    return Indices.Get();
+                std::array<Vector4, 128> axes{};
+                bool changed = LastDepthAxes.size() != Centers.size();
+                size_t key = 0;
+                float origin = 0;
+                for (auto &center : Centers)
+                {
+                    auto m = MultiplyMatrix(matrices[center.Bone], view);
+                    if (!key)
+                        origin = m._43;
+                    auto &axis = axes[center.Bone];
+                    axis = {m._13, m._23, m._33, m._43 - origin};
+                    if (!changed)
+                    {
+                        auto last = LastDepthAxes[key];
+                        changed = std::abs(last.x - axis.x) + std::abs(last.y - axis.y) +
+                                      std::abs(last.z - axis.z) > .006f ||
+                                  std::abs(last.w - axis.w) > .003f;
+                    }
+                    ++key;
+                }
+                if (changed)
+                {
+                    scratch.Depth.resize(Data.size());
+                    for (size_t i = 0; i < Data.size(); ++i)
+                    {
+                        const auto &v = Data[i];
+                        auto p = v.Position;
+                        float z = 0;
+                        for (int k = 0; k < (Skinned ? 4 : 1); ++k)
+                            if (float w = v.Weights[k]; w > 0)
+                            {
+                                const auto &t = axes[v.Indices[k]];
+                                z += w * (p.x * t.x + p.y * t.y + p.z * t.z + t.w);
+                            }
+                        scratch.Depth[i] = z;
+                    }
+                    if (!scratch.Order(*Renderer->Mesh))
+                    {
+                        OrderTriangles = false;
+                        return Indices.Get();
+                    }
+                    if (!Ordered)
+                        Ordered = graphics.CreateBuffer(UINT(scratch.Bytes.size()), D3D11_BIND_INDEX_BUFFER,
+                                                        scratch.Bytes.data());
+                    else
+                        graphics.Context()->UpdateSubresource(Ordered.Get(), 0, nullptr, scratch.Bytes.data(), 0, 0);
+                    LastDepthAxes.clear();
+                    for (auto &center : Centers)
+                        LastDepthAxes.push_back(axes[center.Bone]);
+                }
+                return Ordered ? Ordered.Get() : Indices.Get();
+            }
+
             void UpdateShapes(GraphicsDevice &graphics)
             {
+                LastDepthAxes.clear();
                 auto &r = *Renderer;
                 auto data = DeformMesh(*r.Mesh, r.BlendWeights);
                 for (size_t i = 0; i < Data.size(); ++i)
                 {
                     Data[i].Position = data.Positions.at(i);
                     Data[i].Normal = data.Normals.at(i);
+                    if (Normal && r.Part && r.Part->Prefab.Bundle != "builtin" &&
+                        (r.Role == "clothes" || r.Role == "accessory"))
+                    {
+                        auto tangent = data.Tangents.at(i);
+                        auto packed = [](float value)
+                        {
+                            return int16_t(std::clamp(value, -1.f, 1.f) * 32767.f);
+                        };
+                        auto &t = Data[i].Tangent;
+                        t[0] = packed(tangent.x);
+                        t[1] = packed(tangent.y);
+                        t[2] = packed(tangent.z);
+                        t[3] = packed(tangent.w);
+                    }
                 }
+                // 睑缘向下滑动时，眉弓下方收起的皮肤会展开。使用连续且沿 U 单调的映射，
+                // 保证不同拓扑密度的顶点不会翻转眼妆。始终从初始坐标求值，避免反复定位产生漂移。
+                if (r.Role == "head")
+                    for (size_t k = 0; k < r.Mesh->BlendShapes.size() && k < r.BlendWeights.size(); ++k)
+                    {
+                        if (r.Mesh->BlendShapes[k].Name != "Blink")
+                            continue;
+                        float blink = std::clamp(r.BlendWeights[k] * .01f, 0.f, 1.f);
+                        for (const auto &[vertex, offset] : Eyelids)
+                            Data[vertex].UV.x = r.Mesh->Read(4, vertex, 0) - blink * offset;
+                    }
                 if (ShadeStrands)
                 {
                     auto shade = independent::StrandOcclusion(*r.Mesh, data.Positions);
@@ -149,10 +213,14 @@ namespace hs2
         ComPtr<ID3D11BlendState> Coverage, Modulate, Opacity, Screen, Glow;
         ComPtr<ID3D11ShaderResourceView> DepthView;
         UINT Samples = 1;
-        ComPtr<ID3D11DepthStencilView> ShadowDepth, HeadwearDepth;
-        ComPtr<ID3D11ShaderResourceView> ShadowView, HeadwearView;
+        ComPtr<ID3D11DepthStencilView> ShadowDepth, HeadwearDepth, SkylightDepth;
+        ComPtr<ID3D11ShaderResourceView> ShadowView, HeadwearView, SkylightView;
         ComPtr<ID3D11SamplerState> ShadowSampler;
-        Matrix4x4 LightVP{};
+        static constexpr UINT FiberSize = 896;
+        ComPtr<ID3D11DepthStencilView> FiberDepth, OrnamentDepth;
+        ComPtr<ID3D11ShaderResourceView> FiberView, OrnamentView;
+        std::unique_ptr<GpuTexture> FiberDensity, FiberAbsorption;
+        ComPtr<ID3D11BlendState> Accumulate;
         ComPtr<ID3D11InputLayout> Layout;
         ComPtr<ID3D11DepthStencilState> DepthTest, ReadOnlyDepth;
         ComPtr<ID3D11RasterizerState> Raster;
@@ -164,6 +232,7 @@ namespace hs2
             float Depth;
         };
         std::vector<Layer> Layers;
+        independent::TransparentTriangles Transparent;
         const NativeSceneNode *Head = nullptr;
 
         void Resize(int width, int height)
@@ -359,7 +428,58 @@ namespace hs2
             CheckHResult(dev->CreateShaderResourceView(shadow.Get(), &view, &resource), "独立阴影视图");
         }
 
-        void Lighting(const NativeCharacterScene &scene)
+        // 发片覆盖率先投影到头部附近的第一层，再沿光线累加四段光学厚度。
+        // 设备不支持浮点混合或显存紧张时保留原深度阴影，软件设备不创建额外目标。
+        void FiberLighting()
+        {
+            if (!Head || !Hardware ||
+                std::none_of(Items.begin(), Items.end(), [](const Item &i) { return i.CastStrands; }))
+                return;
+            auto dev = Graphics.Device();
+            constexpr auto format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+            UINT features{};
+            constexpr UINT mask = D3D11_FORMAT_SUPPORT_RENDER_TARGET | D3D11_FORMAT_SUPPORT_BLENDABLE |
+                                  D3D11_FORMAT_SUPPORT_SHADER_LOAD;
+            if (FAILED(dev->CheckFormatSupport(format, &features)) || (features & mask) != mask)
+                return;
+            try
+            {
+                ShadowMap(FiberSize, FiberDepth, FiberView);
+                if (std::any_of(Items.begin(), Items.end(), [](const Item &i) { return i.HeadOrnament; }))
+                    ShadowMap(FiberSize, OrnamentDepth, OrnamentView);
+                FiberDensity = std::make_unique<GpuTexture>(Graphics, FiberSize, FiberSize, true, format, false);
+                if (std::any_of(Items.begin(), Items.end(),
+                                [](const Item &i) { return i.CastStrands && i.HairCoverage > 0; }))
+                    FiberAbsorption = std::make_unique<GpuTexture>(Graphics, FiberSize, FiberSize, true, format, false);
+                CheckHResult(dev->CreatePixelShader(IndependentFiberFrontPS, IndependentFiberFrontPSSize, nullptr,
+                                                    &FiberFrontPS), "发丝首层投影");
+                CheckHResult(dev->CreatePixelShader(IndependentFiberDensityPS, IndependentFiberDensityPSSize, nullptr,
+                                                    &FiberDensityPS), "发丝光学厚度");
+                D3D11_BLEND_DESC desc{};
+                auto &sum = desc.RenderTarget[0];
+                sum.BlendEnable = TRUE;
+                sum.SrcBlend = sum.DestBlend = sum.SrcBlendAlpha = sum.DestBlendAlpha = D3D11_BLEND_ONE;
+                sum.BlendOp = sum.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+                sum.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+                CheckHResult(dev->CreateBlendState(&desc, &Accumulate), "发丝透光混合");
+            }
+            catch (const std::runtime_error &)
+            {
+                if (FAILED(dev->GetDeviceRemovedReason()))
+                    throw;
+                FiberDepth.Reset();
+                FiberView.Reset();
+                OrnamentDepth.Reset();
+                OrnamentView.Reset();
+                FiberDensity.reset();
+                FiberAbsorption.reset();
+                FiberFrontPS.Reset();
+                FiberDensityPS.Reset();
+                Accumulate.Reset();
+            }
+        }
+
+        void Lighting()
         {
             auto dev = Graphics.Device();
             ComPtr<IDXGIDevice> dxgi;
@@ -399,20 +519,32 @@ namespace hs2
             CheckHResult(dev->CreatePixelShader(IndependentBackPS, IndependentBackPSSize, nullptr, &BackPS),
                          "独立背景像素着色器");
             ShadowMap(2048, ShadowDepth, ShadowView);
+            if (Head && Hardware)
+                ShadowMap(768, SkylightDepth, SkylightView);
             D3D11_SAMPLER_DESC sampler{};
             sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D11_TEXTURE_ADDRESS_BORDER;
             sampler.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
             sampler.ComparisonFunc = D3D11_COMPARISON_GREATER_EQUAL;
             sampler.MaxLOD = D3D11_FLOAT32_MAX;
             CheckHResult(dev->CreateSamplerState(&sampler, &ShadowSampler), "独立阴影采样");
+        }
+
+        void CameraLights(const NativeRenderCamera &camera, Constants &p) const
+        {
             using namespace DirectX;
-            float y = scene.Bones.contains("cf_J_Head") ? scene.Bones.at("cf_J_Head")->Position().y : 15.f;
+            auto lights = independent::StudioLights(camera);
+            p.KeyDirection = lights.Key;
+            p.BackDirection = lights.Back;
+            auto key = XMLoadFloat4(&p.KeyDirection);
+            auto world = camera.World();
+            auto frame = XMLoadFloat4x4(&world);
+            float y = Head ? Head->Position().y : 15.f;
             float extent = std::max(17.f, y + 3);
             auto center = XMVectorSet(0, .52f * y, 0, 1);
-            auto direction = XMVector3Normalize(XMVectorSet(.31f, .54f, 1, 0));
-            auto light = XMVectorAdd(center, XMVectorScale(direction, 26));
-            XMStoreFloat4x4(&LightVP, XMMatrixLookAtRH(light, center, XMVectorSet(0, 1, 0, 0)) *
-                                          XMMatrixOrthographicRH(extent, extent, 52, 1));
+            auto light = XMVectorAdd(center, XMVectorScale(key, 26));
+            XMStoreFloat4x4(&p.LightVP, XMMatrixLookAtRH(light, center, frame.r[1]) *
+                                           XMMatrixOrthographicRH(extent, extent, 52, 1));
+            p.VP = p.LightVP;
         }
 
         State(GraphicsDevice &g, NativeCharacterScene &scene) : Graphics(g)
@@ -430,7 +562,8 @@ namespace hs2
                 {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0},
                 {"BLENDWEIGHT", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 32, D3D11_INPUT_PER_VERTEX_DATA, 0},
                 {"BLENDINDICES", 0, DXGI_FORMAT_R32G32B32A32_UINT, 0, 48, D3D11_INPUT_PER_VERTEX_DATA, 0},
-                {"TEXCOORD", 1, DXGI_FORMAT_R32_FLOAT, 0, 64, D3D11_INPUT_PER_VERTEX_DATA, 0}};
+                {"TEXCOORD", 1, DXGI_FORMAT_R32_FLOAT, 0, 64, D3D11_INPUT_PER_VERTEX_DATA, 0},
+                {"TANGENT", 0, DXGI_FORMAT_R16G16B16A16_SNORM, 0, 68, D3D11_INPUT_PER_VERTEX_DATA, 0}};
             CheckHResult(dev->CreateInputLayout(input, UINT(std::size(input)), IndependentVS, IndependentVSSize, &Layout),
                          "独立网格布局");
             D3D11_DEPTH_STENCIL_DESC depth{};
@@ -469,7 +602,7 @@ namespace hs2
             CheckHResult(dev->CreateBlendState(&opacity, &Screen), "独立预览光晕混合");
             Params = g.CreateBuffer(sizeof(Constants), D3D11_BIND_CONSTANT_BUFFER);
             Skin = g.CreateBuffer(128 * sizeof(Matrix4x4), D3D11_BIND_CONSTANT_BUFFER);
-            Lighting(scene);
+            Lighting();
             std::array<std::unordered_map<const GpuTextureData *, std::shared_ptr<GpuTexture>>, 3> cache;
             auto upload = [&](const std::shared_ptr<const GpuTextureData> &image,
                               bool optional = false, bool linear = false) -> std::shared_ptr<GpuTexture>
@@ -511,433 +644,34 @@ namespace hs2
                     continue;
                 Item item;
                 item.Renderer = r;
-                item.Ornament = !r->Materials.empty() && r->Materials.front()->Floats.contains("IndependentOrnament");
-                bool cutout = item.Ornament && r->Materials.front()->Floats.contains("IndependentOrnamentAlpha");
-                item.Translucent = (r->Role == "hair" && (!item.Ornament || cutout)) || (r->Role == "face" && r->Slot != 0) ||
-                                   (r->Role == "clothes" && !r->FrontDrape && (r->Slot == 5 || r->Slot == 6)) ||
-                                   (!r->Materials.empty() && r->Materials.front()->Floats.contains("IndependentHair"));
                 if (auto &layer = r->GlowLayer)
                 {
                     item.Texture = upload(layer->Color);
                     item.GlowMask = upload(layer->Mask, false, !layer->Ramp);
                     item.GlowRamp = upload(layer->Ramp);
-                    item.Flow.x = layer->Ramp ? 3.f : layer->ColoredMask ? 2.f : 1.f;
                 }
                 else
                     item.Texture = upload(r->Diffuse);
                 item.Normal = upload(r->NormalMap, true);
                 item.StrandDetail = upload(r->StrandDetail, true);
+                item.StrandOcclusion = upload(r->StrandOcclusion, true);
+                if (const auto &cloth = r->ClothDetail)
+                {
+                    for (size_t layer = 0; layer < 2; ++layer)
+                        item.ClothDetail[layer] = upload(cloth->Layers[layer].Map, true);
+                    item.ClothMask = upload(cloth->Mask, true);
+                }
                 bool decal = r->Role == "head" && r->SurfaceMap && r->SurfaceMap->Name == "face_decal";
                 item.Surface = upload(r->SurfaceMap, !decal, decal);
-                if (decal && item.Surface)
-                    item.SkinResponse.z = 1;
-                item.Finish = upload(r->FinishMap, true);
+                item.Finish = upload(r->FinishMap, !independent::IsCornea(*r));
                 item.Reflection = upload(r->ReflectionCube, true);
                 item.Refraction = upload(r->RefractionCube, true);
-                if (r->Role == "head" && item.Finish && r->FinishMap->Name == "face_paint")
-                    item.SkinResponse.y = 1;
-                else if (r->Role == "head" && item.Finish && r->FinishMap->Name == "face_makeup")
-                    item.SkinResponse.y = 2;
-                if (r->Part)
-                {
-                    auto &colors = r->Part->Parameters.Get("colorInfo");
-                    if (!colors.Children.empty())
-                    {
-                        auto &info = colors.Children[0];
-                        item.Gloss = std::clamp(info.Float("glossPower", .24f), 0.f, 1.f);
-                        item.Metal = std::clamp(info.Float("metallicPower", 0), 0.f, 1.f);
-                    }
-                    if (r->Part->Prefab.Asset == "mandarin" && colors.Children.empty())
-                        item.Gloss = .7f;
-                }
-                if (!r->Materials.empty())
-                {
-                    auto &f = r->Materials.front()->Floats;
-                    if (item.Reflection || item.Refraction)
-                    {
-                        auto strength = [&](const char *key, float fallback = 1.f)
-                        {
-                            auto it = f.find(key);
-                            return it != f.end() && std::isfinite(it->second) ? std::clamp(it->second, 0.f, 4.f) : fallback;
-                        };
-                        // 双反射与内外两层的折射材质使用不同的参数命名。
-                        bool pearl = f.contains("_Reflect2Strenth") || f.contains("_ReflectStrenth");
-                        bool cut = f.contains("_ReflectStrength") || f.contains("_ReflectInt");
-                        auto reflect = pearl ? strength("_ReflectStrenth")
-                                             : strength("_ReflectStrength", strength("_ReflectInt", strength("_ReflectionIntensity")));
-                        auto refract = pearl ? strength("_Reflect2Strenth") : strength("_RefractInt");
-                        item.Environment = {item.Reflection ? reflect : 0.f, item.Refraction ? refract : 0.f,
-                                            pearl ? 2.f : cut ? 1.f : 0.f,
-                                            1.f / std::clamp(strength("_IOR", 1.5f), 1.f, 3.f)};
-                        if (cut && item.Normal)
-                            item.NormalScale = strength("_BumpScale", .57f);
-                    }
-                    if (auto &colors = r->Materials.front()->Colors; colors.contains("_EmissionColor"))
-                    {
-                        item.Emission = colors.at("_EmissionColor");
-                        const auto &keywords = r->Materials.front()->Keywords;
-                        if (f.contains("_EmissionStrength") &&
-                            std::find(keywords.begin(), keywords.end(), "_EMISSION") != keywords.end())
-                            item.FinishParams.z = std::clamp(f.at("_EmissionStrength"), 0.f, 4.f);
-                    }
-                    // 直接烘好颜色且没有染色遮罩的附件沿用材质光泽。不能用同一槽的金属染色值盖掉发片或棉布。
-                    if (f.contains("IndependentUndyed"))
-                    {
-                        item.Gloss = .31f;
-                        item.Metal = 0;
-                    }
-                    if (r->Part->Prefab.Bundle != "builtin" && (r->Role != "hair" || cutout))
-                    {
-                        if (f.contains("_Glossiness"))
-                            item.Gloss = std::clamp(std::lerp(item.Gloss, f.at("_Glossiness"), .33f), 0.f, 1.f);
-                        if (f.contains("_Metallic"))
-                            item.Metal = std::clamp(std::lerp(item.Metal, f.at("_Metallic"), .29f), 0.f, 1.f);
-                        auto mode = f.find("_Mode");
-                        if (mode != f.end() && (mode->second == 2 || mode->second == 3))
-                            item.Translucent = true;
-                        if (f.contains("IndependentDyeOpacity"))
-                            item.Translucent = true;
-                        // 薄纱和不透明刺绣可共用颜色图。着色器仍声明默认模式，
-                        // 实际混合由双层织物的混合参数和抖动开关决定，零裁切也保留连续透明度。
-                        if (r->Role == "clothes" && f.contains("_BlendSCR") && f.at("_BlendSCR") == 5 &&
-                            f.contains("_BlendDST") && f.at("_BlendDST") == 11 && !f.contains("_DitherSwitch") &&
-                            f.contains("_AlphaEx") && f.at("_AlphaEx") <= 0 && mode != f.end() && mode->second == 0)
-                            item.Translucent = true;
-                        // 部分随卡薄纱着色器只声明渲染队列和透明系数，没有标准材质的 _Mode。
-                        if (r->Role == "clothes" && mode == f.end() && f.contains("_AlphaEx") &&
-                            (r->Materials.front()->Queue >= 2900 || (f.contains("_Cutoff") && f.at("_Cutoff") < .1f)))
-                            item.Translucent = true;
-                        if (f.contains("IndependentVeil") && f.contains("IndependentCutoff") &&
-                            (mode == f.end() || mode->second == 0))
-                            item.Translucent = true;
-                    }
-                    // 带独立金属系数及光滑度范围的材质，红色与透明度通道直接指定表面属性。
-                    if (item.Surface && f.contains("IndependentSurfaceChannels"))
-                    {
-                        item.SurfaceChannels = f.at("IndependentSurfaceChannels");
-                        auto roughness = [&](const char *name, float fallback)
-                        {
-                            auto value = f.find(name);
-                            return value != f.end() && std::isfinite(value->second)
-                                       ? std::clamp(value->second, 0.f, 1.f)
-                                       : fallback;
-                        };
-                        item.Roughness.x = roughness("_Roughness", 1.f);
-                        item.Roughness.y = roughness("_Roughness1", item.Roughness.x);
-                    }
-                    else if (item.Surface && f.contains("_Metal") && f.contains("_GlossMin") && f.contains("_GlossMax") &&
-                        std::isfinite(f.at("_Metal")) && std::isfinite(f.at("_GlossMin")) &&
-                        std::isfinite(f.at("_GlossMax")))
-                    {
-                        item.MetallicMap = true;
-                        item.Metal = std::clamp(f.at("_Metal"), 0.f, 1.f);
-                        item.Gloss = std::clamp(f.at("_GlossMax"), 0.f, 1.f);
-                    }
-                    if (r->Role == "clothes" || r->Role == "accessory")
-                    {
-                        auto mode = [&](const char *name)
-                        {
-                            auto it = f.find(name);
-                            return it != f.end() && std::isfinite(it->second) ? it->second : -1.f;
-                        };
-                        item.Layers = {mode("_CullMode"), mode("_Cull"), mode("_Mode"), mode("_ZWrite")};
-                    }
-                    if (r->Role == "head" && r->Materials.front()->Colors.contains("IndependentScalp"))
-                        item.ScalpSpace = r->Materials.front()->Colors.at("IndependentScalp");
-                    if (r->Role == "body" && f.contains("IndependentNailGloss") &&
-                        r->Materials.front()->Colors.contains("IndependentNail"))
-                    {
-                        item.NailColor = r->Materials.front()->Colors.at("IndependentNail");
-                        item.SkinResponse.x = f.at("IndependentNailGloss");
-                    }
-                    if (r->Role == "head" && f.contains("IndependentLipGloss") && f.contains("IndependentLipStyle") &&
-                        f.contains("IndependentLipValue") && f.contains("IndependentLipAlpha"))
-                        item.LipResponse = {f.at("IndependentLipGloss"), f.at("IndependentLipStyle"),
-                                            f.at("IndependentLipValue"), f.at("IndependentLipAlpha")};
-                    if (f.contains("IndependentDecalSpecular"))
-                        item.SkinResponse.w = f.at("IndependentDecalSpecular");
-                    if (f.contains("IndependentGloss"))
-                        item.Gloss = f.at("IndependentGloss");
-                    if (f.contains("IndependentHair"))
-                    {
-                        auto value = [&](const char *key, float fallback = 0.f)
-                        {
-                            auto it = f.find(key);
-                            return it != f.end() && std::isfinite(it->second) ? std::clamp(it->second, 0.f, 1.f) : fallback;
-                        };
-                        if (auto shine = f.find("_HighLight");
-                            r->Role == "hair" && shine != f.end() && std::isfinite(shine->second))
-                            item.StrandHighlight = std::clamp(shine->second, 0.f, 64.f);
-                        item.StrandRidges = value("IndependentStrandRidges") > 0;
-                        item.StrandResponse = {value("IndependentStrandMask"), value("_HairThickness"),
-                                               value("IndependentCutoff", value("_Cutoff", .5f)),
-                                               value("IndependentStrandInset")};
-                        item.StrandMap = {value("IndependentStrandHorizontal"), value("IndependentStrandVariation"),
-                                          value("IndependentFringeRoot"), value("IndependentStrandFallback")};
-                    }
-                    if (f.contains("IndependentStrandIds"))
-                        item.StrandMap.y = -1;
-                    if (f.contains("IndependentFringeLock"))
-                        item.StrandMap.z = -1;
-                    if (f.contains("IndependentPaintedHair"))
-                        item.StrandMap.y = 1;
-                    if (f.contains("IndependentMetal"))
-                        item.Metal = f.at("IndependentMetal");
-                    if (f.contains("IndependentHairMetal") &&
-                        r->Materials.front()->Colors.contains("IndependentHairSpecular"))
-                    {
-                        item.HairSpecular = r->Materials.front()->Colors.at("IndependentHairSpecular");
-                        item.Metal = f.at("IndependentHairMetal");
-                    }
-                    item.Emission.w =
-                        f.contains("_OcclusionStrength") ? std::clamp(f.at("_OcclusionStrength"), 0.f, 1.f) : .79f;
-                    if (item.MetallicMap)
-                    {
-                        item.FinishParams.x = std::clamp(f.at("_GlossMin"), 0.f, item.Gloss);
-                        item.FabricTint.w = r->Role == "clothes" && r->Slot == 4 ? 1.f : 0.f;
-                    }
-                    else if (item.Finish && r->Role != "body" && !f.contains("IndependentOcclusionOnly"))
-                        item.FinishParams.x =
-                            (f.contains("IndependentMetal") ? 0.f : 1.f) + (f.contains("IndependentGloss") ? 0.f : 2.f);
-                    if (f.contains("IndependentCutoff") &&
-                        (!item.Translucent || (f.contains("_Mode") && f.at("_Mode") == 1)))
-                    {
-                        item.Translucent = false;
-                        item.FinishParams.y = f.at("IndependentCutoff");
-                    }
-                    if (f.contains("IndependentEmission"))
-                        item.FinishParams.z = f.at("IndependentEmission");
-                    else if (r->Role == "accessory" && item.Translucent && !f.contains("_EmissionStrength"))
-                    {
-                        const auto &mat = *r->Materials.front();
-                        auto main = mat.Textures.find("_MainTex"), glow = mat.Textures.find("_EmissionMap");
-                        if (main != mat.Textures.end() && glow != mat.Textures.end() &&
-                            main->second.Texture.PathId && main->second.Texture == glow->second.Texture &&
-                            mat.Colors.contains("_EmissionColor") &&
-                            std::find(mat.Keywords.begin(), mat.Keywords.end(), "_EMISSION") != mat.Keywords.end())
-                            item.FabricMode = 11;
-                    }
-                    if (f.contains("IndependentExtraGloss"))
-                        item.FinishParams.w = f.at("IndependentExtraGloss");
-                    item.Inlay = r->Role == "clothes" && item.Normal && item.Finish && f.contains("IndependentInlay");
-                    auto &flags = r->Materials.front()->Keywords;
-                    if (r->Role == "accessory" && item.Surface && !item.Translucent &&
-                        f.contains("_EmissionColorTexBase") && f.at("_EmissionColorTexBase") > 0 &&
-                        f.contains("_EmissionStrength") && std::isfinite(f.at("_EmissionStrength")) &&
-                        std::find(flags.begin(), flags.end(), "_EMISSIONCOLORTEXBASE_ON") != flags.end())
-                    {
-                        item.FabricMode = 12;
-                        item.FinishParams.z = std::clamp(f.at("_EmissionStrength") * .119f, 0.f, 2.f);
-                    }
-                    else if (r->Role == "clothes" && item.Surface && item.Finish && !item.Translucent &&
-                             f.contains("IndependentGilt"))
-                        item.FabricMode = 13;
-                    else if (r->Role == "accessory" && item.Finish && !item.Surface && !item.Translucent &&
-                             f.contains("IndependentLayeredDye") && r->Part &&
-                             r->Part->Parameters.String("parentKey").starts_with("N_Shoulder"))
-                        item.FabricMode = 14;
-                    if (r->Role == "clothes" && f.contains("IndependentTights"))
-                        item.FabricMode = 15;
-                    if (r->Mantle && item.Finish && !item.Surface && !item.Translucent && f.contains("_Mode") &&
-                        f.at("_Mode") == 0 && f.contains("_Translucency") && f.at("_Translucency") > 0 &&
-                        std::find(flags.begin(), flags.end(), "_EMISSION") != flags.end())
-                        item.FabricMode = r->Part && r->Part->Parameters.String("parentKey").starts_with("N_Arm")
-                                              ? 17.f
-                                              : 16.f;
-                    item.Silk = r->Role == "clothes" && item.Normal && item.Finish && !item.Surface &&
-                                !f.contains("_Mode") && f.contains("_Translucency") && f.at("_Translucency") > 4 &&
-                                f.contains("_DitherSwitch") && f.at("_DitherSwitch") == 0 &&
-                                std::find(flags.begin(), flags.end(), "_ALPHABLEND_ON") != flags.end();
-                    if (f.contains("_TransmissionStrength") && std::isfinite(f.at("_TransmissionStrength")))
-                        item.FabricResponse = {.081f, .074f, std::clamp(f.at("_TransmissionStrength"), 0.f, 2.f), 0};
-                    else if (r->Materials.front()->Colors.contains("_SpecColor"))
-                        item.FabricResponse = {.081f, .074f, 0, 0};
-                    if (r->Role == "clothes")
-                    {
-                        auto value = [&](const char *key, float maximum)
-                        {
-                            auto it = f.find(key);
-                            return it != f.end() && std::isfinite(it->second)
-                                       ? std::clamp(it->second, 0.f, maximum)
-                                       : 0.f;
-                        };
-                        bool sparkle = value("_SparkleSwitch", 1) > .5f && value("_SparklePower", 100) > 0 &&
-                                       value("_SparkleStrength", 1) > 0 && item.Normal && item.Finish &&
-                                       std::find(flags.begin(), flags.end(), "_SPARKLESWITCH_ON") != flags.end();
-                        if (sparkle)
-                        {
-                            item.FabricMode = r->Slot == 0 ? 27.f : r->Slot == 1 ? 28.f : 29.f;
-                            item.StrandResponse.x = value("_SparkleStrength", 1);
-                        }
-                        else if (r->Slot == 6 && item.Normal && item.Finish &&
-                                 !item.Surface && f.contains("_Mode") && f.at("_Mode") == 0 &&
-                                 value("_Metallic", 1) < .01f && flags.empty())
-                            item.FabricMode = 30;
-                        bool solid = !item.Translucent && item.Surface && !item.MetallicMap && f.contains("_Mode") &&
-                                     f.at("_Mode") == 0 && value("_DitherSwitch", 1) == 0;
-                        float transmission = value("_Translucency", 16);
-                        float amount = std::lerp(.36f, .83f, std::clamp(transmission * .23f, 0.f, 1.f));
-                        if (f.contains("IndependentDyeOpacity"))
-                            amount *= .76f;
-                        item.Weave = {solid ? 1.f : 0.f, amount, transmission, value("_TransDirect", 1)};
-                        if (!f.contains("_Mode") && value("_DitherSwitch", 1) > .5f &&
-                            f.contains("_Translucency") && transmission == 0 && item.Normal && item.Finish)
-                        {
-                            if (item.Surface && item.FabricResponse.z > 1.9f && value("_DetailNormalMapScale", 1) > .75f)
-                                item.FabricMode = r->Slot == 4 ? 19.f : 18.f;
-                            else if (!item.Surface && r->Slot == 1 && f.contains("IndependentDyeOpacity"))
-                                item.FabricMode = 20;
-                            else if (!item.Surface && item.FabricResponse.z > 1.9f &&
-                                     value("_DetailNormalMapScale", 1) > .75f && f.contains("_Float0") &&
-                                     value("_Float0", 1) < .9f)
-                                item.FabricMode = 34;
-                        }
-                    }
-                    if (r->Role == "clothes" && !f.contains("_Mode") && !f.contains("IndependentDyeOpacity"))
-                    {
-                        auto keyword = [&](const char *flag)
-                        { return std::find(flags.begin(), flags.end(), flag) != flags.end(); };
-                        const auto &colors = r->Materials.front()->Colors;
-                        if (item.Translucent && !item.Surface && item.Finish && item.Normal &&
-                            f.contains("_DitherSwitch") && f.at("_DitherSwitch") > .5f &&
-                            f.contains("_Translucency") && f.at("_Translucency") > 4 && f.contains("_Float0") &&
-                            f.at("_Float0") > 1.f && colors.contains("_BaseColor"))
-                        {
-                            auto color = colors.at("_BaseColor");
-                            auto gain = [](float c) { return std::isfinite(c) ? std::clamp(c, 0.f, 4.f) : 1.f; };
-                            item.FabricMode = 31;
-                            item.FabricTint = {gain(color.x), gain(color.y), gain(color.z), 1};
-                        }
-                        else if (item.Translucent && keyword("_DITHERSWITCH_ON") && f.contains("_Translucency") &&
-                            f.at("_Translucency") > 4 && item.FabricResponse.z > .31f)
-                            item.FabricMode = 7;
-                        else if (item.Translucent && keyword("ALPHAFADEUSESHAPE1_ON"))
-                            item.FabricMode = 8;
-                        else if (keyword("_IRIDESCENT_ON") && f.contains("_NormalBackDirInvert") &&
-                                 f.at("_NormalBackDirInvert") == 0)
-                            item.FabricMode = 9;
-                    }
-                    // 染色面料可在同一透明裁切模式下使用双面绣线或半透缎带。
-                    if (!item.Surface && item.Finish && f.contains("_Mode") && f.at("_Mode") == 0 &&
-                        f.contains("_BlendSCR") && f.at("_BlendSCR") == 5 && f.contains("_BlendDST") &&
-                        f.contains("_DitherSwitch") && f.at("_DitherSwitch") > .5f &&
-                        f.contains("_Cutoff") && f.at("_Cutoff") > 0 && f.contains("_Translucency"))
-                    {
-                        bool ribbon = r->Role == "accessory" && item.Normal && f.at("_BlendDST") == 11 &&
-                                      f.at("_Translucency") == 1 && !f.contains("_AlphaEx");
-                        bool embroidery = r->Role == "clothes" && f.at("_BlendDST") == 10 &&
-                                          f.at("_Translucency") > 0 && f.at("_Cutoff") < .2f &&
-                                          f.contains("_AlphaEx") && f.at("_AlphaEx") < 0;
-                        if (ribbon || embroidery)
-                            item.FabricMode = 35;
-                    }
-                    if (r->Role == "clothes" && item.Translucent && f.contains("IndependentSheerKnit"))
-                        item.FabricMode = f.contains("IndependentDyeOpacity") ? 26.f : 25.f;
-                    if (r->Role == "accessory" && f.contains("IndependentPile") && !f.contains("IndependentCutoff"))
-                    {
-                        item.FabricMode = 10;
-                        item.Translucent = false;
-                    }
-                    if (auto light = f.find("IndependentGlow"); light != f.end())
-                    {
-                        item.Translucent = item.Glow = true;
-                        item.FabricResponse.w = light->second;
-                        if (f.contains("_UseFresnel") && f.at("_UseFresnel") > 0)
-                        {
-                            auto parameter = [&](const char *key)
-                            {
-                                auto it = f.find(key);
-                                return it != f.end() && std::isfinite(it->second) ? it->second : 1.f;
-                            };
-                            item.Flow.y = std::clamp(parameter("_Fresnel"), .05f, 16.f);
-                            item.Flow.z = std::clamp(parameter("_FresnelEmission"), 0.f, 8.f);
-                            if (r->Role == "clothes" && r->Slot == 1)
-                                item.FabricMode = 20;
-                        }
-                    }
-                    if (r->Role == "accessory")
-                    {
-                        if (f.contains("_ReflectStrength") || f.contains("_ReflectInt"))
-                            item.FabricMode = 21;
-                        else if (r->Part && r->Part->Parameters.String("parentKey") == "N_Back" &&
-                                 item.Normal && item.Finish && !item.Surface && item.FabricResponse.z > 1.9f &&
-                                 f.contains("_Mode") && f.at("_Mode") == 3 &&
-                                 f.contains("_Translucency") && f.at("_Translucency") == 0)
-                            item.FabricMode = 35;
-                        else if (f.contains("_IriBrightness") && f.contains("IndependentCutoff") && r->Part &&
-                                 r->Part->Parameters.String("parentKey") == "N_Head_top")
-                            item.FabricMode = 22;
-                        else if (r->Part && item.Finish && !item.Surface && !item.Normal && !item.Translucent &&
-                                 std::find(flags.begin(), flags.end(), "_NOTUSETEXSPECULAR_ON") != flags.end())
-                        {
-                            auto parent = r->Part->Parameters.String("parentKey");
-                            if (parent.starts_with("N_Earring"))
-                                item.FabricMode = 23;
-                            else if (parent.starts_with("N_Hair_twin"))
-                                item.FabricMode = 24;
-                        }
-                    }
-                    if (item.Surface && item.Finish && f.contains("IndependentDyeRegions") &&
-                        (r->Role == "clothes" || r->Role == "accessory"))
-                    {
-                        if (f.contains("IndependentCoatedFabric"))
-                        {
-                            item.FabricMode = 32;
-                            item.NormalScale *= 1.45f;
-                        }
-                        else if (f.contains("IndependentStudioSurface"))
-                        {
-                            item.FabricMode = 33;
-                            item.Translucent = true;
-                        }
-                    }
-                    if (item.FabricMode == 0 && item.Normal && item.Finish && !item.Inlay &&
-                        f.contains("IndependentEncodedNormalY") && f.contains("_Mode") && f.at("_Mode") == 0 &&
-                        f.contains("_AlphaEx") && f.at("_AlphaEx") == 1 && f.contains("_DitherSwitch") &&
-                        f.at("_DitherSwitch") == 0 && f.contains("_Translucency"))
-                    {
-                        if (r->Role == "clothes" && item.Surface && !item.MetallicMap && !item.SurfaceChannels &&
-                            f.at("_Translucency") == 4)
-                            item.FabricMode = 36;
-                        else if (r->Role == "accessory" && !item.Surface && item.FinishParams.x >= 2 &&
-                                 f.at("_Translucency") == 1)
-                            item.FabricMode = 37;
-                        else if (r->Role == "clothes" && r->Slot == 7 && !item.Surface && item.FinishParams.x >= 2 &&
-                                 f.at("_Translucency") == 4)
-                            item.FabricMode = 38;
-                    }
-                    if (item.FabricMode == 0 && item.Normal && item.Finish && !item.Surface &&
-                        (r->Role == "clothes" || r->Role == "accessory") && f.contains("IndependentWoven"))
-                    {
-                        item.FabricMode = 39;
-                        item.NormalScale = .811f;
-                        item.FabricTint.w = r->Role == "clothes" && r->Slot == 7 ? 1.f : 0.f;
-                        if (auto it = f.find("_OcculusionStrength");
-                            it != f.end() && !f.contains("_OcclusionStrength") && std::isfinite(it->second))
-                            item.Emission.w = std::clamp(it->second, 0.f, 1.f);
-                    }
-                    if (item.FabricMode == 0 && r->Role == "accessory" && r->Part && item.Normal && item.Finish &&
-                        !item.Surface && f.contains("IndependentEncodedNormalY") && f.contains("IndependentUndyed") &&
-                        f.contains("_Metallic") && f.at("_Metallic") > .85f &&
-                        r->Part->Parameters.String("parentKey") == "N_Head")
-                        item.FabricMode = 41;
-                    if (Head && r->Brim && item.FabricMode == 0 && item.Normal && !item.Surface && !item.Finish &&
-                        r->Materials.front()->Textures.contains("_DetailGlossMap") && f.contains("_OcculusionStrength") &&
-                        f.contains("IndependentUndyed") && f.contains("_DetailNormalMapScale"))
-                    {
-                        item.FabricMode = 40;
-                        item.NormalScale = .78f;
-                    }
-                    item.ArmVeil = r->Role == "accessory" && r->Part && item.Translucent && !item.Glow &&
-                                   f.contains("IndependentVeil") && f.contains("_Metallic") && f.at("_Metallic") > .75f &&
-                                   r->Part->Parameters.String("parentKey").starts_with("N_Arm");
-                }
-                if (r->Role == "hair" && !r->Materials.empty())
-                {
-                    auto &f = r->Materials.front()->Floats;
-                    if (auto locks = f.find("IndependentLocks"); locks != f.end())
-                        item.Locks = locks->second;
-                }
+                if (r->EmissiveMap && !r->GlowLayer && !r->Materials.empty() &&
+                    !r->Materials.front()->Floats.contains("IndependentGlow"))
+                    item.GlowMask = upload(r->EmissiveMap, true);
+                static_cast<independent::MaterialState &>(item) = independent::ResolveMaterial(
+                    *r, {bool(item.Normal), bool(item.Surface), bool(item.Finish), bool(item.Reflection),
+                         bool(item.Refraction), bool(item.GlowMask)}, Head != nullptr);
                 item.Skinned = r->Source.Skinned && !m.BindPoses.empty();
                 if (item.Skinned && (m.BindPoses.size() > 128 || r->Bones.size() != m.BindPoses.size()))
                     throw std::runtime_error("独立模型骨骼数量不符");
@@ -949,13 +683,43 @@ namespace hs2
                         hanging[j] = r->Bones[j] && r->Bones[j]->Name.starts_with("N_Sleeve_");
                 const bool filtered = item.StrandHighlight > 0 && item.StrandResponse.x > 0 &&
                                       item.StrandResponse.y < .5f && item.StrandMap.w == 0 && item.StrandMap.y >= 0;
-                item.ShadeStrands = (filtered || (r->Role == "hair" && item.StrandMap.y > 0)) &&
+                item.ShadeStrands = (filtered || item.HairBayer.x > 0 || (r->Role == "hair" && item.StrandMap.y > 0)) &&
                                     !item.Ornament && item.Locks == 0 && (m.BlendShapes.empty() || r->Role == "hair");
+                item.OrderTriangles = item.Translucent && !item.Glow && r->Role != "face" &&
+                                      independent::TransparentTriangles::Supported(m);
+                // 同一份大骨架也可能用于衣服和头饰，只统计真正有权重的头部关节。
+                auto onHead = [&](const NativeSceneNode *node)
+                {
+                    for (; node; node = node->Parent())
+                        if (node == Head)
+                            return true;
+                    return false;
+                };
+                bool ornament = Head && (r->Role == "accessory" || item.Ornament) && !r->Brim &&
+                                !item.Glow && !item.Translucent &&
+                                !r->Materials.front()->Floats.contains("IndependentHair");
+                std::array<bool, 128> headBones{};
+                if (ornament && item.Skinned)
+                    for (size_t j = 0; j < r->Bones.size(); ++j)
+                        headBones[j] = onHead(r->Bones[j]);
+                double headWeight = 0;
                 item.Data.resize(m.VertexCount);
                 for (int i = 0; i < m.VertexCount; i++)
                 {
                     auto &v = item.Data[i];
                     v.UV = {m.Read(4, i, 0), m.Read(4, i, 1)};
+                    if (r->Role == "head")
+                    {
+                        float along = std::abs(v.UV.y * 1024.f - 529);
+                        float u = v.UV.x * 1024.f;
+                        if (along > 10 && along < 65 && u > 832 && u < 856)
+                        {
+                            float arch = std::max(0.f, 1.f - std::abs(along - 36) / 27.f);
+                            float unfold = std::clamp((u - 832) / 20, 0.f, 1.f);
+                            float edge = std::clamp((856 - u) / 2.8f, 0.f, 1.f);
+                            item.Eyelids.emplace_back(i, .0073f * unfold * unfold * edge * std::sqrt(arch));
+                        }
+                    }
                     if (!item.Skinned)
                         v.Weights[0] = 1;
                     else
@@ -969,6 +733,8 @@ namespace hs2
                                 throw std::runtime_error("独立模型蒙皮索引无效");
                             v.Weights[j] = w;
                             v.Indices[j] = static_cast<uint32_t>(index);
+                            if (headBones[v.Indices[j]])
+                                headWeight += w;
                             if (hanging[v.Indices[j]])
                                 v.Drape += w;
                         }
@@ -981,12 +747,17 @@ namespace hs2
                 }
                 item.Vertices = g.CreateBuffer(UINT(sizeof(Vertex) * m.VertexCount), D3D11_BIND_VERTEX_BUFFER);
                 item.UpdateShapes(g);
-                if (m.BlendShapes.empty())
+                if (m.BlendShapes.empty() && !item.OrderTriangles)
                     std::vector<Vertex>{}.swap(item.Data);
                 item.Indices = g.CreateBuffer(UINT(m.IndexBytes.size()), D3D11_BIND_INDEX_BUFFER, m.IndexBytes.data());
-                item.Headwear = Head && r->Brim && r->ShadowCasting != 0 && !item.Glow && !item.Translucent;
+                // 可见性和投影开关在 Draw 中逐帧读取。创建资源时保留暂时关闭阴影的几何。
+                item.Headwear = Head && r->Brim && !item.Glow && !item.Translucent;
+                item.HeadOrnament = ornament && (item.Skinned ? headWeight > .5 * m.VertexCount : onHead(r->Node));
+                item.CastStrands = !item.Ornament && !item.Glow &&
+                                   (r->Role == "hair" || r->Materials.front()->Floats.contains("IndependentHair"));
                 Items.push_back(std::move(item));
             }
+            FiberLighting();
             if (std::any_of(Items.begin(), Items.end(), [](const Item &item) { return item.Headwear; }))
                 ShadowMap(512, HeadwearDepth, HeadwearView);
             for (auto &item : Items)
@@ -1128,13 +899,34 @@ namespace hs2
         ctx->PSSetConstantBuffers(0, 1, s.Params.GetAddressOf());
         auto projection = camera.Projection(float(width) / height);
         auto vp = MultiplyMatrix(camera.View(), projection);
-        Constants params{s.LightVP, {camera.Position.x, camera.Position.y, camera.Position.z, 1},
-                         {},        {Options.KeyLightMultiplier, 0, float(s.Samples), 0},
-                         s.LightVP, {}};
+        Constants params{};
+        params.Eye = {camera.Position.x, camera.Position.y, camera.Position.z, 1};
+        params.Settings = {Options.KeyLightMultiplier, 0, float(s.Samples), 0};
+        s.CameraLights(camera, params);
         if (s.Head)
         {
             auto center = s.Head->TransformPoint({0, .49f, 0});
             params.Head = {center.x, center.y, center.z, 1};
+            if (s.SkylightDepth && !measureParts)
+            {
+                // 头部附近的顶光遮挡。只让头模和发片遮住环境光，衣服、下巴和鬓发都能接收。
+                using namespace DirectX;
+                auto pivot = XMVectorSet(center.x, center.y - .56f, center.z, 1);
+                auto light = XMVectorAdd(pivot, XMVectorSet(.36f, 2.86f, 6.f, 0));
+                XMStoreFloat4x4(&params.SkylightVP, XMMatrixLookAtRH(light, pivot, XMVectorSet(0, 1, 0, 0)) *
+                                                      XMMatrixOrthographicRH(5.f, 5.f, 12.f, .1f));
+            }
+            if (s.FiberDensity && !measureParts)
+            {
+                using namespace DirectX;
+                auto pivot = XMVectorSet(center.x, center.y - .93f, center.z, 1);
+                auto light = XMVectorAdd(pivot, XMVectorScale(XMLoadFloat4(&params.KeyDirection), 6.5f));
+                auto world = camera.World();
+                XMStoreFloat4x4(&params.FiberVP,
+                                XMMatrixLookAtRH(light, pivot, XMLoadFloat4x4(&world).r[1]) *
+                                    XMMatrixOrthographicRH(5.8f, 5.8f, 13.f, .1f));
+                params.FiberGrid = {float(s.FiberSize), 12.9f, 5.8f / s.FiberSize, s.OrnamentView ? 1.f : 0.f};
+            }
             if (s.HeadwearDepth)
             {
                 // 帽檐遮挡脸部柔光。每帧按头部位置重新投影，眼球、刘海和面部共用同一片阴影。
@@ -1146,10 +938,15 @@ namespace hs2
                 params.Head.w = 2;
             }
         }
-        auto draw = [&](bool shadow, bool translucent = false, bool glow = false, bool headwear = false)
+        enum class Casters { All, Brim, Head, Ornament, FiberFront, FiberDensity };
+        auto draw = [&](bool shadow, bool translucent = false, bool glow = false, Casters casters = Casters::All)
         {
             ctx->VSSetShader(s.VS.Get(), nullptr, 0);
-            ctx->PSSetShader(shadow ? s.DepthPS.Get() : measureParts ? s.CoveragePS.Get() : s.PS.Get(), nullptr, 0);
+            bool strands = casters == Casters::FiberFront || casters == Casters::FiberDensity;
+            auto shader = casters == Casters::FiberFront ? s.FiberFrontPS.Get()
+                          : casters == Casters::FiberDensity ? s.FiberDensityPS.Get()
+                          : shadow ? s.DepthPS.Get() : measureParts ? s.CoveragePS.Get() : s.PS.Get();
+            ctx->PSSetShader(shader, nullptr, 0);
             ctx->IASetInputLayout(s.Layout.Get());
             std::array<Matrix4x4, 128> matrices{};
             bool sorted = translucent && !glow;
@@ -1159,7 +956,11 @@ namespace hs2
             {
                 auto &item = s.Items[sorted ? s.Layers[slot].Index : slot];
                 auto &r = *item.Renderer;
-                if ((headwear && !item.Headwear) || item.Glow != glow || (glow && item.FabricResponse.w <= 0) ||
+                if ((strands && !item.CastStrands) || (casters == Casters::Brim && !item.Headwear) ||
+                    (casters == Casters::Ornament && !item.HeadOrnament) ||
+                    (casters == Casters::Head && r.Role != "head" && r.Role != "hair" &&
+                     !r.Materials.front()->Floats.contains("IndependentHair")) ||
+                    item.Glow != glow || (glow && item.FabricResponse.w <= 0) ||
                     (translucent && !item.Translucent) ||
                     !r.Visible() || (shadow && r.ShadowCasting == 0) ||
                     (!shadow && r.ShadowCasting == 3))
@@ -1184,77 +985,18 @@ namespace hs2
                     params.Tint = {float(label >> 2), float((label >> 1) & 1), float(label & 1), 1};
                 }
                 params.Eye.w = r.ReceiveShadows ? 1.f : 0.f;
-                bool builtin = r.Part && r.Part->Prefab.Bundle == "builtin";
-                params.Settings.y = item.Ornament                                                                 ? 0.f
-                                    : r.Role == "hair" || r.Materials.front()->Floats.contains("IndependentHair") ? 1.f
-                                    : r.Role == "face"                     ? (r.Slot == 0 ? 2.f : 4.f)
-                                    : r.Role == "body" || r.Role == "head" ? 3.f
-                                    : r.Role == "clothes"                  ? (builtin ? 5.f : 6.f)
-                                                                           : 0.f;
                 params.Settings.z = item.Translucent ? (translucent ? -1.f : 0.f) : float(s.Samples);
-                bool dyed = r.Materials.front()->Floats.contains("IndependentHair");
-                params.Settings.w = item.FabricMode > 0                                                  ? item.FabricMode
-                                    : item.Inlay                                                         ? 4.f
-                                    : item.ArmVeil                                                       ? 6.f
-                                    : item.Silk                                                          ? 5.f
-                                    : r.FrontDrape                                                       ? -1.f
-                                    : (r.Role == "head" || (r.Role == "face" && r.Slot == 2)) && builtin ? 2.f
-                                    : r.Materials.front()->Floats.contains("IndependentHosiery")          ? 3.f
-                                    : builtin && !dyed                                                   ? 1.f
-                                                                                                         : 0.f;
-                // 布料和饰品的微表面起伏分别计算。折射材质有独立的法线强度。
-                float relief = item.NormalScale;
-                if (params.Settings.y == 6.f && params.Settings.w != 5.f && params.Settings.w != 38.f &&
-                    params.Settings.w != 39.f)
-                    relief *= .44f;
-                else if (params.Settings.y == 0.f && !item.Reflection && !item.Refraction &&
-                         params.Settings.w != 39.f && params.Settings.w != 40.f)
-                    relief *= .57f;
-                float channels = item.MetallicMap ? 2.f : item.Surface && item.SkinResponse.z == 0 ? 1.f : 0.f;
-                params.Surface = {item.Inlay ? .684f : item.Normal ? relief : 0.f,
-                                  item.SurfaceChannels ? item.SurfaceChannels : channels, item.Gloss, item.Metal};
-                params.Roughness = item.Roughness;
-                params.Finish = item.FinishParams;
-                params.Emission = item.Emission;
-                params.FabricResponse = item.FabricResponse;
-                params.Weave = item.Weave;
-                params.FabricTint = item.FabricTint;
-                params.NailColor = item.NailColor;
-                params.SkinResponse = item.SkinResponse;
-                params.ScalpSpace = item.ScalpSpace;
-                params.Layers = item.Layers;
+                independent::BindMaterial(params, r, item, {bool(item.StrandDetail), bool(item.StrandOcclusion),
+                    bool(item.ClothDetail[0]), bool(item.ClothDetail[1]), bool(item.ClothMask)},
+                    s.HighResolution ? .5f : 1.f);
                 params.BindMin = item.BindMin;
                 params.BindMax = item.BindMax;
-                params.StrandDetailUV = r.StrandDetailUV;
-                params.StrandRelief = item.StrandDetail ? r.StrandRelief : Vector4{};
-                params.LipResponse = item.LipResponse;
-                params.HairSpecular = item.HairSpecular;
-                params.StrandResponse = item.StrandResponse;
-                params.StrandMap = item.StrandMap;
-                params.Flow = item.Flow;
-                if (auto &layer = r.GlowLayer)
-                {
-                    auto scroll = [&](Vector4 uv, float x, float y)
-                    {
-                        uv.z += std::fmod(r.MaterialTime * x, 1.f);
-                        uv.w += std::fmod(r.MaterialTime * y, 1.f);
-                        return uv;
-                    };
-                    auto speed = layer->Speed;
-                    params.ColorUV = scroll(layer->ColorUV, speed.x, speed.y);
-                    params.MaskUV = scroll(layer->MaskUV, speed.z, speed.w);
-                    params.Shape = layer->Shape;
-                    params.Shape2 = layer->Shape2;
-                    params.Flow.w = layer->Alpha;
-                }
-                params.Environment = item.Environment;
-                params.Sampling = {s.HighResolution ? .5f : 1.f, item.StrandHighlight,
-                                   float(item.StrandRidges),
-                                   item.Locks};
                 ctx->UpdateSubresource(s.Params.Get(), 0, nullptr, &params, 0, 0);
                 UINT stride = sizeof(Vertex), offset = 0;
                 ctx->IASetVertexBuffers(0, 1, item.Vertices.GetAddressOf(), &stride, &offset);
-                ctx->IASetIndexBuffer(item.Indices.Get(),
+                auto indices = sorted ? item.TransparentIndices(g, s.Transparent, camera.View(), matrices)
+                                      : item.Indices.Get();
+                ctx->IASetIndexBuffer(indices,
                                       r.Mesh->IndexSize == 2 ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT, 0);
                 ctx->PSSetShaderResources(0, 1, item.Texture->View.GetAddressOf());
                 if (!shadow)
@@ -1262,12 +1004,29 @@ namespace hs2
                     ID3D11ShaderResourceView *maps[] = {item.Normal ? item.Normal->View.Get() : nullptr,
                                                         item.Surface ? item.Surface->View.Get() : nullptr};
                     ctx->PSSetShaderResources(2, 2, maps);
+                    if (item.Normal)
+                        ctx->PSSetSamplers(6, 1, item.Normal->Sampler.GetAddressOf());
                     ID3D11ShaderResourceView *detail[] = {item.Finish ? item.Finish->View.Get() : nullptr,
                                                           item.Reflection ? item.Reflection->View.Get() : nullptr,
                                                           item.Refraction ? item.Refraction->View.Get() : nullptr,
                                                           item.GlowMask ? item.GlowMask->View.Get() : nullptr,
                                                         item.GlowRamp ? item.GlowRamp->View.Get() : nullptr};
                     ctx->PSSetShaderResources(6, UINT(std::size(detail)), detail);
+                    if (r.ClothDetail)
+                    {
+                        ID3D11ShaderResourceView *cloth[] = {item.ClothDetail[0] ? item.ClothDetail[0]->View.Get() : nullptr,
+                                                            item.ClothDetail[1] ? item.ClothDetail[1]->View.Get() : nullptr,
+                                                            item.ClothMask ? item.ClothMask->View.Get() : nullptr};
+                        ctx->PSSetShaderResources(14, UINT(std::size(cloth)), cloth);
+                        for (UINT layer = 0; layer < 2; ++layer)
+                            if (auto &detailMap = item.ClothDetail[layer])
+                                ctx->PSSetSamplers(3 + layer, 1, detailMap->Sampler.GetAddressOf());
+                    }
+                    if (item.StrandOcclusion)
+                    {
+                        ctx->PSSetShaderResources(17, 1, item.StrandOcclusion->View.GetAddressOf());
+                        ctx->PSSetSamplers(5, 1, item.StrandOcclusion->Sampler.GetAddressOf());
+                    }
                     if (item.StrandDetail)
                     {
                         ctx->PSSetShaderResources(12, 1, item.StrandDetail->View.GetAddressOf());
@@ -1291,11 +1050,55 @@ namespace hs2
             ctx->RSSetViewports(1, &localViewport);
             ctx->OMSetRenderTargets(0, nullptr, s.HeadwearDepth.Get());
             params.VP = params.HeadwearVP;
-            draw(true, false, false, true);
+            draw(true, false, false, Casters::Brim);
+        }
+        if (s.SkylightDepth && !measureParts)
+        {
+            ctx->ClearDepthStencilView(s.SkylightDepth.Get(), D3D11_CLEAR_DEPTH, 0, 0);
+            D3D11_VIEWPORT localViewport{0, 0, 768, 768, 0, 1};
+            ctx->RSSetViewports(1, &localViewport);
+            ctx->OMSetRenderTargets(0, nullptr, s.SkylightDepth.Get());
+            params.VP = params.SkylightVP;
+            draw(true, false, false, Casters::Head);
+        }
+        if (s.FiberDensity && !measureParts)
+        {
+            constexpr float clear[4]{};
+            D3D11_VIEWPORT grid{0, 0, float(s.FiberSize), float(s.FiberSize), 0, 1};
+            ctx->RSSetViewports(1, &grid);
+            params.VP = params.FiberVP;
+            if (s.OrnamentDepth)
+            {
+                ctx->ClearDepthStencilView(s.OrnamentDepth.Get(), D3D11_CLEAR_DEPTH, 0, 0);
+                ctx->OMSetRenderTargets(0, nullptr, s.OrnamentDepth.Get());
+                draw(true, false, false, Casters::Ornament);
+            }
+            ctx->ClearDepthStencilView(s.FiberDepth.Get(), D3D11_CLEAR_DEPTH, 0, 0);
+            ctx->OMSetRenderTargets(0, nullptr, s.FiberDepth.Get());
+            draw(true, false, false, Casters::FiberFront);
+            ctx->ClearRenderTargetView(s.FiberDensity->Target.Get(), clear);
+            ID3D11RenderTargetView *targets[]{s.FiberDensity->Target.Get(), nullptr};
+            if (s.FiberAbsorption)
+            {
+                targets[1] = s.FiberAbsorption->Target.Get();
+                ctx->ClearRenderTargetView(targets[1], clear);
+            }
+            ctx->OMSetRenderTargets(s.FiberAbsorption ? 2 : 1, targets, nullptr);
+            ctx->OMSetBlendState(s.Accumulate.Get(), nullptr, 0xffffffff);
+            ctx->PSSetShaderResources(18, 1, s.FiberView.GetAddressOf());
+            draw(true, false, false, Casters::FiberDensity);
+            ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff);
         }
         D3D11_VIEWPORT viewport{0, 0, float(width), float(height), 0, 1};
         ctx->RSSetViewports(1, &viewport);
         ctx->OMSetRenderTargets(1, s.ColorTarget.GetAddressOf(), s.DepthTarget.Get());
+        if (s.FiberDensity && !measureParts)
+        {
+            ctx->PSSetShaderResources(19, 1, s.FiberDensity->View.GetAddressOf());
+            ctx->PSSetShaderResources(20, 1, s.OrnamentView.GetAddressOf());
+            ID3D11ShaderResourceView *absorption = s.FiberAbsorption ? s.FiberAbsorption->View.Get() : nullptr;
+            ctx->PSSetShaderResources(21, 1, &absorption);
+        }
         if (Options.UseGameBackground && !measureParts)
         {
             params.VP = InverseMatrix(vp);
@@ -1310,6 +1113,7 @@ namespace hs2
         ctx->OMSetBlendState(s.Samples > 1 ? s.Coverage.Get() : nullptr, nullptr, 0xffffffff);
         ctx->PSSetShaderResources(1, 1, s.ShadowView.GetAddressOf());
         ctx->PSSetShaderResources(11, 1, s.HeadwearView.GetAddressOf());
+        ctx->PSSetShaderResources(13, 1, s.SkylightView.GetAddressOf());
         ctx->PSSetSamplers(1, 1, s.ShadowSampler.GetAddressOf());
         draw(false);
         ctx->OMSetDepthStencilState(s.ReadOnlyDepth.Get(), 0);
@@ -1329,7 +1133,7 @@ namespace hs2
         ctx->PSSetShaderResources(s.Samples > 1 ? 4 : 5, 1, s.DepthView.GetAddressOf());
         if (!measureParts)
             ctx->Draw(3, 0);
-        ID3D11ShaderResourceView *empty[13]{};
+        ID3D11ShaderResourceView *empty[22]{};
         ctx->PSSetShaderResources(0, UINT(std::size(empty)), empty);
         ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff);
         ctx->OMSetRenderTargets(0, nullptr, nullptr);

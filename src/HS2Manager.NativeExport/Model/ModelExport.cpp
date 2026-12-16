@@ -235,6 +235,8 @@ namespace hs2
                 {
                     CheckCancelled(cancellation);
                     auto card = source.Draft ? source.Card : CardParser().Parse(Path(source.Card.Path), cancellation);
+                    if (!source.Draft && !source.Card.Hash.empty() && source.Card.Hash != card.Hash)
+                        throw std::runtime_error("人物卡已变更，请刷新后重新导出。");
                     card.Id = source.Card.Id;
                     if (!source.Draft && card.Status != CardStatus::Valid)
                         throw std::runtime_error("不是有效人物卡：" + card.Error);
@@ -258,7 +260,8 @@ namespace hs2
                     fs::create_directories(intermediate);
                     GraphicsDevice graphics;
                     auto result = ExportNativeCharacter(graphics, *prepared.Scene, *prepared.Assets, bridge,
-                                                        intermediate, source.Revision, stageProgress, cancellation);
+                                                        intermediate, source.Revision, stageProgress, cancellation,
+                                                        prepared.Resources);
                     auto sceneWarnings =
                         ExportNativeScene(graphics, *prepared.Scene, *prepared.Assets, intermediate, options.View,
                                           options.Target != ModelExportTarget::GenericFbx, stageProgress, cancellation);
@@ -282,6 +285,14 @@ namespace hs2
                         if (file.is_regular_file() && file.path().extension() == L".py")
                             throw std::runtime_error("交付包不应包含转换脚本。");
                     }
+                    // 导出包可能被转交他人。保留包文件名与逻辑路径，不写入用户的本地绝对路径。
+                    for (auto &r : prepared.Resources)
+                    {
+                        r.Archive = Utf8(Path(r.Archive).filename());
+                        r.Provider = Utf8(Path(r.Provider).filename());
+                        r.TextureProvider = Utf8(Path(r.TextureProvider).filename());
+                    }
+                    WriteJson(staging / "resources.json", prepared.Resources);
                     WriteJson(staging / "model-result.json", result);
                     auto state =
                         result.at("Issues").empty() ? ModelExportStatus::Complete : ModelExportStatus::Incomplete;

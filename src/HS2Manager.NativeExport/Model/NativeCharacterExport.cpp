@@ -1,4 +1,4 @@
-#include "Images/ImageFiles.h"
+#include "Baking/IndependentPbrBake.h"
 #include "Model/ModelExportInternal.h"
 #include "Fbx/FbxScene.h"
 #include "Baking/NativePbrBake.h"
@@ -148,7 +148,8 @@ namespace hs2
 
     Json ExportNativeCharacter(GraphicsDevice &graphics, NativeCharacterScene &source, NativeGpuAssetStore &assets,
                                const fs::path &bridge, const fs::path &directory, std::int64_t revision,
-                               Progress progress, std::stop_token cancellation)
+                               Progress progress, std::stop_token cancellation,
+                               std::span<const ResourceResolution> resources)
     {
         graphics.VerifyThread();
         CheckCancelled(cancellation);
@@ -158,7 +159,10 @@ namespace hs2
         std::unique_ptr<GpuCharacterAppearance> appearance;
         std::unique_ptr<NativePbrMaterialExporter> materials;
         Json builtin = Json::array();
-        if (!source.Definition->Standalone)
+        std::unique_ptr<IndependentPbrBake> standalone;
+        if (source.Definition->Standalone)
+            standalone = std::make_unique<IndependentPbrBake>(graphics, directory, source.Bones.contains("cf_J_Head"));
+        else
         {
             composer = std::make_unique<GpuMaterialComposer>(graphics, assets, *source.Definition);
             appearance = std::make_unique<GpuCharacterAppearance>(source, *composer);
@@ -347,6 +351,7 @@ namespace hs2
                         colors.push_back(mesh.Read(3, v, c));
                 target.Colors(output, colors);
             }
+            Json independentMaterial;
             std::set<int> used;
             int submeshIndex = 0;
             for (auto &submesh : mesh.Submeshes)
@@ -357,51 +362,13 @@ namespace hs2
                 if (progress)
                     progress({materialNumber, 0, "烘焙材质 · " + renderer->Node->Name});
                 auto id = "Material_" + std::to_string(++materialNumber);
-                if (source.Definition->Standalone)
+                if (standalone)
                 {
-                    if (!renderer->Diffuse)
-                        throw std::runtime_error("独立模型缺少材质贴图");
-                    auto &tex = *renderer->Diffuse;
-                    auto pixels = tex.Bytes;
-                    auto color = renderer->Materials.front()->Colors.at("_Color");
-                    auto path = "Textures/" + id + ".png";
-                    fs::create_directories(directory / "Textures");
-                    for (size_t i = 0; i < pixels.size(); i += 4)
-                    {
-                        auto red = pixels[i];
-                        pixels[i] = static_cast<uint8_t>(pixels[i + 2] * color.z);
-                        pixels[i + 1] = static_cast<uint8_t>(pixels[i + 1] * color.y);
-                        pixels[i + 2] = static_cast<uint8_t>(red * color.x);
-                    }
-                    SavePng(directory / Path(path), tex.Width, tex.Height, pixels);
-                    material = {{"Id", id},
-                                {"Name", tex.Name},
-                                {"SourceShader", "Independent"},
-                                {"Role", renderer->Role},
-                                {"Kind", renderer->Role == "hair"                               ? "Hair"
-                                         : renderer->Role == "head" || renderer->Role == "body" ? "Skin"
-                                                                                                : "Surface"},
-                                {"BaseColor", path},
-                                {"Emission", ""},
-                                {"HairStreakMask", ""},
-                                {"AlphaMode", "Mask"},
-                                {"AlphaCutoff", .36},
-                                {"DoubleSided", true},
-                                {"BaseColorSpace", "sRGB"},
-                                {"DataColorSpace", "Linear"},
-                                {"NormalConvention", "OpenGL +Y"},
-                                {"HairExtraGloss", 0},
-                                {"HairStreakStrength", 0},
-                                {"HairStreakUv", 1},
-                                {"HairStreakColor", {1, 1, 1, 1}}};
-                    for (std::string mapName : {"Normal", "Metallic", "Roughness", "Occlusion"})
-                    {
-                        std::uint8_t value = mapName == "Roughness" ? 165 : mapName == "Metallic" ? 0 : 255;
-                        auto relative = "Textures/" + id + "_" + mapName + ".png";
-                        SavePng(directory / Path(relative), 1, 1,
-                                mapName == "Normal" ? Bytes{255, 128, 128, 255} : Bytes{value, value, value, 255});
-                        material[mapName] = relative;
-                    }
+                    // 独立绘制器的所有几何分段共用已合成材质。FBX 每个分段保留自己的槽位编号。
+                    if (independentMaterial.is_null())
+                        independentMaterial = standalone->Bake(*renderer, id, cancellation);
+                    material = independentMaterial;
+                    material["Id"] = id;
                     builtin.push_back(material);
                 }
                 else
@@ -555,9 +522,11 @@ namespace hs2
         std::set<std::string> warnings,
             issues(source.Definition->Diagnostics.begin(), source.Definition->Diagnostics.end());
         issues.insert(source.Diagnostics.begin(), source.Diagnostics.end());
+        bool materialsComplete = true;
         if (materials)
         {
             materials->Save();
+            materialsComplete = materials->Issues.empty() && composer->SourceReferenceDiagnostics.empty();
             warnings.insert(materials->Warnings.begin(), materials->Warnings.end());
             issues.insert(composer->SourceReferenceDiagnostics.begin(), composer->SourceReferenceDiagnostics.end());
             issues.insert(materials->Issues.begin(), materials->Issues.end());
@@ -565,14 +534,45 @@ namespace hs2
         else
         {
             WriteJson(directory / "materials.json", {{"SchemaVersion", 3}, {"Materials", builtin}});
-            warnings.insert("导出采用独立角色网格、骨架和近似材质。");
+            // 例如“已适配骨骼调整”是处理记录。按统一的逐项判断区分真正缺件与已生效的近似效果。
+            if (!resources.empty())
+            {
+                warnings.swap(issues);
+                for (const auto &ref : resources)
+                {
+                    if (ref.Display == ResourceDisplay::Hidden || ref.Display == ResourceDisplay::Inactive ||
+                        ref.Display == ResourceDisplay::Covered)
+                        continue;
+                    auto label = ref.Original.Property + " · " + ref.Label();
+                    if (!ref.Original.Guid.empty())
+                        label += " · " + ref.Original.Guid;
+                    if (!ref.Reason.empty())
+                        label += " · " + ref.Reason;
+                    if (!ref.Substitute.empty())
+                        label += " · " + ref.Substitute;
+                    if (ref.Missing() || ref.State == ResourceState::Unsupported ||
+                        ref.State == ResourceState::UnsupportedPlugin || ref.Display == ResourceDisplay::NotShown ||
+                        ref.Display == ResourceDisplay::Partial)
+                    {
+                        issues.insert(label);
+                        if (ref.State == ResourceState::IncompleteMaterial || ref.Role == "texture")
+                            materialsComplete = false;
+                    }
+                    else if (ref.Display == ResourceDisplay::Substitute || !ref.FallbackTextures.empty())
+                        warnings.insert(label);
+                }
+            }
+            materialsComplete &= standalone->Issues.empty();
+            warnings.insert("导出采用独立角色网格和骨架。通用 PBR 近似眼球折射、发丝反射、透光及皮肤散射。");
+            warnings.insert(standalone->Warnings.begin(), standalone->Warnings.end());
+            issues.insert(standalone->Issues.begin(), standalone->Issues.end());
         }
         result["Warnings"] = warnings;
         result["Issues"] = issues;
         WriteJson(directory / "geometry-validation.json", {{"Result", result},
                                                            {"Reopened", Summary(reopened)},
                                                            {"GeometryReopened", true},
-                                                           {"MaterialsComplete", true}});
+                                                           {"MaterialsComplete", materialsComplete}});
         WriteJson(directory / Path("骨骼映射.json"), {{"SchemaVersion", 1}, {"Bones", maps}});
         WriteJson(directory / "model-result.json", result);
         TextFile(

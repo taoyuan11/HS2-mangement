@@ -1,5 +1,6 @@
 #include "Character/CharacterCatalog.h"
 #include "Editor/NativeEditor.h"
+#include "Preview/TemporaryPreviewSession.h"
 #include "CreationService.h"
 #include "PostProcessing/NativeFullscreenPass.h"
 #include <cstring>
@@ -17,6 +18,16 @@ namespace hs2::ui
         std::mutex Gate;
         std::unique_ptr<CharacterCatalog> Catalog;
         fs::path Game, Data, Tpk;
+
+        void Load(const CardRecord &card, std::stop_token token)
+        {
+            if (!Catalog)
+            {
+                auto resources = TemporaryPreviewSession::CardResources(card, Game, Data, {}, token);
+                Catalog = std::make_unique<CharacterCatalog>(Game, resources ? resources->Data : Data, Tpk, resources);
+            }
+            Catalog->Load({}, token);
+        }
     };
 
     fire_and_forget NativeEditor::LoadInformationChoices()
@@ -90,6 +101,7 @@ namespace hs2::ui
                 state->Data = owner->dataDirectory_;
                 state->Tpk = ExecutableDirectory() / L"classdata.tpk";
                 auto document = session_.Document;
+                auto card = session_.Card;
                 auto path = field.Path.substr(0, field.Path.size() - 4) + "id";
                 std::optional<CharacterDocument> changed;
                 std::string error;
@@ -105,9 +117,7 @@ namespace hs2::ui
                 try
                 {
                     std::lock_guard guard(state->Gate);
-                    if (!state->Catalog)
-                        state->Catalog = std::make_unique<CharacterCatalog>(state->Game, state->Data, state->Tpk);
-                    state->Catalog->Load({}, token);
+                    state->Load(card, token);
                     auto entries = state->Catalog->Query(category, {}, 1);
                     auto initial = std::find_if(entries.begin(), entries.end(),
                                                 [](auto const &e)
@@ -177,6 +187,7 @@ namespace hs2::ui
             state->Data = owner->dataDirectory_;
             state->Tpk = ExecutableDirectory() / L"classdata.tpk";
             auto doc = session_.Document;
+            auto card = session_.Card;
             int category;
             if (field.Kind == CharacterFieldKind::Preset)
                 category = field.Path == "face.moleLayout" ? 6 : 7;
@@ -197,9 +208,7 @@ namespace hs2::ui
             {
                 std::lock_guard guard(state->Gate);
                 CheckCancelled(token);
-                if (!state->Catalog)
-                    state->Catalog = std::make_unique<CharacterCatalog>(state->Game, state->Data, state->Tpk);
-                state->Catalog->Load({}, token);
+                state->Load(card, token);
                 entries = state->Catalog->Query(category);
                 if (field.Kind != CharacterFieldKind::Preset)
                     current = state->Catalog->Selected(doc, field.Path);

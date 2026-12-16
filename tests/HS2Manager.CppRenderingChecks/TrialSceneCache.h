@@ -156,6 +156,20 @@ namespace hs2::trial
                 p = std::make_shared<NativeGlowLayer>(std::move(g));
         }
 
+        void Field(std::shared_ptr<const NativeClothDetail> &p)
+        {
+            bool present = bool(p);
+            Field(present);
+            if (!present)
+                return;
+            auto detail = p ? *p : NativeClothDetail{};
+            for (auto &layer : detail.Layers)
+                Fields(layer.Map, layer.UV, layer.Relief, layer.Response);
+            Fields(detail.Mask, detail.MaskUV);
+            if constexpr (Loading)
+                p = std::make_shared<NativeClothDetail>(std::move(detail));
+        }
+
         void Part(CharacterPart &p)
         {
             // Only independent material inputs. Do not archive the document, plugins or archive identifiers.
@@ -201,7 +215,8 @@ namespace hs2::trial
             if constexpr (Loading)
                 r.Mesh = std::make_shared<GpuMeshData>();
             Fields(*r.Mesh, r.Diffuse, r.NormalMap, r.SurfaceMap, r.FinishMap, r.ReflectionCube,
-                   r.RefractionCube, r.GlowLayer, r.StrandDetail, r.StrandDetailUV, r.StrandRelief);
+                   r.RefractionCube, r.GlowLayer, r.StrandDetail, r.StrandDetailUV, r.StrandRelief,
+                   r.EmissiveMap, r.StrandOcclusion, r.StrandOcclusionUV, r.ClothDetail);
             auto n = Count(r.Materials.size(), 1024);
             for (size_t i = 0; i < n; ++i)
             {
@@ -253,7 +268,8 @@ namespace hs2::trial
             }
             if constexpr (Loading)
             {
-                Check(File.tellg() == fs::file_size(file));
+                auto end = static_cast<std::streamoff>(File.tellg());
+                Check(end >= 0 && static_cast<uintmax_t>(end) == fs::file_size(file));
                 scene.Definition = std::make_shared<CharacterDefinition>();
                 scene.Definition->Standalone = true;
             }
@@ -281,8 +297,9 @@ namespace hs2::trial
             if (Folder.empty() || !context.PackageOnly)
                 return {};
             Json sources = Json::array({Key, hash, time});
+            sources.push_back({context.Index.HairSubstitute, context.Index.MigrationEnabled});
             for (auto &mod : context.Index.Files)
-                sources.push_back({mod.Path, mod.Size, mod.ModifiedUtcTicks});
+                sources.push_back({mod.Path, mod.Size, mod.ModifiedUtcTicks, context.Index.Priority(Path(mod.Path))});
             for (auto &[relative, file] : context.Files)
                 sources.push_back({relative, Utf8(file), fs::file_size(file), ModifiedTicks(file)});
             auto key = Sha256(Json::to_msgpack(sources));

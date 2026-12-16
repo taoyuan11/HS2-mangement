@@ -1,6 +1,7 @@
 #pragma once
 #include "Character/CharacterDefinition.h"
 #include "Common/Core.h"
+#include "Mods/ModAssets.h"
 #include "Preview/PreviewResourceContext.h"
 #include <map>
 
@@ -32,11 +33,15 @@ namespace hs2
         Parameter Uncensor, PushUp;
         std::vector<ExtraCharacterAccessory> Accessories;
         std::map<int, CharacterAccessoryControl> AccessoryControls;
+        std::vector<ResourceResolution> PluginRecords;
     };
 
     CharacterExtensionState ReadCharacterExtensions(const CharacterDocument &document, CharacterDefinition &definition,
                                                     const fs::path &dataCache, const fs::path &game,
                                                     std::stop_token cancellation = {}, PreviewResources resources = {});
+    void PrepareIndependentAccessoryVisibility(CharacterDefinition &definition, const CharacterExtensionState &state);
+    void DescribeIndependentEffects(const CharacterDefinition &definition, CharacterExtensionState &state,
+                                    size_t missingBones, bool fittedGarments, size_t referenceCount);
     void ApplyCharacterPushUp(CharacterDefinition &definition, const CharacterExtensionState &state,
                               std::span<const std::uint8_t> bodyAnimation, bool braWorn, bool topWorn);
     void PrepareCharacterClothingStates(CharacterDefinition &definition, const CharacterExtensionState &state,

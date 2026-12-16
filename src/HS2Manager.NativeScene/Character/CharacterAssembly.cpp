@@ -686,6 +686,19 @@ namespace hs2
     void ApplyCharacterVisibility(NativeCharacterScene &scene)
     {
         Require(scene.Definition != nullptr, "Character definition is missing.");
+        if (scene.Definition->Standalone)
+        {
+            int mode = scene.Definition->Visibility.Clothing;
+            for (auto &r : scene.Renderers)
+                for (size_t i = 0; i < r->BlendWeights.size() && r->Mesh && i < r->Mesh->BlendShapes.size(); ++i)
+                {
+                    const auto &name = r->Mesh->BlendShapes[i].Name;
+                    if (name == "GarmentFitFull")
+                        r->BlendWeights[i] = mode == 0 ? 100.f : 0.f;
+                    else if (name == "GarmentFitInner")
+                        r->BlendWeights[i] = mode == 1 ? 100.f : 0.f;
+                }
+        }
         for (auto &p : scene.Parts)
         {
             auto &role = p->Definition->Role;

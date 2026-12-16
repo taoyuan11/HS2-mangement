@@ -785,6 +785,12 @@
                                                 Foreground="{ThemeResource MutedBrush}"
                                                 Grid.Column="0"/>
                                         </Grid>
+                                        <Button
+                                            x:Name="CardSupplements"
+                                            Content="为此卡补充素材"
+                                            IsEnabled="{Binding CanPreview}"
+                                            Margin="0,6,0,0"
+                                            ToolTipService.ToolTip="选择 ZIPMOD、MOD ZIP 或清单缺失的 unity3d 资源包"/>
                                         <TextBlock
                                             Text="{Binding DependencySummary}"
                                             TextWrapping="Wrap"
@@ -1047,11 +1053,17 @@
                                         IsEnabled="{Binding CanControlPreview}"
                                         x:Name="ActionMainWindow40"/>
                                     <Button
-                                        Content="侧面"
+                                        Content="左侧"
                                         Tag="90"
                                         Style="{StaticResource QuietButton}"
                                         IsEnabled="{Binding CanControlPreview}"
                                         x:Name="ActionMainWindow41"/>
+                                    <Button
+                                        Content="右侧"
+                                        Tag="-90"
+                                        Style="{StaticResource QuietButton}"
+                                        IsEnabled="{Binding CanControlPreview}"
+                                        x:Name="MainWindowOppositeSide"/>
                                     <Button
                                         Content="背面"
                                         Tag="180"
@@ -1124,6 +1136,25 @@
                                 </StackPanel>
                             </Grid>
                         </Border>
+                        <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,0,0,4">
+                            <Button x:Name="PreviewSupplements"
+                                    Content="补充素材"
+                                    ToolTipService.ToolTip="为当前人物匹配 MOD 或资源包。临时预览时仅本次有效。"
+                                    Style="{StaticResource QuietButton}"
+                                    IsEnabled="{Binding IsIdle}"/>
+                            <Button x:Name="FallbackHair"
+                                    Content="替代发型"
+                                    Style="{StaticResource QuietButton}"
+                                    IsEnabled="{Binding CanControlPreview}"/>
+                        </StackPanel>
+                        <Button x:Name="ImportPreviewCard"
+                                Content="将此卡与当前素材导入资料库"
+                                ToolTipService.ToolTip="复制当前人物卡、配套 MOD、补充素材和替代发型选择，保留原文件。"
+                                Style="{StaticResource QuietButton}"
+                                Margin="0,2,0,6"
+                                HorizontalAlignment="Stretch"
+                                Visibility="{Binding IsTemporaryPreview, Converter={StaticResource BoolVisible}}"
+                                IsEnabled="{Binding CanControlPreview}"/>
                         <TextBlock
                             Text="{Binding PreviewStatus}"
                             Foreground="{ThemeResource MutedBrush}"
@@ -1138,17 +1169,16 @@
                             TextWrapping="Wrap"
                             Margin="3,0"/>
                         <Expander
-                            Header="预览兼容性说明"
+                            Header="素材诊断与替代明细"
                             HorizontalAlignment="Stretch"
                             HorizontalContentAlignment="Stretch"
                             Visibility="{Binding HasPreviewWarnings, Converter={StaticResource BoolVisible}}"
                             Foreground="{ThemeResource TextBrush}">
-                            <ScrollViewer MaxHeight="90" VerticalScrollBarVisibility="Auto">
-                                <TextBlock
-                                    Text="{Binding PreviewWarnings}"
-                                    FontSize="12"
-                                    TextWrapping="Wrap"
-                                    Margin="6"/>
+                            <ScrollViewer MaxHeight="184" VerticalScrollBarVisibility="Auto">
+                                <StackPanel Margin="6" Spacing="8">
+                                    <TextBlock Text="{Binding PreviewWarnings}" TextWrapping="Wrap" FontSize="12" IsTextSelectionEnabled="True"/>
+                                    <TextBlock Text="{Binding PreviewResources}" TextWrapping="Wrap" FontSize="12" IsTextSelectionEnabled="True"/>
+                                </StackPanel>
                             </ScrollViewer>
                         </Expander>
                     </StackPanel>

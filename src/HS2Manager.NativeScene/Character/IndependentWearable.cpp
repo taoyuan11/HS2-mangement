@@ -1,5 +1,6 @@
 #include "Character/IndependentWearable.h"
 #include "Character/IndependentAppearance.h"
+#include "Character/IndependentHands.h"
 #include "Animation/Animation.h"
 #include <algorithm>
 #include <cmath>
@@ -72,7 +73,8 @@ namespace hs2::independent
 
         // 宽耳罩的中心在耳廓外侧，细长耳坠仍按卡片指定的耳垂挂点装配。
         // 双束发夹则绕发束轴略微外倾，防止底部穿进后发。缩放只参与位置与支点的计算。
-        void FitHeadMount(std::span<Vertex> vertices, std::string_view parent, Vector3 head, float scale)
+        void FitHeadMount(std::span<Vertex> vertices, std::string_view parent, Vector3 head, float scale,
+                          Vector3 mount)
         {
             if (vertices.empty() || !(scale > 0))
                 return;
@@ -92,6 +94,9 @@ namespace hs2::independent
             float side = parent.ends_with("_L") ? -1.f : 1.f;
             auto pivot = head + (clamp ? Vector3{.64f * side, 1.15f, -1.03f} : Vector3{.86f * side, .40f, .174f}) * scale;
             auto offset = clamp ? Vector3{-.067f * side, -.021f, -.038f} : Vector3{-.044f * side, -.031f, -.181f};
+            // 耳罩的支承在耳道，移动耳垂不会改变耳罩中心。
+            if (!clamp)
+                offset += Vector3{.62f * side, .03f, .08f} - mount;
             auto yaw = AngleAxisDegrees((clamp ? 2.65f : 16.3f) * side * weight, {0, 1, 0});
             auto roll = AngleAxisDegrees((clamp ? 9.1f : -1.7f) * side * weight, {0, 0, 1});
             auto tilt = [&](Vector3 p) { return Rotate(roll, Rotate(yaw, p)); };
@@ -103,14 +108,18 @@ namespace hs2::independent
         }
 
         // 对装配后的头饰检查眉线上方的投影宽度。窄发卡、额饰和两侧分离的挂件不遮挡整张脸。
-        bool FitBrim(std::span<Vertex> vertices, Vector3 head, float scale)
+        bool FitBrim(std::span<Vertex> vertices, Vector3 head, float scale, bool requireCrown)
         {
             if (!(scale > 0))
                 return false;
             float left = 0, right = 0, front = 0;
+            std::array<bool, 5> roof{};
             for (const auto &v : vertices)
             {
                 auto p = (v.Position - head) / scale;
+                // 头部中心挂点还包括镂空额饰。帽冠须从左至右覆盖头顶中部。
+                if (p.y > 1.17f && std::abs(p.x) < .5f && std::abs(p.z) < .61f)
+                    roof[std::clamp(int((p.x + .5f) * 5), 0, 4)] = true;
                 if (p.y > .18f && p.y < 1.32f && p.z > 1.20f)
                 {
                     left = std::max(left, -p.x);
@@ -119,6 +128,8 @@ namespace hs2::independent
                         front = std::max(front, p.z);
                 }
             }
+            if (requireCrown && std::count(roof.begin(), roof.end(), true) < 4)
+                return false;
             float weight = Ramp(std::min(left, right), .30f, .47f) * Ramp(front, 1.24f, 1.52f);
             if (weight <= 0)
                 return false;
@@ -474,6 +485,107 @@ namespace hs2::independent
 
             std::array<Drop, 2> Drops{};
             PalmFrame Glove{};
+            // 指套有时只包含一到两节骨骼，仍可依靠近端导向，不能把不存在的指节当作原点。
+            struct Digit
+            {
+                int Finger = -1, Link = -1;
+                Vector3 Pivot{};
+            };
+            std::vector<Digit> Digits;
+            std::array<std::array<std::array<Vector3, 3>, 5>, 2> Knuckles{};
+
+            void AddKnuckle(size_t index, std::string_view name, Vector3 pivot)
+            {
+                if (!name.starts_with("cf_J_Hand_") && !name.starts_with("cm_J_Hand_"))
+                    return;
+                name.remove_prefix(10);
+                if (name.size() < 5 || name[name.size() - 4] != '0' || name[name.size() - 2] != '_')
+                    return;
+                int link = name[name.size() - 3] - '1';
+                if (link < 0 || link > 2)
+                    return;
+                name.remove_suffix(4);
+                for (int i = 0; i < 5; ++i)
+                    if (name == HandJoints::Names[i])
+                    {
+                        Knuckles[pivot.x < 0][i][link] = pivot;
+                        if (Digits.size() <= index)
+                            Digits.resize(index + 1);
+                        Digits[index] = {i, link, pivot};
+                        return;
+                    }
+            }
+
+            void Fingers(Vertex &v, const GpuMeshData &mesh, int vertex, Vector3 p, Vector3 normal, float units) const
+            {
+                if (Digits.empty() || std::abs(p.x) < Wrist.x + .08f)
+                    return;
+                int side = p.x < 0;
+                const auto &palm = Palms[side];
+                if (palm.Length <= 0)
+                    return;
+                int bone = (side ? Rig::RightArm : Rig::LeftArm) + 2;
+                Vector3 origin = Rest[bone], sign{side ? -1.f : 1.f, 1, 1};
+                Vector3 move{}, shade{};
+                float influence = 0;
+                for (int i = 0; i < 4; ++i)
+                {
+                    float weight = mesh.Read(12, vertex, i), index = mesh.Read(13, vertex, i);
+                    if (!(weight > 0 && weight <= 1 && index >= 0 && index < Digits.size()))
+                        continue;
+                    const auto &d = Digits[size_t(index)];
+                    if (d.Finger < 0 || (d.Pivot.x < 0) != bool(side))
+                        continue;
+                    const auto &bind = Knuckles[side][d.Finger];
+                    const auto &target = palm.Guides[d.Finger];
+                    auto a = d.Pivot * units, b = target[d.Link];
+                    if (LengthSquared(b) < .01f)
+                        continue;
+                    int other = d.Link < 2 && bind[d.Link + 1].x != 0 ? d.Link + 1 : d.Link - 1;
+                    auto from = a - Product(Wrist, sign), to = b;
+                    if (other >= 0 && bind[other].x != 0)
+                    {
+                        from = a - bind[other] * units;
+                        to = b - target[other];
+                    }
+                    float length = Length(from);
+                    if (!(length > .035f && length < 1.5f && LengthSquared(to) > .001f))
+                        continue;
+                    // 只沿指节方向匹配长度。向外保留织物厚度，不让半指手套越过原来的截断位置。
+                    auto axis = from / length;
+                    auto local = p - a;
+                    float scale = std::clamp(Length(to) / length, .69f, 1.42f);
+                    auto turn = FromTo(from, to);
+                    auto radial = local - axis * Dot(local, axis);
+                    float volume = d.Finger == 0 ? 1.22f : 1.12f;
+                    // 外部网格的第三指骨只给出近端。沿上一节的方向估算末节轴，
+                    // 再用独立手模的真实指尖校正。根部渐入，避免半指开口被拉出一段尖角。
+                    if (d.Link == 2 && Dot(local, axis) > 0)
+                    {
+                        auto tip = target[3] - target[2];
+                        float end = Ramp(Dot(local, axis), 0.f, .085f);
+                        if (LengthSquared(tip) > .003f && LengthSquared(tip) < .36f)
+                        {
+                            turn = FromTo(from, Mix(to, tip, end));
+                            float reach = std::clamp(Length(tip) / length, .88f, 1.32f);
+                            scale = std::lerp(scale, reach, end);
+                        }
+                    }
+                    auto offset = Rotate(turn, radial * volume + axis * (scale * Dot(local, axis)));
+                    auto n = Rotate(turn, normal + axis * ((volume / scale - 1) * Dot(normal, axis)));
+                    auto goal = origin + b + offset;
+                    if (LengthSquared(goal - v.Position) > .74f * .74f)
+                        continue;
+                    move += (goal - v.Position) * weight;
+                    shade += (Unit(n, v.Normal) - v.Normal) * weight;
+                    influence += weight;
+                }
+                if (influence <= 0)
+                    return;
+                float amount = 1 / std::max(1.f, influence);
+                v.Position += move * amount;
+                v.Normal = Unit(v.Normal + shade * amount, v.Normal);
+            }
             std::array<bool, 2> Flared{};
             const std::array<PalmFrame, 2> &Palms;
             const std::vector<Vector3> &Rest;
@@ -487,14 +599,15 @@ namespace hs2::independent
                 float bust = 1 + .23f * Slider(body, 1);
                 Rise = .131f + .165f * Slider(body, 2);
                 Ease = .12f + .17f * Slider(body, 1);
-                float hips = 1 + .18f * Slider(body, 22);
+                float hips = 1 + .17f * Slider(body, 21);
+                float depth = 1 + .15f * Slider(body, 22);
                 float width = 1 + .16f * Slider(body, 16);
                 Profile = {{
                     {0, .025f, 1.f, .93f, .58f},
                     {.96f, Rest[10].y, 1.03f, 1.f, Rest[10].z + .412f},
                     {5.64f, Rest[9].y, 1.02f, 1.f, Rest[9].z + .22f},
-                    {9.835f, Rest[8].y + .065f, 1.075f * hips, 1.015f, .39f},
-                    {10.335f, Rest[0].y + .36f, 1.045f * hips, .98f, .337f},
+                    {9.835f, Rest[8].y + .065f, 1.05f * hips, 1.015f * depth, .39f},
+                    {10.335f, Rest[0].y + .36f, 1.023f * hips, .98f * depth, .337f},
                     {11.535f, Rest[1].y - .10f, 1.02f * width, .95f, .353f},
                     {12.635f, Rest[2].y + .15f, 1.025f * width, .99f, .385f},
                     {13.735f, shoulder - .85f, .968f, .91f * bust, .329f},
@@ -825,9 +938,9 @@ namespace hs2::independent
         Move(move, axis, parameters);
         if (!std::isfinite(LengthSquared(move)))
             throw std::runtime_error("耳饰偏移无效");
-        auto target = center + Vector3{side * .828f, -.065f + std::clamp(move.y, -.16f, .39f),
-                                       .047f + std::clamp(move.z, -.16f, .16f)} *
-                                   size;
+        const auto lobe = rig.Earlobes[side < 0 ? 0 : 1];
+        auto target = center + (lobe + Vector3{side * .047f, std::clamp(move.y, -.16f, .39f),
+                                                std::clamp(move.z, -.16f, .16f)}) * size;
         float outside = 0;
         for (int i = 0; i < head.VertexCount; ++i)
             outside = std::max(outside, (head.Read(0, i, 0) - center.x) * side / size);
@@ -989,13 +1102,18 @@ namespace hs2::independent
         for (auto &n : prefab.Nodes)
             nodes_.emplace(n.Id, &n);
         if (role_ == "hair")
-        {
             ReadHairAdjustments(prefab, unlockedHair);
+        if (role_ == "hair" || role_ == "accessory" || role_ == "clothes")
+        {
             // 卡片可按组关闭摆动。只读取本预制件中启用的发束，外部引用的同号节点不能参与计算。
             const auto &saved = parameters.Get("dictBundle");
-            if (!saved.Children.empty() && std::all_of(saved.Children.begin(), saved.Children.end(),
-                                                      [](const auto &group) { return group.Int("noShake"); }))
-                return;
+            spring_.Fixed = parameters.Int("noShake") != 0;
+            if (role_ == "hair" && !saved.Children.empty())
+            {
+                auto disabled = [](const auto &group) { return group.Int("noShake") != 0; };
+                spring_.Fixed |= std::all_of(saved.Children.begin(), saved.Children.end(), disabled);
+                partialMotion_ = !spring_.Fixed && std::any_of(saved.Children.begin(), saved.Children.end(), disabled);
+            }
             std::set<std::int64_t> fixed;
             for (const auto &component : prefab.Components)
             {
@@ -1011,12 +1129,42 @@ namespace hs2::independent
                 auto &data = component.Data;
                 auto &root = data.Get("m_Root");
                 if (component.ClassId != 114 || !data.Has("m_Elasticity") || !data.Has("m_Stiffness") ||
-                    !data.Int("m_Enabled", 1) || root.Int("m_FileID") || !root.Int("m_PathID") ||
-                    !nodes_.contains(root.Int("m_PathID")) || fixed.contains(component.PathId))
+                    root.Int("m_FileID") || !root.Int("m_PathID") || !nodes_.contains(root.Int("m_PathID")))
                     continue;
+                bool enabled = data.Int("m_Enabled", 1) && !fixed.contains(component.PathId);
+                // 保留预制件内部的单独禁用项。整束退回分区摆动时也要尊重禁用的子树。
+                if (role_ == "hair")
+                {
+                    for (auto &child : data.Get("m_Exclusions").Array())
+                        if (!child.Int("m_FileID") && nodes_.contains(child.Int("m_PathID")))
+                            movingRoots_[child.Int("m_PathID")] = false;
+                    auto entry = movingRoots_.try_emplace(root.Int("m_PathID"), enabled).first;
+                    entry->second &= enabled;
+                }
+                if (!enabled || spring_.Fixed)
+                    continue;
+                float damping = data.Float("m_Damping", spring_.Damping);
+                float elasticity = data.Float("m_Elasticity"), stiffness = data.Float("m_Stiffness");
+                if (std::isfinite(damping) && std::isfinite(elasticity) && std::isfinite(stiffness))
+                {
+                    ++spring_.Samples;
+                    auto mean = [&](float current, float value)
+                    {
+                        return std::lerp(current, std::clamp(value, 0.f, 1.f), 1.f / spring_.Samples);
+                    };
+                    spring_.Damping = mean(spring_.Damping, damping);
+                    spring_.Elasticity = mean(spring_.Elasticity, elasticity);
+                    spring_.Stiffness = mean(spring_.Stiffness, stiffness);
+                }
                 float gravity = -data.Get("m_Force").Float("y");
                 if (std::isfinite(gravity))
                     hairPull_ = std::max(hairPull_, Ramp(gravity, .001f, .01f));
+            }
+            if (role_ == "hair" && !movingRoots_.empty())
+            {
+                auto active = [](const auto &entry) { return entry.second; };
+                spring_.Fixed |= std::none_of(movingRoots_.begin(), movingRoots_.end(), active);
+                partialMotion_ |= !spring_.Fixed && !std::all_of(movingRoots_.begin(), movingRoots_.end(), active);
             }
         }
         if (role_ != "clothes")
@@ -1090,6 +1238,47 @@ namespace hs2::independent
     }
 
     // 同一发束下可以有多个被蒙皮引用的子骨。以预制件原姿势为基准，只传递卡内调节造成的差值。
+    std::vector<float> Wearable::SpringWeights(const GpuRendererData &source, const GpuMeshData &mesh) const
+    {
+        if (!partialMotion_ || mesh.VertexCount <= 0 || mesh.VertexCount > 1250000 || source.Bones.size() > 8192)
+            return {};
+        // 重新蒙皮会合并原来的发束骨骼，先从原网格把各顶点的活动权重取出。
+        std::vector<float> mask(size_t(mesh.VertexCount), 0.f);
+        if (!source.Skinned || movingRoots_.empty())
+            return mask;
+        std::vector<bool> moving(source.Bones.size(), false);
+        for (size_t j = 0; j < source.Bones.size(); ++j)
+        {
+            if (source.Bones[j].FileId)
+                continue;
+            auto id = source.Bones[j].PathId;
+            for (int depth = 0; depth < 128 && nodes_.contains(id); ++depth)
+            {
+                auto group = movingRoots_.find(id);
+                if (group != movingRoots_.end())
+                {
+                    moving[j] = group->second;
+                    break;
+                }
+                if (id == root_)
+                    break;
+                id = nodes_.at(id)->ParentId;
+            }
+        }
+        for (int i = 0; i < mesh.VertexCount; ++i)
+        {
+            for (int k = 0; k < 4; ++k)
+            {
+                auto weight = mesh.Read(12, i, k), index = mesh.Read(13, i, k);
+                if (weight > 0 && weight <= 1 && index >= 0 && index < moving.size() &&
+                    index == std::floor(index) && moving[size_t(index)])
+                    mask[i] += weight;
+            }
+            mask[i] = std::min(1.f, mask[i]);
+        }
+        return mask;
+    }
+
     std::vector<Matrix4x4> Wearable::HairTransforms(const GpuRendererData &renderer) const
     {
         if (adjustedHair_.empty() || !renderer.Skinned)
@@ -1196,8 +1385,87 @@ namespace hs2::independent
         return result;
     }
 
+    // 服装已从预制件空间变换到独立骨架。沿实际 UV 重新求每个顶点的切线，
+    // 使不同大小的三角形、非等比缩放和镜像的左右衣片在弯曲时保持一致的法线方向。
+    void RebuildWearableTangents(const GpuMeshData &mesh, std::span<Vertex> vertices)
+    {
+        struct Frame
+        {
+            Vector3 Tangent{}, Bitangent{};
+            float Sign = 0;
+        };
+        if ((mesh.IndexSize != 2 && mesh.IndexSize != 4) || vertices.size() != size_t(mesh.VertexCount))
+            throw std::runtime_error("服饰切线的网格格式不完整");
+        std::vector<Frame> frames(vertices.size());
+        for (const auto &sub : mesh.Submeshes)
+        {
+            if (sub.Topology != 0)
+                continue;
+            if (sub.FirstIndex < 0 || sub.IndexCount < 0 ||
+                size_t(sub.FirstIndex) + sub.IndexCount > mesh.IndexBytes.size() / mesh.IndexSize)
+                throw std::runtime_error("服饰切线的子网格范围无效");
+            for (int k = 0; k + 2 < sub.IndexCount; k += 3)
+            {
+                size_t tri[3];
+                for (int j = 0; j < 3; ++j)
+                {
+                    auto index = int64_t(mesh.Index(size_t(sub.FirstIndex) + k + j)) + sub.BaseVertex;
+                    if (index < 0 || index >= mesh.VertexCount)
+                        throw std::runtime_error("服饰切线的顶点索引无效");
+                    tri[j] = size_t(index);
+                }
+                auto &a = vertices[tri[0]], &b = vertices[tri[1]], &c = vertices[tri[2]];
+                float u = b.UV.x - a.UV.x, v = b.UV.y - a.UV.y;
+                float x = c.UV.x - a.UV.x, y = c.UV.y - a.UV.y;
+                float det = u * y - v * x;
+                auto ab = b.Position - a.Position, ac = c.Position - a.Position;
+                if (!std::isfinite(det) || std::abs(det) < 1.e-12f ||
+                    LengthSquared(Cross(ab, ac)) < 1.e-18f)
+                    continue;
+                auto tangent = Unit((ab * y - ac * v) / det);
+                auto bitangent = Unit((ac * u - ab * x) / det);
+                if (!std::isfinite(LengthSquared(tangent) + LengthSquared(bitangent)))
+                    continue;
+                for (int j = 0; j < 3; ++j)
+                {
+                    auto &frame = frames[tri[j]];
+                    const auto &point = vertices[tri[j]];
+                    float handed = Dot(Cross(point.Normal, tangent), bitangent);
+                    if (std::abs(handed) < .00001f)
+                        continue;
+                    float sign = std::copysign(1.f, handed);
+                    // 跨越镜像接缝的共用顶点没有唯一切线，保留几何法线并由像素着色器逐面重建。
+                    if (frame.Sign && sign != frame.Sign)
+                    {
+                        frame.Sign = 2;
+                        continue;
+                    }
+                    frame.Sign = sign;
+                    auto left = vertices[tri[(j + 1) % 3]].Position - point.Position;
+                    auto right = vertices[tri[(j + 2) % 3]].Position - point.Position;
+                    float angle = std::atan2(Length(Cross(left, right)), Dot(left, right));
+                    frame.Tangent += tangent * angle;
+                    frame.Bitangent += bitangent * angle;
+                }
+            }
+        }
+        for (size_t i = 0; i < vertices.size(); ++i)
+        {
+            const auto &frame = frames[i];
+            auto &v = vertices[i];
+            auto t = Unit(frame.Tangent - v.Normal * Dot(v.Normal, frame.Tangent));
+            if (std::abs(frame.Sign) != 1 || LengthSquared(t) < .5f ||
+                Dot(Cross(v.Normal, t), frame.Bitangent) * frame.Sign <= 0)
+            {
+                v.Tangent.w = 0;
+                continue;
+            }
+            v.Tangent = {t.x, t.y, t.z, frame.Sign};
+        }
+    }
+
     bool Wearable::Fit(NativeSceneRenderer &renderer, const BoneAdjustment *mount, const HeelDefinition *heels,
-                       std::span<const BoneAdjustment> modifiers) const
+                       std::span<const BoneAdjustment> modifiers, std::vector<Vector3> *hairPivots) const
     {
         auto &m = *renderer.Mesh;
         auto &source = renderer.Source;
@@ -1304,6 +1572,8 @@ namespace hs2::independent
                     if (d.End.x == 0 || pivot.y < d.End.y)
                         d.End = pivot;
                 }
+                if (role_ == "clothes" && (slot_ == 4 || slot_ == 0 || slot_ == 2))
+                    tailor.AddKnuckle(i, name, pivot);
                 pivot.x = std::abs(pivot.x);
                 float scale = Length(TransformVector({1, 0, 0}, pose));
                 if (scale > .5f && scale < 2.f && name.starts_with("cf_J_"))
@@ -1312,11 +1582,11 @@ namespace hs2::independent
                     tailor.Arm = pivot;
                 if (name.starts_with("cf_J_ArmLow01"))
                     tailor.Elbow = pivot;
-                if (name.starts_with("cf_J_Hand_dam"))
+                if (name.starts_with("cf_J_Hand_dam") || name.starts_with("cm_J_Hand_dam"))
                     tailor.Wrist = pivot;
-                if (name.starts_with("cf_J_Hand_Index01"))
+                if (name.starts_with("cf_J_Hand_Index01") || name.starts_with("cm_J_Hand_Index01"))
                     indexKnuckle = pivot;
-                if (name.starts_with("cf_J_Hand_Little01"))
+                if (name.starts_with("cf_J_Hand_Little01") || name.starts_with("cm_J_Hand_Little01"))
                     littleKnuckle = pivot;
             }
             tailor.Arm = tailor.Arm * units;
@@ -1626,7 +1896,7 @@ namespace hs2::independent
             else if (target == "N_Nose" || target == "N_Megane")
                 offset = {0, target == "N_Nose" ? .03f : .24f, .9f};
             else if (target.starts_with("N_Earring"))
-                offset = {.62f * side, .03f, .08f};
+                offset = rig_.Earlobes[left ? 0 : 1];
             else if (target == "N_Hair_pony")
                 offset = {0, .65f, -.68f};
             else if (target.starts_with("N_Hair_pin"))
@@ -1921,6 +2191,35 @@ namespace hs2::independent
                     hairDrape.Clearance = Ramp(-change.Position.y, .036f, .11f) * Ramp(change.Position.z, .04f, .17f);
         }
         auto hairTransforms = HairTransforms(source);
+        if (hairPivots && role_ == "hair" && source.Skinned)
+        {
+            // 绑定点与顶点共用根变换、发束控制器和缩放。无效绑定只让该骨链回退，保留可见发片。
+            hairPivots->assign(std::min(m.BindPoses.size(), source.Bones.size()), Vector3{0, 100, 0});
+            for (size_t j = 0; j < hairPivots->size(); ++j)
+            {
+                if (source.Bones[j].FileId)
+                    continue;
+                Matrix4x4 inverse;
+                try
+                {
+                    inverse = InverseMatrix(m.BindPoses[j]);
+                }
+                catch (const std::runtime_error &)
+                {
+                    continue;
+                }
+                auto p = TransformPoint({}, MultiplyMatrix(inverse, matrix)) * units;
+                if (j < hairTransforms.size())
+                    p = TransformPoint(p, hairTransforms[j]);
+                if (headSpace)
+                    p -= Vector3{0, 15.935f, -.23f};
+                if (mount)
+                    p = Rotate(rotation, Product(p, scale)) + translation;
+                auto shape = Product(p, {.925f, .93f, .96f}) + Vector3{0, -.092f, .03f};
+                if (LengthSquared(shape) <= 24.f * 24.f)
+                    (*hairPivots)[j] = rest[Rig::Head] + (shape + hairDrape.Offset(shape)) * head;
+            }
+        }
         std::vector<Vertex> vertices(m.VertexCount);
         for (int i = 0; i < m.VertexCount; ++i)
         {
@@ -2094,6 +2393,8 @@ namespace hs2::independent
                 }
                 int layer = bodySpace ? (target.starts_with("N_Leg") ? 6 : 0) : renderer.FrontDrape ? 1 : slot_;
                 tailor.Fit(v, std::clamp(arm, 0.f, 1.f), forearm, bodice, legWeight, layer);
+                if (arm > .5f)
+                    tailor.Fingers(v, m, i, p, originalNormal, units);
                 if (stole)
                 {
                     // 从肩颈垂到膝上的双层披巾挂在身前，里布与发光印花保持同一长度。
@@ -2248,10 +2549,10 @@ namespace hs2::independent
                     drape.Shape(v, 0, 0, 1);
         }
         if (role_ == "accessory" && !suit && (twinHair || target.starts_with("N_Earring")))
-            FitHeadMount(vertices, target, rest[Rig::Head], head);
-        if (role_ == "accessory" && target == "N_Head_top" && !suit && !frontHair && !bodySpace &&
+            FitHeadMount(vertices, target, rest[Rig::Head], head, offset);
+        if (role_ == "accessory" && (target == "N_Head_top" || target == "N_Head") && !suit && !frontHair && !bodySpace &&
             boneName(0).find("hair") == std::string_view::npos && m.Name.find("hair") == std::string::npos)
-            renderer.Brim = FitBrim(vertices, rest[Rig::Head], head);
+            renderer.Brim = FitBrim(vertices, rest[Rig::Head], head, target == "N_Head");
         if (upperArm && !suit && m.BindPoses.size() >= 5)
         {
             // 长飘带通常由单条骨链贯穿。用绑定位姿确定末端方向，绕固定在臂侧的根节点下垂。
@@ -2677,6 +2978,8 @@ namespace hs2::independent
                     }
         m.BlendShapes.clear();
         renderer.BlendWeights.clear();
+        if (role_ == "clothes" || role_ == "accessory")
+            RebuildWearableTangents(m, vertices);
         rig_.SetMesh(renderer, vertices);
         m.Validate();
         return bodySpace;

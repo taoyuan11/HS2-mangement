@@ -15,7 +15,8 @@ namespace hs2
                             const fs::path &output, Json &result, std::stop_token cancellation = {});
     Json ExportNativeCharacter(GraphicsDevice &graphics, NativeCharacterScene &scene, NativeGpuAssetStore &assets,
                                const fs::path &bridge, const fs::path &directory, std::int64_t revision,
-                               Progress progress = {}, std::stop_token cancellation = {});
+                               Progress progress = {}, std::stop_token cancellation = {},
+                               std::span<const ResourceResolution> resources = {});
     std::vector<std::string> ExportNativeScene(GraphicsDevice &graphics, NativeCharacterScene &scene,
                                                NativeGpuAssetStore &assets, const fs::path &directory,
                                                ModelExportView view, bool includeScene, Progress progress = {},

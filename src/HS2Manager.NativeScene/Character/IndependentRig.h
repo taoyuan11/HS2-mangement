@@ -42,6 +42,8 @@ namespace hs2::independent
     {
         Vector3 Along{}, Back{}, Across{};
         float Length = 0, Width = 0;
+        // 腕部为原点。保留各手指初始导向，外部手套按自身绑定点映射后与手指一起弯曲。
+        std::array<std::array<Vector3, 4>, 5> Guides{};
 
         static PalmFrame FromKnuckles(Vector3 index, Vector3 little, float side)
         {
@@ -77,6 +79,8 @@ namespace hs2::independent
         std::array<int, 2> Sleeves{-1, -1};
         std::array<int, 2> UpperDrapes{-1, -1};
         std::array<PalmFrame, 2> Palms{};
+        // 左右耳垂相对头轴的位置，已除去头围缩放。没有耳垂目标时保留默认挂点。
+        std::array<Vector3, 2> Earlobes{{{-.62f, .03f, .08f}, {.62f, .03f, .08f}}};
         std::vector<NativeSceneNode *> Bones;
         std::vector<Vector3> Rest;
         std::vector<Skin> Weights;

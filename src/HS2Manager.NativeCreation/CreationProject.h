@@ -60,6 +60,7 @@ namespace hs2::creation
     {
         std::string Name = "新工程", Kind = "character", Token = NewId();
         std::optional<CharacterDocument> Character;
+        std::string ResourceSet;
         std::vector<CreationAsset> Assets;
         std::vector<CreationTexture> Overlays;
         Json CoverSettings = {{"mode", "render"}, {"view", "front"}};
@@ -85,7 +86,7 @@ namespace hs2::creation
     {
     public:
         static std::shared_ptr<CreationProject> Create(const fs::path &root, std::string name, std::string kind,
-                                                       CharacterDocument character);
+                                                       CharacterDocument character, std::string resourceSet = {});
         static std::shared_ptr<CreationProject> Open(const fs::path &path, bool recovery = false);
         static std::vector<ProjectSummary> List(const fs::path &root);
         static std::shared_ptr<CreationProject> Duplicate(const fs::path &root, const fs::path &source,

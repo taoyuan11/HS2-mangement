@@ -1,8 +1,13 @@
+#include "Library/CardPackages.h"
+#include "Export/CardExport.h"
+#include "Mods/ModAssets.h"
 #include "Preview/TemporaryPreviewSession.h"
 #include "Archive/PackageArchive.h"
 #include "Archive/ZipArchive.h"
 #include "Character/CharacterCatalog.h"
+#include "Character/IndependentTexture.h"
 #include <windows.h>
+#include <objbase.h>
 #include <algorithm>
 #include <fstream>
 #include <iostream>
@@ -72,14 +77,55 @@ namespace
         return MessagePack::Scalar(value);
     }
 
-    Bytes Card(Bytes png, std::string name, int sex = 1)
+    Bytes Card(Bytes png, std::string name, int sex = 1, bool accessories = false)
     {
         auto parameter = MessagePack::Map({{std::string("fullname"), S(name)}, {std::string("sex"), I(sex)}}).ToBytes();
         auto entry = MessagePack::Map({{std::string("name"), S("Parameter")},
                                        {std::string("version"), S("1.0.0")},
                                        {std::string("pos"), I(0)},
                                        {std::string("size"), I(parameter.size())}});
-        auto table = MessagePack::Map({{std::string("lstInfo"), MessagePack::Array({entry})}}).ToBytes();
+        std::vector<MessagePack> blocks{entry};
+        auto add = [&](const std::string &kind, const Bytes &bytes)
+        {
+            blocks.push_back(MessagePack::Map({{std::string("name"), S(kind)},
+                                               {std::string("version"), S("1.0.0")},
+                                               {std::string("pos"), I(parameter.size())},
+                                               {std::string("size"), I(bytes.size())}}));
+            Append(parameter, bytes);
+        };
+        if (accessories)
+        {
+            auto part = [](int id)
+            {
+                return MessagePack::Map({{std::string("type"), I(351)}, {std::string("id"), I(id)}});
+            };
+            auto outfit = MessagePack::Map({{std::string("parts"),
+                                              MessagePack::Array({part(99999999), part(7), part(99999999),
+                                                                  part(99999999)})}}).ToBytes();
+            Bytes sections;
+            Number(sections, 1, 4);
+            sections.push_back(0x80);
+            Number(sections, outfit.size(), 4);
+            Append(sections, outfit);
+            add("Coordinate", sections);
+            auto title = [](int slot, bool empty = false)
+            {
+                return MessagePack::Array({MessagePack::Scalar(empty), I(slot), I(-1), MessagePack::Scalar(false),
+                                           S("饰件"), MessagePack::Scalar(false), MessagePack::Array({}), {}});
+            };
+            auto rows = MessagePack::Array({title(2, true), title(0), title(1), title(3), title(20)});
+            auto names = MessagePack::Map({{std::string("accessoryData"), MessagePack::Binary(rows.ToBytes())}});
+            auto linked = MessagePack::Map({{std::string("ModID"), S("id.first")}, {std::string("Slot"), I(15)},
+                                             {std::string("CategoryNo"), I(351)},
+                                             {std::string("Property"), S("outfit.accessory3.ChaFileAccessory.PartsInfo.id")}});
+            auto extra = MessagePack::Map({{std::string("additionalAccessories"),
+                S("<additionalAccessories><accessory type='351' id='99999999' /></additionalAccessories>")}});
+            add("KKEx", MessagePack::Map({{std::string("orange.spork.additionalaccessorycontrolsplugin"),
+                                            MessagePack::Array({I(0), names})},
+                                           {std::string("moreAccessories"), MessagePack::Array({I(0), extra})},
+                                           {std::string("com.bepis.sideloader.universalautoresolver"), linked}}).ToBytes());
+        }
+        auto table = MessagePack::Map({{std::string("lstInfo"), MessagePack::Array(std::move(blocks))}}).ToBytes();
         Number(png, 100, 4);
         Text(png, "【AIS_Chara】");
         Text(png, "1.0.0");
@@ -148,13 +194,94 @@ namespace
         return Zip({{"manifest.xml", Data("<manifest schema-ver=\"1\"><guid>" + guid + "</guid><name>" + label +
                                           "</name><version>" + version + "</version><game>HS2</game></manifest>")},
                     {"abdata/list/characustom/fixture.csv",
-                     Data("300,1\nID,Name,MainAB,MainData\n7," + label + ",fixture/hair.unity3d,Hair\n")},
+                     Data("300,1\nID,Name,MainAB,MainData,TexAB,TexD\n7," + label + ",fixture/hair.unity3d,Hair,fixture/strand.unity3d,c_hair_t_D_test\n")},
                     {"abdata/list/characustom/paint_1.csv",
                      Data("313,1\nID,Name,MainAB,MainData\n1,Paint A,fixture/hair.unity3d,First\n")},
                     {"abdata/list/characustom/paint_2.csv",
                      Data("313,1\nID,Name,MainAB,MainData\n1,Paint B,fixture/hair.unity3d,Last\n"
                           "2,Paint C,fixture/hair.unity3d,Other\n")},
                     {"abdata/fixture/hair.unity3d", Data(label)}});
+    }
+
+    void AccessoryChecks(const fs::path &folder, const fs::path &library, const Bytes &png)
+    {
+        auto source = folder / "card.png";
+        WriteAtomic(source, Card(png, "无 GUID 配饰", 1, true));
+        auto card = CardParser().Parse(source);
+        card.Hash = HashFile(source);
+        Check(card.Status == CardStatus::Valid && card.DependenciesComplete && card.Dependencies.size() == 1 &&
+                  card.AccessoryHintsIndexed && card.AccessoryHints == std::vector<AccessoryHint>{
+                      {0, 351, "饰件"}, {2, 351, ""}, {20, 351, "饰件"}},
+              "wrong indexed accessory hint, original GUID or extended slot");
+        auto saved = Json(card).get<CardRecord>();
+        Check(saved.AccessoryHintsIndexed && saved.AccessoryHints == card.AccessoryHints,
+              "lost indexed accessory names");
+        card.Dependencies.clear();
+        auto mod = [&](std::string guid, std::string model, bool include)
+        {
+            auto path = folder / Path(guid + ".zipmod");
+            std::vector<std::pair<std::string, Bytes>> files{
+                {"manifest.xml", Data("<manifest schema-ver='1'><guid>" + guid +
+                                      "</guid><version>1</version><game>HS2</game></manifest>")},
+                {"abdata/list/characustom/351.csv",
+                    Data("351,1\nID,Name,MainAB,MainData\n7,饰件,fixture/head.unity3d," + model + "\n")},
+                {"abdata/list/characustom/358.csv",
+                    Data("358,1\nID,Name,MainAB,MainData\n7,饰件,fixture/waist.unity3d,Other\n")}};
+            if (include)
+                files.emplace_back("abdata/fixture/head.unity3d", Data(model));
+            WriteAtomic(path, Zip(files));
+            return ModDependencyService::ReadManifest(path);
+        };
+        ModIndex index;
+        index.Complete = true;
+        auto a = mod("pack.a", "a", true);
+        auto b = mod("pack.b", "b", true);
+        auto c = mod("pack.c", "c", false);
+        index.Files = {a, b};
+        auto inspect = [&] { return InspectModReferences(card, index); };
+        auto blocked = inspect();
+        Check(blocked.size() == 3 && blocked[0].State == ResourceState::Unmatched &&
+                  blocked[0].ResolvedGuid.empty() && blocked[1].SavedName.empty() &&
+                  blocked[0].Reason != blocked[1].Reason && ReferencedModPaths(card, index).empty(),
+              "guessed a shared MOD for a card without any GUID");
+        index.Priorities[Path(a.Path)] = 1;
+        auto found = inspect();
+        Check(found.at(0).ResolvedGuid == "pack.a" && found[0].ResolvedId == 7 && found[0].Original.Guid.empty() &&
+                  found[0].Original.Slot == 99999999 && found[0].State == ResourceState::Available &&
+                  found[0].Model == "a" && found[2].Model == "a" && found[2].Slot == 20 &&
+                  found[0].Detail().find("饰件") != std::string::npos &&
+                  ReferencedModPaths(card, index) == std::unordered_set<std::string>{a.Path},
+              "matched a different category, lost name or changed original sentinel");
+        auto exported = CardExportDependencies(library, index).Collect(card, CardExportLevel::WithMods);
+        Check(exported.Files.size() == 1 && exported.Files[0].Source == a.Path && !exported.Warnings.empty() &&
+                  !exported.Issues.empty(), "card export ignored named accessory or lost unnamed slot diagnostics");
+        index.Priorities[Path(b.Path)] = 1;
+        auto ambiguous = inspect().at(0);
+        Check(ambiguous.State == ResourceState::Unmatched && ambiguous.ResolvedId == -1 &&
+                  ambiguous.ResolvedGuid.empty() && ambiguous.Reason != blocked[0].Reason &&
+                  CardExportDependencies(library, index).Collect(card, CardExportLevel::WithMods).Files.empty(),
+              "ambiguous same-name accessory exported from another character");
+        index.Files.push_back(c);
+        index.Priorities[Path(c.Path)] = 2;
+        auto picked = inspect().at(0);
+        Check(picked.State == ResourceState::MissingBundle && picked.ResolvedGuid == "pack.c",
+              "named accessory with ambiguous split bundle advertised as present");
+        index.Priorities[Path(a.Path)] = 0;
+        auto dependencies = CardExportDependencies(library, index).Collect(card, CardExportLevel::WithMods);
+        Check(inspect().at(0).Provider == b.Path && dependencies.Files.size() == 2 &&
+                  std::none_of(dependencies.Files.begin(), dependencies.Files.end(),
+                               [&](auto &entry) { return entry.Source == a.Path; }),
+              "export failed to use the same split bundle provider as preview");
+        index.Files = {a};
+        index.Priorities.clear();
+        Check(StoreCardPackage(library, card, index, {}) == 1, "cannot store shared-only resources");
+        auto scoped = ReadCardPackage(library, card);
+        Check(scoped && InspectModReferences(card, *scoped).at(0).State == ResourceState::Unmatched,
+              "shared MOD became eligible for a name-only match on import");
+        SupplementCardPackage(library, card, std::vector<fs::path>{Path(c.Path)});
+        scoped = ReadCardPackage(library, card);
+        Check(scoped && InspectModReferences(card, *scoped).at(0).ResolvedGuid == "pack.c" &&
+                  HashFile(source) == card.Hash, "supplement did not persist independently of original card");
     }
 
     void ArchiveChecks(const fs::path &root, const fs::path &decoder, const fs::path &fixtures)
@@ -237,12 +364,12 @@ namespace
                 ExtractPackage(root / "corrupt.zip", storage->Root() / "corrupt", decoder);
             },
             "CRC verified");
-        PackageLimits small;
-        small.TotalBytes = 2;
+        PackageLimits limitedPackage;
+        limitedPackage.TotalBytes = 2;
         Reject(
             [&]
             {
-                ExtractPackage(fixtures / "plain.zip", storage->Root() / "limited", decoder, {}, {}, {}, small);
+                ExtractPackage(fixtures / "plain.zip", storage->Root() / "limited", decoder, {}, {}, {}, limitedPackage);
             },
             "size budget enforced");
         std::stop_source cancellation;
@@ -473,6 +600,14 @@ namespace
             auto reopen = TemporaryPreviewSession::Open(Path(card.Path), library, importedData, decoder);
             Check(reopen->Cards.at(0).Resources->PackageOnly && reopen->Cards.at(0).Resources->Index.Files.size() == 1,
                   "opening stored PNG should use its local package");
+            auto unknown = card;
+            unknown.Id.clear();
+            Check(ReadCardPackage(library, unknown)->Files.at(0).Name == "A",
+                  "renamed card did not retain its path binding without a repository ID");
+            unknown.Path = copied.front().Destination;
+            Check(!ReadCardPackage(library, unknown), "old path retained private association after rename");
+            unknown.Path = Utf8(Path(card.Path).parent_path() / "unknown.png");
+            Check(!ReadCardPackage(library, unknown), "a copy inherited private assets solely by matching PNG bytes");
             auto directory = TemporaryPreviewSession::Open(library / "UserData/chara", library, importedData, decoder);
             Check(directory->Cards.size() == 2 &&
                       std::all_of(directory->Cards.begin(), directory->Cards.end(),
@@ -482,6 +617,171 @@ namespace
                                              item.Resources->Index.Files.front().Name == "A";
                                   }),
                   "opening a library subfolder lost imported packages");
+            // 同一 PNG 两个不同版本的配套包。分别从资料库、直接路径、独立进程的新数据目录重新解析。
+            fs::rename(folderA / "removed", folderA / "mods");
+            auto again = service.Import({nested}, library, {}, {}, {}, true);
+            fs::rename(folderA / "mods", folderA / "removed");
+            auto original = imported.FindByPath(Path(copied.back().Destination)).value();
+            auto second = imported.FindByPath(Path(again.at(0).Destination)).value();
+            Check(original.Hash == second.Hash && original.Id != second.Id, "fixture requires two byte-identical cards");
+            auto replacement = folderB / "Mods/b.zipmod";
+            std::vector<fs::path> paths{replacement, replacement};
+            Check(SupplementCardPackage(library, second, paths) == 1, "supplement did not deduplicate");
+            auto pngBefore = HashFile(Path(second.Path));
+            SaveHairSubstitute(library, second, "bob02");
+            auto same = TemporaryPreviewSession::Open(Path(original.Path), library, root / "FreshData", decoder);
+            auto different = TemporaryPreviewSession::Open(Path(second.Path), library, root / "FreshData", decoder);
+            Check(same->Cards.front().Resources->Index.Files.at(0).Name == "A" &&
+                      different->Cards.front().Resources->Index.Files.at(0).Name == "B" &&
+                      different->Cards.front().Resources->Index.HairSubstitute == "bob02" &&
+                      same->Cards.front().Resources->Index.HairSubstitute.empty() && HashFile(Path(second.Path)) == pngBefore,
+                  "PNG with two MOD versions or two hairstyles lost its private binding");
+            // 新进程导出只调用 Parse，既没有资料库 ID，也没有临时预览对象。
+            auto exportCard = CardParser().Parse(Path(second.Path));
+            Check(exportCard.Id != second.Id && exportCard.Hash == pngBefore, "direct parse lacks content identity");
+            auto exportScope = TemporaryPreviewSession::CardResources(exportCard, library, root / "EmptyExportData");
+            Check(exportScope && exportScope->Index.Files.at(0).Name == "B" &&
+                      exportScope->Index.HairSubstitute == "bob02", "export lost path-scoped MOD or hairstyle");
+            auto staleId = second;
+            staleId.Id = original.Id;
+            Check(ReadCardPackage(library, staleId)->Files.at(0).Name == "B", "stale ID replaced path selection");
+            auto replaced = second;
+            replaced.Hash = Sha256(Card(png, "外部换卡"));
+            Check(!ReadCardPackage(library, replaced), "same path and database ID reused a different card's MOD");
+            paths.push_back(library / "mods/local.zipmod");
+            Reject([&] { SupplementCardPackage(library, second, paths); }, "accepted ambiguous supplemental versions");
+            auto replacementFile = Path(ReadCardPackage(library, second)->Files.at(0).Path);
+            Check(Within(replacementFile, blobs), "supplement used external version");
+            auto savedBytes = ReadFile(replacementFile);
+            WriteAtomic(replacementFile, Mod("same.guid", "2", "tamper"));
+            auto damaged = ReadCardPackage(library, second);
+            Check(damaged && !damaged->Complete && damaged->Files.empty() && !damaged->Warnings.empty(),
+                  "damaged stored MOD accepted via a valid GUID");
+            SupplementCardPackage(library, second, std::vector<fs::path>{replacement});
+            Check(ReadFile(replacementFile) == savedBytes && fs::is_directory(blobs.parent_path() / "damaged"),
+                  "explicit repair must preserve corrupt bytes separately");
+            SaveHairSubstitute(library, second, "");
+            Check(ReadCardPackage(library, second)->Files.at(0).Name == "B" &&
+                      ReadHairSubstitute(library, second).empty(),
+                  "repair or deleting an override lost the selected MOD");
+            auto unmatched = root / "fake.unity3d";
+            WriteAtomic(unmatched, Data("not a bundle"));
+            Reject([&] { SupplementCardPackage(library, second, std::vector<fs::path>{unmatched}); },
+                   "unrelated model attached by filename");
+            auto forTexture = second;
+            forTexture.Dependencies = {{"same.guid", 7, 300, "hair.parts[0].id"}};
+            auto wrongMap = root / "variant/abdata/unknown/strand.unity3d";
+            auto rightMap = root / "variant/abdata/fixture/strand.unity3d";
+            const Bytes header{'U', 'n', 'i', 't', 'y', 'F', 'S', 0};
+            WriteAtomic(wrongMap, header);
+            WriteAtomic(rightMap, header);
+            Reject([&] { SupplementCardPackage(library, forTexture, std::vector<fs::path>{wrongMap}); },
+                   "material provider matched by basename against a different logical directory");
+            Check(SupplementCardPackage(library, forTexture, std::vector<fs::path>{rightMap}) == 1,
+                  "declared texture companion did not attach");
+            auto localMaps = ReadCardPackage(library, second);
+            Check(localMaps && localMaps->CardBundles.contains("abdata/fixture/strand.unity3d") &&
+                      ReadCardPackage(library, original)->CardBundles.empty(),
+                  "a texture companion escaped its private card");
+            // 在新目录重建索引，路径绑定中的原 ID 与新数据库不同。移动必须延续已选版本。
+            auto otherData = root / "Reindexed";
+            CardRepository reindexed(otherData);
+            CardFileService mutate(reindexed, library);
+            auto entry = reindexed.SaveScan(CardParser().Parse(Path(second.Path)));
+            auto assertVersion = [&](const char *message)
+            {
+                entry = reindexed.FindById(entry.Id).value();
+                auto parsed = CardParser().Parse(Path(entry.Path));
+                auto scope = ReadCardPackage(library, parsed);
+                auto sibling = ReadCardPackage(library, original);
+                Check(scope && scope->Files.at(0).Name == "B" && scope->CardBundles.size() == 1 &&
+                          scope->HairSubstitute == "bob02" && sibling && sibling->Files.at(0).Name == "A" &&
+                          sibling->HairSubstitute.empty() && sibling->CardBundles.empty(), message);
+            };
+            Check(entry.Id != second.Id, "reindex did not create another database identity");
+            SaveHairSubstitute(library, entry, "bob02");
+            mutate.Rename(entry, "reindexed.png");
+            assertVersion("renamed package lost version from old path");
+            Check(!ReadCardPackage(library, second), "moved PNG retained old private package");
+            mutate.Quarantine(entry, library);
+            assertVersion("quarantine lost package or hair");
+            mutate.Restore(entry);
+            assertVersion("restore lost package or hair");
+            mutate.Move(entry, root / "ExtraScan");
+            assertVersion("external scan folder did not preserve scoped data");
+            mutate.Move(entry, Path(second.Path).parent_path());
+            assertVersion("move back to library lost private resources");
+            // 模拟刚写完 PNG 就退出，恢复只依赖内容仓库和操作日志。
+            auto recovered = CardParser().Parse(Path(entry.Path));
+            auto destination = Path(entry.Path).parent_path() / "recovered.png";
+            recovered.Path = Utf8(destination);
+            recovered.CoverFile = Utf8(fs::path("Covers") / Path(recovered.Id + ".png"));
+            FileOperationRecord repair;
+            repair.Kind = "EditSaveAs";
+            repair.Phase = "Committed";
+            repair.Source = entry.Path;
+            repair.Destination = recovered.Path;
+            repair.ExpectedSourceHash = entry.Hash;
+            repair.Card = recovered;
+            repair.Package = SnapshotCardPackage(library, entry);
+            WriteAtomic(destination, Card(png, "编辑恢复"));
+            repair.Hash = HashFile(destination);
+            auto log = otherData / "Operations" / Path(repair.Id + ".json");
+            WriteJson(log, repair);
+            Check(!mutate.Recover().empty() && mutate.Recover().empty(), "edit companion recovery did not settle");
+            auto repaired = ReadCardPackage(library, CardParser().Parse(destination));
+            Check(repaired && repaired->Files.at(0).Name == "B" && repaired->HairSubstitute == "bob02" &&
+                      !Json::parse(ReadFile(log)).contains("Package"), "edit recovery lost package or retained payload");
+            auto duplicate = reindexed.FindByPath(destination).value();
+            SaveHairSubstitute(library, duplicate, "long");
+            assertVersion("independent edited copy changed source association");
+            // 仅准备导入尚未提交时，不得把原版本关联到后来复用该路径的卡。
+            auto candidate = duplicate;
+            candidate.Id = NewId();
+            candidate.Path = Utf8(destination.parent_path() / "cancelled.png");
+            Json staged;
+            StoreCardPackage(library, candidate, *repaired, {}, &staged);
+            Check(staged.is_object() && !ReadCardPackage(library, candidate), "uncommitted import bound to target");
+            auto cancelledFile = Path(candidate.Path);
+            auto makeImportLog = [&](bool interrupted)
+            {
+                FileOperationRecord op;
+                op.Kind = "Import";
+                op.Source = duplicate.Path;
+                op.Destination = candidate.Path;
+                op.Staging = Utf8(cancelledFile.parent_path() / Path(".hs2manager-" + op.Id + ".tmp"));
+                op.Card = candidate;
+                op.Hash = candidate.Hash;
+                op.Phase = interrupted ? "Copied" : "Committed";
+                op.Package = staged;
+                if (interrupted)
+                    WriteAtomic(Path(op.Staging), ReadFile(destination));
+                WriteJson(otherData / "Operations" / Path(op.Id + ".json"), op);
+            };
+            WriteAtomic(cancelledFile, ReadFile(destination));
+            makeImportLog(true);
+            Check(!mutate.Recover().empty() && !reindexed.FindByPath(cancelledFile) &&
+                      !ReadCardPackage(library, candidate) && HashFile(cancelledFile) == candidate.Hash,
+                  "rolled back import claimed another file at the destination");
+            makeImportLog(false);
+            Check(!mutate.Recover().empty() && mutate.Recover().empty() &&
+                      ReadCardPackage(library, CardParser().Parse(cancelledFile))->HairSubstitute == "bob02" &&
+                      fs::is_regular_file(otherData / Path(reindexed.FindByPath(cancelledFile)->CoverFile)),
+                  "committed import did not recover scoped resources and cover");
+            auto recoveredBytes = ReadFile(destination);
+            auto removed = mutate.Delete({CardDeleteRequest::FromCard(duplicate)});
+            Check(removed.size() == 1 && removed[0].Success, "cannot delete edited copy");
+            WriteAtomic(destination, recoveredBytes);
+            Check(!ReadCardPackage(library, CardParser().Parse(destination)), "deleted card leaked MOD to next file");
+            WriteAtomic(Path(entry.Path), Card(png, "外部换卡"));
+            auto replacedEntry = reindexed.SaveScan(CardParser().Parse(Path(entry.Path)));
+            Check(replacedEntry.Id == entry.Id && !ReadCardPackage(library, replacedEntry),
+                  "scan of replaced file resurrected old binding");
+            mutate.Rename(replacedEntry, "replacement.png");
+            replacedEntry = reindexed.FindById(entry.Id).value();
+            Check(!ReadCardPackage(library, replacedEntry) &&
+                      !ReadCardPackage(library, CardParser().Parse(Path(replacedEntry.Path))),
+                  "renaming an unrelated replacement applied previous owner's MOD");
             auto set = library / "Assets/CardMods/sets" / Path(card.Id + ".json");
             WriteAtomic(set, Data("{invalid"));
             auto corrupt = TemporaryPreviewSession::LibraryResources(card, library, importedData);
@@ -526,6 +826,277 @@ namespace
                       !res->Loose("abdata/fixture/loose.unity3d"),
                   "standalone ZIP must skip game folders and DLLs");
         }
+        {
+            auto material = root / "materials.zip";
+            auto bundle = Bytes{'U', 'n', 'i', 't', 'y', 'F', 'S', 0};
+            auto expected = Mod("same.guid", "3", "Selected");
+            WriteAtomic(material, Zip({{"parts/current.zipmod", expected}, {"parts/copy.zip", expected},
+                                       {"abdata/fixture/strand.unity3d", bundle}, {"unused.dll", Data("ignored")}}));
+            auto isolated = TemporaryPreviewSession::Open(package, library, data, decoder);
+            auto item = isolated->Cards.front();
+            item.Card.Dependencies = {{"same.guid", 7, 300, "hair.parts[0].id"}};
+            auto unpack = [&](const fs::path &input, std::stop_token stop = {})
+            {
+                return TemporaryPreviewSession::UnpackAdditions(std::vector<fs::path>{input}, data, decoder, {}, stop);
+            };
+            Reject([&] { unpack(package); }, "multi-card archive accepted as a single supplement");
+            auto changes = unpack(material);
+            Check(changes.Paths.size() == 3 && changes.Storage, "supplement archive should only select MOD content");
+            auto storage = changes.Storage->Root();
+            auto updated = TemporaryPreviewSession::Supplement(item, changes);
+            auto includes = [](const auto &index, const std::string &name)
+            {
+                return std::any_of(index.Files.begin(), index.Files.end(), [&](auto &file) { return file.Name == name; });
+            };
+            Check(updated->Id != item.Resources->Id && updated->PackageOnly && updated->Index.Files.size() == 2 &&
+                      includes(updated->Index, "Selected") && includes(updated->Index, "Shared") &&
+                      includes(item.Resources->Index, "A") && includes(isolated->Cards[1].Resources->Index, "B") &&
+                      ReadFile(*updated->Loose("abdata/fixture/strand.unity3d")) == bundle,
+                  "temporary resource overlay changed other cards or duplicated one version");
+            auto ambiguous = changes;
+            ambiguous.Paths.push_back(library / "mods/local.zipmod");
+            Reject([&] { TemporaryPreviewSession::Supplement(item, ambiguous); },
+                   "temporary supplement selected conflicting versions");
+            std::stop_source stop;
+            stop.request_stop();
+            Reject([&] { unpack(material, stop.get_token()); }, "supplement unpack ignored cancellation");
+            Reject([&] { TemporaryPreviewSession::Supplement(item, changes, stop.get_token()); },
+                   "temporary supplement ignored cancellation");
+            changes = {};
+            ambiguous = {};
+            isolated.reset();
+            auto chosen = std::make_shared<PreviewResourceContext>(*updated);
+            chosen->Index.HairSubstitute = "bob02";
+            item.Resources = chosen;
+            updated.reset();
+            chosen.reset();
+            Check(fs::exists(storage), "supplement storage lease ended before import");
+            auto fresh = root / "FromPreview";
+            CardRepository imported(fresh);
+            CardFileService service(imported);
+            Reject([&] { service.ImportPreview(item, library, {}, stop.get_token()); },
+                   "preview import ignored cancellation");
+            Check(imported.All().empty(), "cancelled preview import created an entry");
+            auto result = service.ImportPreview(item, library);
+            Check(result.Success && result.CompanionCount == 2, "preview import did not include active selections");
+            item = {};
+            Check(!fs::exists(storage), "temporary supplement folder survived last reference");
+            auto saved = imported.FindByPath(Path(result.Destination)).value();
+            auto persisted = ReadCardPackage(library, saved);
+            Check(persisted && persisted->Complete && persisted->Files.size() == 2 &&
+                      includes(*persisted, "Selected") && includes(*persisted, "Shared") &&
+                      persisted->HairSubstitute == "bob02" &&
+                      ReadFile(persisted->CardBundles.at("abdata/fixture/strand.unity3d")) == bundle &&
+                      HashFile(package) == packageHash,
+                  "saved preview resources depended on temporary files or modified source");
+            auto shared = TemporaryPreviewSession::Open(source, library, data, decoder);
+            auto only = shared->Cards.front();
+            only.Card.Dependencies = {{"same.guid", 7, 300, "hair.parts[0].id"}};
+            auto linked = TemporaryPreviewSession::Companions(only);
+            Check(linked.Files.size() == 1 && includes(linked, "Installed"),
+                  "single card import would copy unrelated shared assets");
+
+            auto chain = std::make_shared<PreviewResourceContext>(*only.Resources);
+            chain->Id = NewId();
+            chain->Index.Files.clear();
+            chain->Index.Priorities.clear();
+            only.Resources = chain;
+            auto add = [&](const std::string &name, const Bytes &bytes)
+            {
+                auto path = root / "chain" / Path(name + ".zipmod");
+                WriteAtomic(path, bytes);
+                chain->Index.Files.push_back(ModDependencyService::ReadManifest(path));
+                return path;
+            };
+            auto manifest = [](std::string name, std::string rules = "")
+            {
+                return Data("<manifest schema-ver=\"1\"><guid>" + name + "</guid><name>" + name +
+                            "</name><version>1</version><game>HS2</game>" + rules + "</manifest>");
+            };
+            auto bridge = [&](std::string name, std::string from, std::string to)
+            {
+                add(name, Zip({{"manifest.xml", manifest(name, "<migrationInfo><info migrationType=\"MigrateAll\" "
+                    "guidOld=\"" + from + "\" guidNew=\"" + to + "\"/></migrationInfo>")}}));
+            };
+            bridge("First", "same.guid", "mid.guid");
+            bridge("Second", "mid.guid", "target.guid");
+            auto pending = TemporaryPreviewSession::Companions(only);
+            auto missing = InspectModReferences(only.Card, pending).at(0);
+            Check(pending.Files.size() == 2 && missing.State == ResourceState::MissingMod &&
+                      missing.Reason.find("target.guid") != std::string::npos,
+                  "lost migration links or reported a missing target as present");
+            add("Model", Mod("target.guid", "1", "Target"));
+            auto texture = add("Strands", Zip({{"manifest.xml", manifest("Strands")},
+                                              {"abdata/fixture/strand.unity3d", Data("Strand pixels")}}));
+            add("Unrelated", Zip({{"manifest.xml", manifest("Unrelated")},
+                                  {"abdata/other/strand.unity3d", Data("Other pixels")}}));
+            Reject([&] { TemporaryPreviewSession::Companions(only, stop.get_token()); },
+                   "companion traversal ignored cancellation");
+            chain->Index.MigrationEnabled = false;
+            Check(TemporaryPreviewSession::Companions(only).Files.empty(),
+                  "disabled migrations still imported unrelated bundles");
+            chain->Index.MigrationEnabled = true;
+            auto migrated = TemporaryPreviewSession::Companions(only);
+            Check(migrated.Files.size() == 4 && includes(migrated, "First") && includes(migrated, "Second") &&
+                      includes(migrated, "Target") && includes(migrated, "Strands"),
+                  "lost a transitive migration or split texture provider during import");
+            auto inspect = [&]
+            {
+                return InspectModReferences(only.Card, chain->Index, {}, chain.get()).at(0);
+            };
+            auto resolveTexture = [&](const PreviewResources &scope)
+            {
+                CharacterCatalog catalog(library, scope->Data, tpk, scope);
+                catalog.Load();
+                auto entry = catalog.Resolve(only.Card.Dependencies.front());
+                std::uint64_t budget = 64;
+                auto pixels = catalog.ArchivedBundle(entry, "fixture/strand.unity3d", budget);
+                if (!pixels)
+                    return Bytes{};
+                Check(budget == 64 - fs::file_size(*pixels), "split texture exceeded extraction budget");
+                return ReadFile(*pixels);
+            };
+            Check(inspect().TextureProvider == Utf8(texture) && resolveTexture(chain) == Data("Strand pixels"),
+                  "catalog and diagnosis disagreed on separate texture provider");
+            auto installed = service.ImportPreview(only, library);
+            Check(installed.Success && installed.CompanionCount == 4, "linked resources did not persist together");
+            auto again = imported.FindByPath(Path(installed.Destination)).value();
+            again.Dependencies = only.Card.Dependencies;
+            auto reopened = TemporaryPreviewSession::LibraryResources(again, library, fresh);
+            Check(reopened && reopened->Index.Files.size() == 4 && resolveTexture(reopened) == Data("Strand pixels"),
+                  "linked texture did not survive reopening imported card");
+            add("Impostor", Zip({{"manifest.xml", manifest("Impostor")},
+                                 {"abdata/fixture/strand.unity3d", Data("Wrong texture")}}));
+            Check(inspect().TextureProvider.empty() && resolveTexture(chain).empty() &&
+                      TemporaryPreviewSession::Companions(only).Files.size() == 3,
+                  "ambiguous shared texture from another character was selected");
+            chain->Index.Priorities[texture] = 1;
+            Check(inspect().TextureProvider == Utf8(texture) && resolveTexture(chain) == Data("Strand pixels"),
+                  "nearest scope did not resolve a texture conflict");
+            chain->PackageOnly = true;
+            auto ranked = TemporaryPreviewSession::Companions(only);
+            auto privateCard = again;
+            privateCard.Id = NewId();
+            privateCard.Path = Utf8(root / "chain" / "rebinding.png");
+            WriteAtomic(Path(privateCard.Path), ReadFile(Path(again.Path)));
+            Check(StoreCardPackage(library, privateCard, ranked, {}) == 6, "private package lost unrelated version");
+            auto after = TemporaryPreviewSession::LibraryResources(privateCard, library, fresh);
+            Check(after && after->Index.Files.size() == 6 && resolveTexture(after) == Data("Strand pixels") &&
+                      !InspectModReferences(only.Card, after->Index).at(0).TextureProvider.empty(),
+                  "import erased priority between private and shared assets");
+
+            // 64×64 的上半白、下半透明 PNG，验证纵轴、横跨包的素材归属及实际可解码性。
+            Bytes alpha{
+                137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 64,
+                0, 0, 0, 64, 8, 6, 0, 0, 0, 170, 105, 113, 222, 0, 0, 0, 70, 73, 68, 65,
+                84, 120, 218, 237, 208, 1, 1, 0, 0, 4, 3, 48, 244, 239, 124, 61, 216, 34, 172, 147,
+                164, 30, 155, 122, 78, 128, 0, 1, 2, 4, 8, 16, 32, 64, 128, 0, 1, 2, 4, 8,
+                16, 32, 64, 128, 0, 1, 2, 4, 8, 16, 32, 64, 128, 0, 1, 2, 4, 0, 0, 0,
+                0, 0, 0, 0, 0, 92, 176, 48, 222, 4, 60, 66, 97, 15, 69, 0, 0, 0, 0, 73,
+                69, 78, 68, 174, 66, 96, 130};
+            chain->PackageOnly = false;
+            chain->Index.Files.clear();
+            chain->Index.Priorities.clear();
+            only.Card.Dependencies = {{"short.hair", 12, 301, "hair.parts[1].id"}};
+            add("Short", Zip({{"manifest.xml", manifest("short.hair")},
+                {"abdata/list/characustom/short.csv",
+                 Data("301,1\nID,Name,MainAB,MainData,TexAB,TexD\n12,Hair,fixture/hair.unity3d,Fringe,fixture/common.unity3d,T1\n")},
+                {"abdata/fixture/hair.unity3d", Data("model")}}));
+            auto image = add("Image", Zip({{"manifest.xml", manifest("split.image")},
+                                            {"abdata/fixture/common/t1.png", alpha}}));
+            add("OtherFolder", Zip({{"manifest.xml", manifest("other.image")},
+                                    {"abdata/other/common/t1.png", Data("not a hair texture")}}));
+            auto info = inspect();
+            Check(info.TextureProvider == Utf8(image) && info.DeclaredTextures == std::vector<std::string>{"T1"} &&
+                      info.Textures.empty() && TemporaryPreviewSession::Companions(only).Files.size() == 2 &&
+                      CardExportDependencies(library, chain->Index).Collect(only.Card, CardExportLevel::WithMods).Files.size() == 2,
+                  "split PNG missing from diagnostics, import or export");
+            Check(AtlasPng("a/B.unity3d", "T1") == "a/b/t1.png" && AtlasPng("a/B.unity3d", "../T1").empty() &&
+                      AtlasPng("a/../B.unity3d", "T1").empty(), "texture identity escaped declared atlas");
+            auto loadStrands = [&](const PreviewResources &scope)
+            {
+                CharacterCatalog catalog(library, scope->Data, tpk, scope);
+                catalog.Load();
+                auto entry = catalog.Resolve(only.Card.Dependencies.front());
+                independent::SharedMaterialMaps images(catalog, {});
+                std::string origin;
+                auto strand = images.Strands(entry, "TexD", {}, &origin);
+                Check(strand && strand->Name == "T1" && strand->Width == 64 && strand->Height == 64 &&
+                          strand->Bytes[3] == 0 && strand->Bytes.back() == 255 &&
+                          origin == InspectModReferences(only.Card, scope->Index).at(0).TextureProvider,
+                      "short-name PNG hair atlas not decoded with MOD coordinates or wrong provenance");
+                Check(images.Strands(entry, "TexD", {}, nullptr, true, true).has_value(),
+                      "exact PNG override ignored for an embedded named texture");
+                entry.Category = 351;
+                Check(!images.Strands(entry, "TexD", {}, nullptr) &&
+                          images.Strands(entry, "TexD", {}, nullptr, true).has_value(),
+                      "ordinary accessory was recolored or explicit hair accessory ignored");
+            };
+            loadStrands(chain);
+            auto withAtlas = service.ImportPreview(only, library);
+            Check(withAtlas.Success && withAtlas.CompanionCount == 2, "PNG provider was not imported");
+            auto reopenedCard = imported.FindByPath(Path(withAtlas.Destination)).value();
+            reopenedCard.Dependencies = only.Card.Dependencies;
+            loadStrands(TemporaryPreviewSession::LibraryResources(reopenedCard, library, fresh));
+            add("SamePath", Zip({{"manifest.xml", manifest("same.path")},
+                                 {"abdata/fixture/common/t1.png", alpha}}));
+            Check(inspect().TextureProvider.empty() && TemporaryPreviewSession::Companions(only).Files.size() == 1,
+                  "single texture ambiguity ignored");
+            chain->Index.Priorities[image] = 1;
+            loadStrands(chain);
+            auto atlas = add("Preferred", Zip({{"manifest.xml", manifest("preferred.atlas")},
+                                               {"abdata/fixture/common.unity3d", Data("declared bundle")}}));
+            chain->Index.Priorities[atlas] = 2;
+            CharacterCatalog catalog(library, chain->Data, tpk, chain);
+            catalog.Load();
+            auto entry = catalog.Resolve(only.Card.Dependencies.front());
+            independent::SharedMaterialMaps images(catalog, {});
+            Check(!images.Strands(entry, "TexD", {}, nullptr, true, true) &&
+                      inspect().TextureProvider == Utf8(atlas),
+                  "lower-priority PNG replaced the selected atlas");
+            auto atlasExport = CardExportDependencies(library, chain->Index).Collect(only.Card, CardExportLevel::WithMods);
+            Check(atlasExport.Files.size() == 2 && std::any_of(atlasExport.Files.begin(), atlasExport.Files.end(), [&](auto &file)
+                  { return file.Source == Utf8(atlas); }),
+                  "export chose lower-priority PNG over selected atlas");
+            chain->Index.Priorities[image] = 2;
+            loadStrands(chain);
+            entry.Bundle = entry.Get("TexAB");
+            Check(catalog.AtlasSources(entry, "TexD") == std::vector<std::string>{"fixture/common/t1.png"},
+                  "equivalent PNG override of embedded atlas was skipped");
+            chain->Index.Priorities[image] = 1;
+            Check(catalog.AtlasSources(entry, "TexD").empty(), "low-priority PNG shadowed embedded atlas");
+            chain->Index.Priorities.clear();
+            chain->Index.Files.clear();
+            auto pattern = CharacterAssetReferences::DescribePath(1, "clothes.parts[4].colorInfo[1].pattern");
+            Check(pattern && pattern->Category == 348 && pattern->Property == "outfit.ChaFileClothes.ClothesGlovesPattern1",
+                  "pattern field did not preserve its zero-based zone");
+            for (auto path : {"clothes.parts[0].colorInfo[3].pattern",
+                              "clothes.parts[0].colorInfo[99999999999999999999].pattern",
+                              "clothes.parts[99999999999999999999].colorInfo[0].pattern"})
+                Check(!CharacterAssetReferences::DescribePath(1, path), "invalid pattern property accepted");
+            only.Card.Dependencies = {{"textile.list", 4, 348, pattern->Property}};
+            add("Pattern", Zip({{"manifest.xml", manifest("textile.list")},
+                    {"abdata/list/characustom/pattern.csv",
+                     Data("348,0\nID,Name,MainTexAB,MainTex\n4,Twill,fixture/woven.unity3d,stripe\n")}}));
+            Check(inspect().State == ResourceState::MissingBundle, "textile list counted as texture data");
+            auto cloth = add("Fabric", Zip({{"manifest.xml", manifest("textile.pixels")},
+                                            {"abdata/fixture/woven/stripe.png", alpha}}));
+            auto record = inspect();
+            Check(record.Slot == 4 && record.Provider == Utf8(cloth) && record.State == ResourceState::Available &&
+                      record.Textures.empty() && record.DeclaredTextures == std::vector<std::string>{"stripe"} &&
+                      TemporaryPreviewSession::Companions(only).Files.size() == 2 &&
+                      CardExportDependencies(library, chain->Index).Collect(only.Card, CardExportLevel::WithMods).Files.size() == 2,
+                  "split MainTexAB was lost from diagnostics, import or export");
+            CharacterCatalog fabric(library, chain->Data, tpk, chain);
+            fabric.Load();
+            auto row = fabric.Resolve(only.Card.Dependencies.front());
+            auto tex = fabric.Asset(row.Get("MainTexAB"), row.Get("MainTex"), row.Archive);
+            Check(tex.Bundle.extension() == L".png" && ReadFile(tex.Bundle) == alpha &&
+                      Utf8(fabric.Provider(tex.Bundle)) == record.Provider,
+                  "texture-only mod failed to match the exact PNG provider");
+        }
+        Check(fs::is_empty(data / "TemporaryPreview"), "supplement sessions cleaned");
+        AccessoryChecks(root / "Hints", library, png);
         auto session = open(package);
         auto sessionRoot = session->Storage->Root();
         Check(session->Cards.size() == 3, "multiple valid cards and ignored images");
@@ -621,6 +1192,7 @@ int wmain(int argc, wchar_t **argv)
 {
     auto root = fs::temp_directory_path() / Path("hs2-temporary-preview-checks-" + NewId());
     int result = 0;
+    auto apartment = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     try
     {
         if (argc != 5)
@@ -647,5 +1219,7 @@ int wmain(int argc, wchar_t **argv)
             result = 1;
         }
     }
+    if (SUCCEEDED(apartment))
+        CoUninitialize();
     return result;
 }

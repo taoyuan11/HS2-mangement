@@ -1,4 +1,5 @@
 #include "Character/IndependentHair.h"
+#include "Character/IndependentAssets.h"
 #include "Animation/Animation.h"
 #include "Character/IndependentAppearance.h"
 #include "Character/IndependentWearable.h"
@@ -79,6 +80,12 @@ namespace hs2::independent
                                   (.22f - .104f * pale) * tips;
                     if (strands)
                         scale += .215f;
+                    else
+                    {
+                        // 纯色染发的暗通道已按色素吸收衰减。保留主通道能量及沿发束的明暗差。
+                        float chroma = std::max({base.x, base.y, base.z}) - lightness;
+                        scale += Smooth((chroma - .16f) / .39f) * (.156f + .041f * broad);
+                    }
                     if (layered)
                     {
                         float mid = Smooth(lightness * 8.f) * (1 - Smooth((lightness - .24f) * 2.f));
@@ -111,7 +118,9 @@ namespace hs2::independent
             std::vector<unsigned> Triangles;
             std::vector<uint8_t> Fringe;
             Vector3 Center, Radius;
-            std::array<float, 24> Scalp{};
+            // 在头部坐标系中沿半圆测量支撑面。左右独立，耳侧的最宽点不应决定后脑半径。
+            static constexpr int Rays = 24, Rings = 24;
+            std::array<std::array<float, Rays + 1>, Rings> Scalp{};
             bool Layered = false;
 
             explicit HairMesh(const GpuMeshData &skull)
@@ -129,16 +138,53 @@ namespace hs2::independent
                 Radius = (hi - lo) * .5f;
                 if (Radius.x < .2f || Radius.y < .2f || Radius.z < .2f)
                     throw std::runtime_error("独立头部尺寸异常");
-                // 头围在枕骨上缘不一定是椭圆。分高度测量后半侧头围，给发根保留实际净空。
+                static const auto axes = []
+                {
+                    std::array<Vector2, Rays + 1> result{};
+                    for (int j = 0; j <= Rays; ++j)
+                    {
+                        float angle = Pi * (float(j) / Rays - .5f);
+                        result[j] = {std::sin(angle), -std::cos(angle)};
+                    }
+                    return result;
+                }();
                 for (int i = 0; i < skull.VertexCount; ++i)
                 {
                     auto p = Vector3{skull.Read(0, i, 0), skull.Read(0, i, 1), skull.Read(0, i, 2)} - Center;
                     float h = p.y / Radius.y;
                     if (p.z > 0 || h < -.1f)
                         continue;
-                    auto level = size_t(std::clamp((h + .1f) * 20.f, 0.f, 23.f));
-                    Scalp[level] = std::max(Scalp[level], std::hypot(p.x / Radius.x, p.z / Radius.z));
+                    auto level = size_t(std::clamp((h + .1f) * 20.f, 0.f, float(Rings - 1)));
+                    float x = p.x / Radius.x, z = p.z / Radius.z;
+                    for (int j = 0; j <= Rays; ++j)
+                    {
+                        float support = x * axes[j].x + z * axes[j].y;
+                        Scalp[level][j] = std::max(Scalp[level][j], support);
+                    }
                 }
+                // 头部低模或不同拓扑相邻两圈之间可能没有顶点。沿高度插值，不在发套上产生环状凹槽。
+                for (int j = 0; j <= Rays; ++j)
+                {
+                    int last = -1;
+                    for (int k = 0; k < Rings; ++k)
+                        if (Scalp[k][j] > 0)
+                        {
+                            for (int i = last + 1; i < k; ++i)
+                                Scalp[i][j] = last < 0 ? Scalp[k][j] :
+                                    std::lerp(Scalp[last][j], Scalp[k][j], float(i - last) / (k - last));
+                            last = k;
+                        }
+                }
+            }
+
+            float Clearance(Vector3 local) const
+            {
+                float angle = std::atan2(local.x / Radius.x, std::max(0.f, -local.z / Radius.z));
+                float column = std::clamp((.5f + angle / Pi) * Rays, 0.f, float(Rays));
+                float row = std::clamp((local.y / Radius.y + .1f) * 20.f, 0.f, float(Rings - 1));
+                int j = std::min(int(column), Rays - 1), k = std::min(int(row), Rings - 2);
+                auto radius = [&](int i) { return std::lerp(Scalp[i][j], Scalp[i][j + 1], column - j); };
+                return std::lerp(radius(k), radius(k + 1), row - k);
             }
 
             void Add(Vector3 p, Vector3 normal, Vector2 uv, unsigned step, bool quad, int attachment = -1)
@@ -224,11 +270,9 @@ namespace hs2::independent
                         }
                         if (n.z < .3f && n.y > -.15f && n.y < .99f)
                         {
-                            float row = std::clamp((p.y / Radius.y + .1f) * 20.f, 0.f, 22.f);
-                            int k = int(row);
-                            float bound = std::lerp(Scalp[k], Scalp[k + 1], row - k) + (lining ? .013f : .058f);
+                            float bound = Clearance(p) + (lining ? .013f : .058f);
                             float extra = bound / std::max(.1f, std::hypot(p.x / Radius.x, p.z / Radius.z)) - 1;
-                            float f = 1 + std::clamp(extra, 0.f, .23f) * Smooth((.30f - n.z) * 3.5f) *
+                            float f = 1 + std::clamp(extra, lining ? -.16f : 0.f, .23f) * Smooth((.30f - n.z) * 3.5f) *
                                               Smooth((n.y + .15f) * 7.f) * Smooth((.99f - n.y) * 10.f);
                             p.x *= f;
                             p.z *= f;
@@ -301,7 +345,7 @@ namespace hs2::independent
                 }
             }
 
-            template <class Path> void Braid(Path path, float width, float turns)
+            template <class Path> void Braid(Path path, float width, float turns, int attachment = -1)
             {
                 // 三束的横向运动错开 120 度，深度每圈交替两次。每一处交叉都有一束在上，一束在下。
                 constexpr int Steps = 120, Sides = 12;
@@ -334,7 +378,7 @@ namespace hs2::independent
                         {
                             float a = 2 * Pi * j / Sides;
                             auto n = axis * std::cos(a) + normal * std::sin(a);
-                            Add(p + n * (radius * .51f), n, {strand * .33f + .13f * std::cos(a), t}, Sides + 1, i && j);
+                            Add(p + n * (radius * .51f), n, {strand * .33f + .13f * std::cos(a), t}, Sides + 1, i && j, attachment);
                         }
                     }
                 }
@@ -400,11 +444,11 @@ namespace hs2::independent
                 return p;
             };
             auto lock = [&](auto path, Vector3 normal, float width, float thickness, float phase,
-                            int joint = -1, bool follow = false)
+                            int joint = -1, bool follow = false, float openness = 0.f)
             {
                 for (auto &p : path)
                     p = frame(p);
-                hair.Lock(path, normal, width, thickness, phase, joint, follow);
+                hair.Lock(path, normal, width, thickness, phase, joint, follow, 0.f, openness);
             };
             for (float side : {-1.f, 1.f})
             {
@@ -415,7 +459,7 @@ namespace hs2::independent
                         float phase = 2.38f * i + 4.61f * layer + side;
                         float q = std::cos(phase), wave = std::sin(phase);
                         float a = std::lerp(1.133f, Pi, t);
-                        float curl = .32f * wave + .078f + .146f * layer;
+                        float curl = .238f * wave + .078f + .218f * layer;
                         auto polar = [side](float theta, float radius, float height)
                         {
                             return Vector3{side * std::sin(theta) * radius, height,
@@ -423,7 +467,7 @@ namespace hs2::independent
                         };
                         float front = Smooth((.32f - t) * 4.2f);
                         float nape = Smooth((t - .18f) * 2);
-                        float lift = .068f * q + .116f * layer;
+                        float lift = .075f * q + .158f * layer;
                         float end = -.61f - (.642f + drop) * nape - .115f * front + .34f * layer + .151f * wave;
                         float spread = 1.064f + .187f * layer - .434f * nape - .336f * front;
                         float bend = .486f * (1 - .49f * front) * q;
@@ -435,15 +479,15 @@ namespace hs2::independent
                                              polar(a + curl * .42f, 1.138f + lift, end * .36f),
                                              polar(a + curl + .46f * shift * nape, spread + .069f * q, end * .84f),
                                              polar(a + curl + .091f * q + shift * nape, spread + .21f * wave + reach * nape, end)},
-                                  {side * std::sin(a), 0, std::cos(a)}, .195f + .055f * q, .072f + .019f * wave,
-                                  phase, attachment, true);
+                                  {side * std::sin(a), 0, std::cos(a)}, .165f + .059f * q, .067f + .017f * wave,
+                                  phase, attachment, true, .214f + .176f * layer);
                     }
                 // 颈侧的长发从耳朵后侧掠过，发尖在衣领上方翻向外侧。
                 for (int i = 0; i < 5; ++i)
                 {
                     float t = i / 4.f, q = std::cos(2.4f * i + side);
                     float z = .414f - .416f * t;
-                    float end = -1.113f + .28f * t + .142f * q;
+                    float end = -1.045f + .316f * t + .184f * q;
                     float spread = .96f - .32f * t;
                     lock(std::array{Vector3{side * .71f, .49f, z}, Vector3{side * 1.029f, .13f, z},
                                          Vector3{side * 1.098f, -.21f, z + .059f},
@@ -451,7 +495,7 @@ namespace hs2::independent
                                          Vector3{side * (.664f + .066f * q), end * .75f, z + .122f},
                                          Vector3{side * (spread - .062f), end * 1.13f, z + .147f},
                                          Vector3{side * (spread + .13f), end, z + .10f}},
-                              {side, 0, .52f}, .103f - .036f * t, .051f, q, attachment, true);
+                              {side, 0, .52f}, .071f - .031f * t, .037f, q, attachment, true, .374f);
                 }
                 // 耳后的次级发束与颈侧长发之间保留空隙，发尖弯向外侧。
                 for (int i = 0; i < 4; ++i)
@@ -466,33 +510,33 @@ namespace hs2::independent
                     lock(std::array{at(.59f, .79f, .11f), at(1.02f, .594f, .05f), at(1.28f, .22f, .03f),
                                     at(1.33f, -.218f, -.056f), at(1.26f - .168f * v, -.633f, .0f),
                                     at(1.086f - .17f * v, h, .08f), at(.879f - .14f * v, h + .03f, .14f)},
-                         {side, 0, -.34f}, .06f + .057f * v, .042f, k, attachment, true);
+                         {side, 0, -.34f}, .046f + .046f * v, .038f, k, attachment, true, .321f);
                 }
                 // 太阳穴附近向外翘起一层，再用从分缝到面颊的内卷发束包住发际。
                 for (int i = 0; i < 5; ++i)
                 {
                     float t = i * .25f;
                     float x = side * (1.253f + .087f * t), z = .24f - .12f * t;
-                    float end = -.06f + .035f * t + .013f * side;
+                    float end = .105f + .081f * t + .013f * side;
                     lock(std::array{Vector3{.07f * side, 1.09f, .26f},
                                          Vector3{x * .39f, 1.059f, .51f}, Vector3{x * .74f, .79f, .533f},
                                          Vector3{x * .89f, .53f, .453f}, Vector3{x * .97f, .23f, z + .132f},
-                                         Vector3{x * 1.08f, end, z}, Vector3{x * 1.311f, end - .021f, z - .233f}},
-                              {side, 0, .38f}, .212f - .114f * t, .046f, .164f * i, -1, true);
+                                         Vector3{x * 1.08f, end, z}, Vector3{x * 1.235f, end - .063f, z - .402f}},
+                              {side, 0, .38f}, .183f - .104f * t, .049f, .164f * i, -1, true, .235f);
                 }
                 for (int i = 0; i < 7; ++i)
                 {
                     float t = i / 6.f, q = std::cos(2.36f * i + side);
-                    float x = side * (.651f + .497f * t);
-                    float z = .841f - .38f * t + .031f * q;
-                    float end = -.123f - .081f * t + .023f * q;
+                    float x = side * (.639f + .424f * t);
+                    float z = .868f - .33f * t + .048f * q;
+                    float end = -.111f - .111f * t + .035f * q;
                     lock(std::array{Vector3{.036f * side, 1.095f, .44f},
                                          Vector3{x * .47f, 1.14f - .036f * t, .61f},
                                          Vector3{x * .843f, .897f, .779f - .125f * t},
                                          Vector3{x, .514f, z + .118f}, Vector3{x * 1.111f, .181f, z + .03f},
-                                         Vector3{x * .947f, -.039f, z - .036f},
-                                         Vector3{x * (.785f + .066f * q), end, z - .028f}},
-                              {side * .68f, 0, 1}, .19f - .076f * t, .062f, i * .287f, -1, true);
+                                         Vector3{x * .96f, .065f + end * .36f, z - .036f},
+                                         Vector3{x * (.659f + .098f * q), end, z - .014f}},
+                              {side * .68f, 0, 1}, .156f - .049f * t, .053f, i * .287f, -1, true, .213f);
                 }
             }
 
@@ -501,41 +545,51 @@ namespace hs2::independent
                 float u = .25f * i;
                 lock(std::array{Vector3{-.27f, 1.016f, -.52f}, Vector3{-.63f, .807f, -.936f},
                                      Vector3{-.79f, .464f, -1.072f},
-                                     Vector3{-.535f - .266f * u, .113f, -1.242f + .119f * u},
-                                     Vector3{-.263f - .417f * u, -.164f, -1.21f + .063f * u},
-                                     Vector3{.064f - .534f * u, -.405f, -1.046f}},
+                                     Vector3{-.535f - .266f * u, .113f, -1.46f + .119f * u},
+                                     Vector3{-.263f - .417f * u, -.164f, -1.31f + .063f * u},
+                                     Vector3{.064f - .534f * u, -.405f, -1.106f}},
                           {-.274f, 0, -1}, .157f, .046f, i * .173f, attachment, true);
             }
 
             // 两片交叠的斜刘海从中央向眉弓收拢。用额头的弧度控制厚度，侧看时露出鼻尖。
             lock(std::array{Vector3{0, 1.06f, .362f}, Vector3{0, .91f, .683f},
                                  Vector3{-.045f, .704f, .876f}, Vector3{-.068f, .426f, .953f},
-                                 Vector3{-.093f, .175f, .951f}, Vector3{-.122f, -.003f, .932f}},
-                      {0, 0, 1}, .302f, .069f, .09f);
+                                 Vector3{-.093f, .232f, .951f}, Vector3{-.122f, .047f, .932f}},
+                      {0, 0, 1}, .246f, .058f, .09f, -1, false, .23f);
             for (int i = 0; i <= 10; ++i)
             {
                 float t = i * .1f, q = std::sin(2.1f * i);
                 float x = .068f + .302f * t;
-                float end = .084f - .366f * t + .027f * q;
+                float end = .008f - .215f * Smooth((t - .35f) * 2.59f) + .024f * q;
                 float z = 1.068f + .027f * q + .023f * t;
-                float tip = -.021f + .047f * q + .129f * t * t * t;
+                float tip = -.014f + .018f * q + .094f * t * t * t;
                 lock(std::array{Vector3{-.036f, 1.08f, .39f}, Vector3{x * .67f, 1.189f + .022f * q, .62f},
                                      Vector3{x, .904f, .834f}, Vector3{x * .862f, .614f, z},
                                      Vector3{x * .61f, .356f, z + .023f},
-                                     Vector3{(.134f - .196f * t) + .021f * q, .122f + .122f * t * t, z - .052f},
+                                     Vector3{(.091f - .124f * t) + .006f * q, .151f + .109f * t * t, z - .048f},
                                      Vector3{end, tip, z - .146f}},
-                          {0, 0, 1}, .158f - .026f * q, .054f, i * .373f, -1, true);
+                          {0, 0, 1}, .122f - .015f * q, .051f, i * .373f, -1, true, .174f);
             }
             for (int i = 0; i < 7; ++i)
             {
                 float t = i / 6.f, q = std::sin(2.1f * i);
-                float x = -.109f - .449f * t, end = -.077f - .427f * t;
+                float x = -.103f - .476f * t, end = -.162f - .472f * t;
                 float z = 1.038f + .032f * q - .128f * t;
                 lock(std::array{Vector3{.03f, 1.134f, .32f}, Vector3{x * .544f, 1.162f, .61f},
                                      Vector3{x, .821f, .825f - .075f * t}, Vector3{x * 1.043f, .509f, z},
-                                     Vector3{x * .992f, .248f + .118f * t, z - .011f},
-                                     Vector3{end, -.022f + .349f * t + .032f * q, z - .095f}},
-                          {-.27f, 0, 1}, .169f, .051f, i * .227f, -1, true);
+                                     Vector3{x * .935f, .306f + .143f * t, z - .011f},
+                                     Vector3{end, .049f + .326f * t + .032f * q, z - .095f}},
+                          {-.27f, 0, 1}, .126f, .049f, i * .227f, -1, true, .298f);
+            }
+            // 从分缝上方掠过主束，两端收薄，侧视时保持单独的曲线轮廓。
+            for (int i = 0; i < 4; ++i)
+            {
+                float offset = .017f * i;
+                lock(std::array{Vector3{.05f, 1.086f, .32f}, Vector3{.246f, 1.141f, .66f},
+                                Vector3{.281f, .941f, .895f}, Vector3{.157f + offset, .631f, 1.106f},
+                                Vector3{-.021f, .411f + offset, 1.186f}, Vector3{-.288f, .247f + offset, 1.101f},
+                                Vector3{-.589f + offset, .164f, .851f}},
+                     {0, 0, 1}, .059f - .012f * i, .016f, .81f * i, -1, true, .481f);
             }
         }
 
@@ -711,6 +765,112 @@ namespace hs2::independent
                                    radius * std::cos(a) - .16f * t};
                 },
                 .079f, 5.7f);
+        }
+
+        // 用头骨的局部半径构造发束，发根从分缝处梳向两侧，在耳后收拢或越过肩胛。
+        // 分束移动只影响外层和发梢，贴头的内衬保持原位。
+        void StyledLocks(HairMesh &hair, const Parameter &bundles, HairShape style, bool fringe, int attachment)
+        {
+            HairAdjustment root(ItemAt(bundles, 0));
+            if (style == HairShape::Bun)
+            {
+                // 盘发由一圈承托发束与交错盘绕的细辫组成，外缘沿头骨后上方倾斜。
+                for (int k = 0; k < 5; ++k)
+                {
+                    float phase = 2.39996f * k;
+                    hair.Braid([=](float t)
+                    {
+                        float a = phase + (1.03f + .06f * k) * 2 * Pi * t;
+                        float radius = .325f + .069f * std::sin(phase + t * Pi);
+                        float y = std::sin(a) * radius;
+                        return Vector3{.7f * root.X + radius * std::cos(a), .876f + root.Y * .46f + y,
+                                       -.86f + .68f * y + .082f * std::cos(phase) + root.Z};
+                    }, .102f, 2.3f, attachment);
+                }
+            }
+            for (int j = 0; j < 2; ++j)
+            {
+                float sign = j ? -1.f : 1.f;
+                HairAdjustment side(ItemAt(bundles, j + 1));
+                if (style == HairShape::Braids)
+                {
+                    // 左右编发各自从耳后垂下，经过肩部时向后退让。
+                    hair.Braid([=](float t)
+                    {
+                        float arc = std::sin(t * Pi);
+                        float across = .83f + .43f * arc + .19f * t;
+                        return Vector3{sign * across + side.X * t + side.Swing * t * t,
+                                       -.11f + t * (-3.36f + side.Y + root.Y),
+                                       -.62f - .96f * Smooth(t * 2.5f) + (side.Z + side.Pitch * t * .45f) * t};
+                    }, .156f, 6.8f, attachment);
+                }
+                for (int i = 0; i < 42; ++i)
+                {
+                    float u = (i + .33f) / 42.f;
+                    float a = 1.31f + u * (Pi - 1.31f);
+                    float x = sign * std::sin(a), z = std::cos(a);
+                    float phase = i * 2.39996f + sign;
+                    float wave = std::cos(phase), ripple = .046f * wave;
+                    bool fine = i % 3 != 0;
+                    float width = fine ? .026f : .157f;
+                    float depth = fine ? .013f : .061f;
+                    auto crown = Vector3{.04f * x, 1.042f + .019f * wave, .23f * z};
+                    auto arch = Vector3{.67f * x, .888f + ripple * .48f, .72f * z};
+                    auto temp = Vector3{(1.054f + ripple) * x, .42f + ripple, 1.115f * z};
+                    if (style == HairShape::Waves)
+                    {
+                        float length = 3.45f + .27f * wave + .35f * u - root.Y - side.Y;
+                        float swing = .18f * std::sin(4 * a + phase * .29f) + side.Swing;
+                        float spread = 1.28f + .26f * std::sin(phase);
+                        float behind = .76f * z - 1.32f + .45f * side.Z;
+                        hair.Lock(std::array{crown, arch, temp,
+                                             Vector3{(1.126f + ripple) * x, -.15f, z * 1.16f - .23f},
+                                             Vector3{(1.03f + ripple) * x, -.57f, z * .82f - .73f},
+                                             Vector3{(1.16f + ripple) * x + side.X, -1.02f, z * .80f - 1.22f},
+                                             Vector3{spread * x + swing, -.45f * length, behind - .22f},
+                                             Vector3{(spread + .17f) * x - .16f * wave, -.63f * length, behind + .12f},
+                                             Vector3{spread * x + ripple, -.79f * length, behind - .17f},
+                                             Vector3{(spread - .12f) * x + side.X, -.91f * length, behind + ripple},
+                                             Vector3{(spread + .09f) * x + swing, -length, behind + .43f * side.Pitch}},
+                                  {x, 0, z}, width * 1.48f, depth, phase, attachment, true);
+                    }
+                    else if (style == HairShape::Bun)
+                    {
+                        float tip = .81f + .12f * wave + root.Y * .46f;
+                        hair.Lock(std::array{crown, arch, temp,
+                                             Vector3{(1.09f + ripple) * x, .19f - .39f * u, 1.11f * z - .12f},
+                                             Vector3{.84f * x, .23f - .19f * u, -1.01f - .32f * u},
+                                             Vector3{.44f * x, .52f + ripple, -1.19f + ripple},
+                                             Vector3{.68f * root.X + .13f * x, tip, -.85f + root.Z}},
+                                  {x, 0, z}, width, depth, phase, attachment, true);
+                    }
+                    else
+                    {
+                        hair.Lock(std::array{crown, arch, temp,
+                                             Vector3{(1.105f + ripple) * x, .15f - .42f * u, 1.14f * z - .12f},
+                                             Vector3{.37f * x + .55f * sign, -.15f - .25f * u, -.61f + .42f * z},
+                                             Vector3{sign * .90f, -.30f + ripple, -.69f + ripple}},
+                                  {x, 0, z}, width * 1.18f, depth, phase, attachment, true);
+                    }
+                }
+                // 前额保持开口，沿颞部向下铺实束和少量向外卷的细丝。
+                for (int i = 0; i < 26; ++i)
+                {
+                    float u = i / 25.f, phase = 2.4f * i + sign, ripple = .034f * std::sin(phase);
+                    float w = sign * (.751f + u * .32f) + ripple;
+                    float h = -.61f + .37f * u + .106f * std::cos(phase);
+                    float z = .823f - .52f * u;
+                    float part = fringe ? .053f : .325f;
+                    hair.Lock(std::array{Vector3{sign * part, 1.037f + .013f * u, .252f - .22f * u},
+                                         Vector3{.41f * w, 1.006f + ripple, .59f - .26f * u},
+                                         Vector3{.69f * w, .766f, z + .116f},
+                                         Vector3{.96f * w, .386f + ripple, z + .142f},
+                                         Vector3{1.04f * w, .088f + ripple, z + .067f},
+                                         Vector3{w + .14f * side.X, .63f * h, z + ripple},
+                                         Vector3{.91f * w + ripple, h + .21f * side.Y, z + .041f + ripple}},
+                              {sign * .7f, 0, 1}, i % 3 ? .013f : .105f, i % 3 ? .006f : .033f, phase, -1, true);
+                }
+            }
         }
 
         void ShapeBundles(HairMesh &hair, const Parameter &bundles, HairShape shape, float fullness, bool fringe,
@@ -925,8 +1085,15 @@ namespace hs2::independent
                     else if (crown)
                     {
                         float front = size * Smooth((q.z - .53f) / .55f);
-                        p.y -= .056f * front;
-                        p.z += .018f * front;
+                        // 发带从前额绕过两鬓，侧面的垂饰需要避开刘海与鬓发的交叠。
+                        // 内层、切面和边框共用变换，保持接缝连续。远处的悬挂饰品不参与。
+                        float high = Smooth((1.77f - q.y) / .58f) * Smooth((q.y - .26f) / .36f);
+                        float span = Smooth((1.14f - std::abs(q.x)) / .29f);
+                        float inset = Smooth((q.z + .05f) / .51f) * Smooth((1.31f - q.z) / .27f);
+                        float fit = high * span * inset;
+                        p.x += size * q.x * .144f * fit;
+                        p.y -= .043f * front;
+                        p.z += .091f * front + .039f * size * fit;
                     }
                     else
                         p.z += .062f * size * Smooth((q.z - .02f) / .49f);
@@ -939,7 +1106,7 @@ namespace hs2::independent
     // 同一后发预制件常拆成发丝、发根内衬和发饰。按主发束求一次形变，所有部件共享，
     // 否则短内衬会被当成独立短发抬高，穿出长发的分缝。
     void FitHairCrown(NativeCharacterScene &scene, const GpuMeshData &strands, Vector3 center, float size,
-                      std::stop_token token)
+                      std::stop_token token, const GpuMeshData *fringeSkull)
     {
         if (strands.VertexCount <= 0 || !(size > 0) || !std::isfinite(size))
             return;
@@ -956,7 +1123,18 @@ namespace hs2::independent
         if (high <= 0)
             return;
         float shortHair = Smooth((low + 1.58f) / .84f);
-        float lift = std::clamp(std::lerp(1.69f, 1.77f, shortHair) - high, 0.f, .20f);
+        float crown = std::lerp(1.69f, 1.77f, shortHair);
+        if (fringeSkull)
+        {
+            // 独立刘海从头皮生长，短后发按颅顶留出相邻发束的厚度。
+            // 整件假发和分件 MOD 保留自身的发冠间距，避免暴露额前内衬。
+            float skull = 0;
+            for (int i = 0; i < fringeSkull->VertexCount; ++i)
+                skull = std::max(skull, (fringeSkull->Read(0, i, 1) - center.y) / size);
+            if (skull >= .9f && skull < 1.6f)
+                crown = std::lerp(crown, skull + .235f, shortHair);
+        }
+        float lift = std::clamp(crown - high, 0.f, .20f);
         if (lift == 0)
             return;
         for (auto &r : scene.Renderers)
@@ -1080,6 +1258,176 @@ namespace hs2::independent
         }
     }
 
+    template<class Conform>
+    static void ConformFringe(GpuMeshData &mesh, Conform conform, std::stop_token token)
+    {
+        for (int i = 0; i < mesh.VertexCount; ++i)
+        {
+            if ((i & 4095) == 0)
+                CheckCancelled(token);
+            Vertex v;
+            auto data = mesh.VertexBytes.data() + i * sizeof(Vertex);
+            std::memcpy(&v, data, sizeof(v));
+            if (v.Indices[0] != Rig::HairRoot || v.Weights[0] < .99f)
+                continue;
+            auto p = conform(v.Position);
+            if (!(LengthSquared(p - v.Position) > 1.e-10f && LengthSquared(p - v.Position) < .39f))
+                continue;
+            // 形变后的切线、法线仍与发丝方向正交。
+            constexpr float step = .003f;
+            Vector3 t{v.Tangent.x, v.Tangent.y, v.Tangent.z};
+            auto t1 = Unit(conform(v.Position + t * step) - p, t);
+            auto b = conform(v.Position + Cross(v.Normal, t) * step) - p;
+            v.Normal = Unit(Cross(t1, b), v.Normal);
+            v.Tangent = {t1.x, t1.y, t1.z, v.Tangent.w};
+            v.Position = p;
+            std::memcpy(data, &v, sizeof(v));
+        }
+    }
+
+    // 部分后发预制件自带横跨眉弓的刘海。按两眼间距取额前八段下轮廓，
+    // 仅对两侧都有发梢且已垂到眉弓附近的发片补偿头模比例差。
+    void FitCombinedFringe(NativeCharacterScene &scene, Vector3 left, Vector3 right, float size, std::stop_token token)
+    {
+        if (!(size > 0) || !std::isfinite(size))
+            return;
+        const auto mid = (left + right) * .5f;
+        float spacing = std::abs(left.x - right.x) * .5f / size;
+        if (!(spacing > .1f && spacing < .6f))
+            return;
+        std::set<GpuMeshData *> fitted;
+        for (auto &r : scene.Renderers)
+        {
+            if (r->Role != "hair" || r->Slot != 0 || !r->Mesh || !r->Part || r->Part->Prefab.Bundle == "builtin" ||
+                r->Materials.empty() || !r->Materials.front())
+                continue;
+            auto &values = r->Materials.front()->Floats;
+            if (!values.contains("IndependentHair") || values.contains("IndependentOrnament") ||
+                values.contains("IndependentHairLining") || !fitted.insert(r->Mesh.get()).second)
+                continue;
+            auto &mesh = *r->Mesh;
+            if (mesh.VertexBytes.size() != size_t(mesh.VertexCount) * sizeof(Vertex) ||
+                mesh.BindPoses.size() <= Rig::HairRoot || r->Bones.size() <= Rig::HairRoot ||
+                !r->Bones[Rig::Head] || !r->Bones[Rig::HairRoot])
+                continue;
+            auto pose = [&](int bone)
+            {
+                return MultiplyMatrix(mesh.BindPoses[bone], r->Bones[bone]->WorldMatrix());
+            };
+            auto toHead = MultiplyMatrix(pose(Rig::HairRoot), InverseMatrix(pose(Rig::Head)));
+            auto toHair = InverseMatrix(toHead);
+            auto local = [&](Vector3 p) { return (TransformPoint(p, toHead) - mid) / size; };
+            std::array<float, 8> edge;
+            edge.fill(1);
+            for (int i = 0; i < mesh.VertexCount; ++i)
+            {
+                if ((i & 4095) == 0)
+                    CheckCancelled(token);
+                Vertex v;
+                std::memcpy(&v, mesh.VertexBytes.data() + i * sizeof(Vertex), sizeof(v));
+                if (v.Indices[0] != Rig::HairRoot || v.Weights[0] < .99f)
+                    continue;
+                auto q = local(v.Position);
+                float t = .5f + q.x / (2.8f * spacing);
+                if (!(q.z > .20f && q.z < .78f && q.y > -.14f && q.y < .38f && t >= 0 && t < 1))
+                    continue;
+                auto &cell = edge[size_t(t * edge.size())];
+                cell = std::min(cell, q.y);
+            }
+            if (std::max(edge[3], edge[4]) > .32f)
+                continue;
+            std::sort(edge.begin(), edge.end());
+            if (edge[5] > .31f || edge[2] < .08f)
+                continue;
+            float drop = std::clamp(.81f * (edge[3] - .043f), 0.f, .094f);
+            auto conform = [&](Vector3 point)
+            {
+                auto q = local(point);
+                float forward = Smooth((q.z - .09f) / .23f) * Smooth((.88f - q.z) / .25f);
+                float band = Smooth((.83f - q.y) / .62f);
+                float arch = Smooth((2.40f - std::abs(q.x) / spacing) / .95f);
+                float under = Smooth((q.y + .11f) / .18f);
+                float move = forward * band * arch * under * drop;
+                // 保持拱形和单侧挑染。靠近瞳孔的发梢逐渐减小行程，脸颊两侧长发不受牵动。
+                float eye = Smooth((.24f - std::abs(std::abs(q.x) - spacing)) / .17f);
+                float limit = Smooth((q.y - .013f) / .112f);
+                float clearance = std::lerp(-.061f, .026f, eye);
+                q.y -= std::min(std::max(0.f, q.y - clearance), move * std::lerp(1.f, limit, eye));
+                q.z -= .21f * move * Smooth((q.z - .24f) / .16f);
+                return TransformPoint(mid + q * size, toHair);
+            };
+            ConformFringe(mesh, conform, token);
+            r->CachedBounds.reset();
+        }
+    }
+
+    // 中分长刘海常与整套发髻自带的鬓发重叠。按变形后的眼窝与发根相对位置收拢发片，
+    // 使其沿眉弓两侧垂下。只处理向两颊延伸、中央留空的发束，不改变齐刘海和刻意遮眼的单侧发型。
+    void FitTempleLocks(NativeCharacterScene &scene, Vector3 left, Vector3 right, float size, std::stop_token token)
+    {
+        if (!std::isfinite(size) || size <= 0)
+            return;
+        const auto mid = (left + right) * .5f;
+        const float spacing = std::abs(left.x - right.x) * .5f / size;
+        if (!(spacing > .1f && spacing < .6f))
+            return;
+        std::set<GpuMeshData *> fitted;
+        for (const auto &r : scene.Renderers)
+        {
+            if (r->Role != "hair" || (r->Slot != 1 && r->Slot != 3) || !r->Mesh || !r->Part ||
+                r->Part->Prefab.Bundle == "builtin" || r->Materials.empty() ||
+                !r->Materials.front()->Floats.contains("IndependentHair") || !fitted.insert(r->Mesh.get()).second)
+                continue;
+            auto &mesh = *r->Mesh;
+            if (mesh.VertexBytes.size() != size_t(mesh.VertexCount) * sizeof(Vertex) ||
+                mesh.BindPoses.size() <= Rig::HairRoot || r->Bones.size() <= Rig::HairRoot)
+                continue;
+            auto pose = [&](int bone)
+            {
+                return MultiplyMatrix(mesh.BindPoses[bone], r->Bones[bone]->WorldMatrix());
+            };
+            auto toHead = MultiplyMatrix(pose(Rig::HairRoot), InverseMatrix(pose(Rig::Head)));
+            auto toHair = InverseMatrix(toHead);
+            auto local = [&](Vector3 p) { return (TransformPoint(p, toHead) - mid) / size; };
+            int center = 0, sides[2]{}, tips[2]{};
+            for (int i = 0; i < mesh.VertexCount; ++i)
+            {
+                if ((i & 4095) == 0)
+                    CheckCancelled(token);
+                Vector3 p;
+                std::memcpy(&p, mesh.VertexBytes.data() + i * sizeof(Vertex), sizeof(p));
+                auto q = local(p);
+                if (q.z < -.21f || q.y > .22f || std::abs(q.x) > .9f)
+                    continue;
+                bool side = q.x > 0;
+                if (std::abs(q.x) < spacing * .72f)
+                    ++center;
+                else if (q.y < -.33f)
+                    ++tips[side];
+                else
+                    ++sides[side];
+            }
+            if (std::min({tips[0], tips[1], sides[0], sides[1]}) < 4 || center * 8 > sides[0] + sides[1])
+                continue;
+            auto conform = [&](Vector3 point)
+            {
+                auto p = local(point);
+                float x = std::abs(p.x);
+                float band = Smooth((p.y + .70f) / .57f) * Smooth((.64f - p.y) / .52f);
+                float outside = Smooth((x - spacing * .55f) / .19f) * Smooth((.84f - x) / .34f);
+                float amount = band * outside * Smooth((p.z + .06f) / .27f);
+                // 靠近眉弓时为眉毛与睫毛的独立网格留出厚度，鬓发在颧骨下方恢复原曲线。
+                float brow = Smooth((p.y + .06f) / .24f) * Smooth((.50f - p.y) / .19f);
+                float space = std::max(0.f, p.z - .196f - .096f * brow);
+                p.z -= std::min(.119f, .50f * space) * amount;
+                p.x += std::copysign(.052f * amount, p.x);
+                p.y += .017f * amount;
+                return TransformPoint(mid + p * size, toHair);
+            };
+            ConformFringe(mesh, conform, token);
+        }
+    }
+
     void FitHairRoots(const GpuMeshData &skull, NativeSceneRenderer &hair, std::stop_token token)
     {
         auto &mesh = *hair.Mesh;
@@ -1107,11 +1455,12 @@ namespace hs2::independent
             float h = p.y / scalp.Radius.y, z = p.z / scalp.Radius.z;
             if (h < -.40f || h >= .99f || z > -.12f)
                 continue;
-            float row = std::clamp((h + .1f) * 20, 0.f, 22.f);
-            int k = int(row);
-            float bound = std::lerp(scalp.Scalp[k], scalp.Scalp[k + 1], row - k) + .095f;
+            float bound = scalp.Clearance(p) + .046f;
             float radius = std::hypot(p.x / scalp.Radius.x, z);
-            float push = std::clamp(bound - radius, 0.f, .36f);
+            // 用光滑的距离约束保留薄片的内外层次。硬截断会把整个编发压在同一曲面上。
+            float gap = radius - bound;
+            float push = .5f * (std::sqrt(gap * gap + .009f) - gap);
+            push = std::min(.36f, push) * (1 - Smooth((gap - .11f) / .19f));
             if (push <= 0)
                 continue;
             float amount = Smooth((-.12f - z) * 3.1f) * Smooth((h + .4f) * 3.4f) * Smooth((.99f - h) * 6.f);
@@ -1317,6 +1666,17 @@ namespace hs2::independent
         return false;
     }
 
+    HairShape AlternativeHairShape(std::string_view key)
+    {
+        static constexpr HairShape shapes[]{HairShape::Bob, HairShape::Gathered, HairShape::TwinCurls,
+                                             HairShape::Waves, HairShape::Braids, HairShape::Bun};
+        static_assert(std::size(shapes) == std::size(ProceduralHair));
+        for (size_t i = 0; i < std::size(shapes); ++i)
+            if (ProceduralHair[i].Mesh == key)
+                return shapes[i];
+        return HairShape::Natural;
+    }
+
     FrontStyle FrontShape(const Parameter &parameters)
     {
         switch (parameters.Int("id"))
@@ -1348,7 +1708,19 @@ namespace hs2::independent
         if (!straight && !swept)
             hair.Layered = true;
         if (swept)
+        {
+            hair.Layered = true;
             part += .16f;
+        }
+        // 斜刘海由发旋、两侧鬓发、前额主束和两束细发组成。卡片可保存超出常规滑杆范围的发梢。
+        auto adjust = [&](int bundle, const char *name, int axis, float neutral)
+        {
+            auto &values = ItemAt(bundles, bundle).Get(name);
+            if (values.Children.size() <= size_t(axis))
+                return 0.f;
+            float value = float(values.Children[axis].Number);
+            return std::isfinite(value) ? std::clamp(value - neutral, -1.7f, 1.7f) : 0.f;
+        };
         for (int j = 0; j < 2; ++j)
         {
             float side = j ? -1.f : 1.f;
@@ -1368,15 +1740,30 @@ namespace hs2::independent
                 float bend = tilt * fringe + outward * t;
                 float tip = .24f + height - .067f * t * t + .011f * wave;
                 float mid = x, curl = 0.f;
+                float openness = 0.f;
                 if (swept)
                 {
-                    float sweep = 1 - Smooth((t - .15f) * 1.29f);
-                    bend -= .467f * sweep;
-                    mid = .94f * x + .08f;
-                    curl = -.087f * sweep;
-                    tip += .156f - .032f * x - .024f * t * t + .46f * length * t + .031f * sweep +
-                           .027f * wave;
-                    arc += .067f * sweep;
+                    bool accent = (fine && index % 5 == 1) || (!fine && index % 6 == 3);
+                    int bundle = accent ? 4 + j : t > .61f ? 1 + j : 3;
+                    auto moveRate = [&](int k) { return adjust(bundle, "moveRate", k, k == 0 ? .5f : k == 1 ? 1.f / 6 : 2.f / 3); };
+                    auto turn = [&](int k) { return adjust(bundle, "rotRate", k, .5f); };
+                    float sweep = 1 - Smooth((t - .12f) * 1.22f);
+                    float outer = Smooth((t - .47f) * 2.16f);
+                    // 分缝处的短束向眉弓内侧梳拢，另一侧越过眉心。细发错开在主束的外层。
+                    float split = Smooth((x - .41f) * 5.5f);
+                    float ridge = std::sin(21 * x + .4f);
+                    float flow = .039f * ridge + .011f * wave;
+                    float curlOut = .12f * moveRate(0) + .21f * turn(2);
+                    float shift = .122f * moveRate(1) - .082f * turn(0);
+                    bend = (.38f * tilt - .354f) * sweep - .176f * x * outer + curlOut + flow + .090f * split;
+                    mid = .836f * x + .102f + .36f * curlOut + flow * .36f;
+                    curl = -.051f * sweep;
+                    tip = .298f + height + shift + .024f * sweep - .082f * outer +
+                          .022f * wave + .026f * ridge - .02f * accent;
+                    tip = std::max(tip, .117f - .15f * outer);
+                    arc += .066f * sweep + .063f * moveRate(2) + .103f * turn(0) + .046f * turn(1) * x;
+                    arc += .031f * ridge + .019f * accent - .025f * t;
+                    openness = fine ? .731f : accent ? .646f : .316f;
                 }
                 else if (straight)
                 {
@@ -1412,7 +1799,7 @@ namespace hs2::independent
                         arc -= .063f * u;
                     }
                 }
-                float width = fine ? .009f : straight ? .058f : .081f;
+                float width = fine ? .009f : straight ? .058f : swept ? .073f : .081f;
                 float final = x + bend;
                 bool centerLock = !straight && !swept && t < .405f;
                 hair.Lock(std::array{Vector3{part + .085f * x, 1.049f, .055f - .21f * t},
@@ -1423,7 +1810,7 @@ namespace hs2::independent
                                      Vector3{std::lerp(mid, final, centerLock ? .733f : .66f), std::lerp(.62f, tip, .83f), arc + .022f},
                                      Vector3{final + .018f * wave, tip, arc - (centerLock ? .153f : straight ? .014f : .046f)}},
                           {.59f * x, 0, 1}, width, fine ? .005f : .022f, phase, -1, true,
-                          straight ? .78f : swept ? .19f : .028f);
+                          straight ? .78f : swept ? .092f : .028f, openness);
             }
         }
         hair.Publish(renderer, rig, parameters, "independent_fringe");
@@ -1717,9 +2104,12 @@ namespace hs2::independent
         length *= 1 + .30f * Slider(adjustment.Get("moveRate"), 1);
         float turn = .26f * Slider(adjustment.Get("rotRate"), 0);
         int attachment = rig.BackHair >= 0 ? rig.BackHair : Rig::HairRoot;
-        if (!rootsOnly && bundles.Children.size() == 3 && shape != HairShape::Natural)
+        if (!rootsOnly && shape != HairShape::Natural)
         {
-            ShapeBundles(hair, bundles, shape, fullness, fringe, attachment);
+            if (shape == HairShape::Waves || shape == HairShape::Braids || shape == HairShape::Bun)
+                StyledLocks(hair, bundles, shape, fringe, attachment);
+            else
+                ShapeBundles(hair, bundles, shape, fullness, fringe, attachment);
             hair.Publish(renderer, rig, parameters, "layered_hair");
             return;
         }

@@ -1,4 +1,5 @@
 #pragma once
+#include <set>
 #include "Scene/SceneTypes.h"
 #include "Environment/EnvironmentDefinition.h"
 
@@ -37,6 +38,25 @@ namespace hs2
         Parameter Data;
     };
 
+    struct SpringProfile
+    {
+        float Damping = .29f, Elasticity = .18f, Stiffness = .34f;
+        unsigned Samples = 0;
+        bool Fixed = false;
+    };
+
+    struct IndependentSpring
+    {
+        enum class Type { Hair, Skirt, Pendant };
+        Type Kind = Type::Hair;
+        std::string Bone;
+        SpringProfile Profile;
+        float Length = 0, Side = 0;
+        // 原包骨链按累积弧长分摊弯曲。0 表示仍使用整片或独立替代物的摆动。
+        float Arc = 0, ParentArc = 0, Inertia = 0, Radius = 0, Shoulder = 0;
+        int Chain = -1;
+    };
+
     struct CharacterPart
     {
         std::string Role;
@@ -49,6 +69,9 @@ namespace hs2
         std::vector<bool> HideOptions;
         Parameter List, Parameters;
         int CoveredBySlot = -1;
+        SpringProfile Spring;
+        // 仅在装配包含固定发束的外部发型时使用。多个材质共用，写入新骨骼权重后释放。
+        std::vector<float> SpringWeights;
     };
 
     struct EmbeddedTextureReference
@@ -128,6 +151,8 @@ namespace hs2
         std::int64_t EditRevision = 0;
         CharacterPreviewVisibility Visibility;
         std::vector<CharacterClothingState> ClothingStates;
+        // 只在独立装配阶段生成。不修改卡片原有的插件参数或源模型。
+        std::vector<IndependentSpring> Springs;
         std::string Name, CardHash, MotionState;
         int Sex = 0;
         std::vector<std::filesystem::path> BundlePaths;
@@ -137,6 +162,8 @@ namespace hs2
         std::vector<std::string> Diagnostics;
         bool BodyVisible = true;
         float EyeOpenMax = 1;
+        // 仅记录独立场景处理过的卡内序号。一个编辑可用于多个子网格，计数时去重。
+        std::set<size_t> UsedMaterialEdits, UsedOverlays;
         std::vector<MaterialEdit> MaterialEdits;
         std::vector<BoneAdjustment> BoneModifiers;
         std::vector<ShaderDefinition> Shaders;

@@ -13,6 +13,11 @@ project(
 if(NOT WIN32 OR NOT MSVC)
     message(FATAL_ERROR "HS2 Manager requires Windows and the Visual Studio C++ toolchain.")
 endif()
+# MSBuild 的 Link 跟踪在跨子目录的静态库上可能遗漏传递依赖。
+# 所有可执行测试和工具都要使用本轮编译的实现，包括全新数据库下的导出回归。
+if(CMAKE_GENERATOR MATCHES "Visual Studio")
+    list(APPEND CMAKE_VS_GLOBALS "Link_MinimalRebuildFromTracking=false")
+endif()
 include(CTest)
 file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/generated")
 configure_file(scripts/build/AppVersion.h.in generated/AppVersion.h @ONLY)
@@ -25,10 +30,7 @@ add_subdirectory(src/HS2Manager.NativeRendering)
 add_subdirectory(src/HS2Manager.NativeExport)
 add_subdirectory(src/HS2Manager.NativeAssetBuild)
 add_subdirectory(src/HS2Manager.NativeCreation)
-add_library(
-    hs2_startup STATIC src/HS2Manager.NativeApp/Infrastructure/DataLocation.cpp
-                       src/HS2Manager.NativeApp/Infrastructure/GameDiscovery.cpp
-)
+add_library(hs2_startup STATIC src/HS2Manager.NativeApp/Infrastructure/DataLocation.cpp)
 add_library(hs2_process_lifetime STATIC src/HS2Manager.NativeApp/Infrastructure/ProcessLifetime.cpp)
 target_include_directories(hs2_process_lifetime PUBLIC src/HS2Manager.NativeApp)
 target_compile_features(hs2_process_lifetime PUBLIC cxx_std_20)
@@ -40,7 +42,7 @@ target_compile_options(hs2_startup PRIVATE /utf-8 /W4 /EHsc)
 target_compile_definitions(hs2_startup PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 if(BUILD_TESTING)
     add_executable(hs2_temporary_preview_checks tests/HS2Manager.CppCoreChecks/TemporaryPreviewChecks.cpp)
-    target_link_libraries(hs2_temporary_preview_checks PRIVATE hs2_character)
+    target_link_libraries(hs2_temporary_preview_checks PRIVATE hs2_character hs2_card_export)
     target_compile_options(hs2_temporary_preview_checks PRIVATE /utf-8 /W4 /EHsc)
     target_link_options(
         hs2_temporary_preview_checks PRIVATE "/MANIFEST:EMBED"
@@ -81,13 +83,16 @@ if(BUILD_TESTING)
     target_include_directories(hs2_preview_visibility_checks PRIVATE src/HS2Manager.NativeApp)
     target_link_libraries(hs2_preview_visibility_checks PRIVATE hs2_character hs2_rendering)
     target_compile_options(hs2_preview_visibility_checks PRIVATE /utf-8 /W4 /EHsc)
-    set_property(TARGET hs2_preview_visibility_checks PROPERTY VS_GLOBAL_Link_MinimalRebuildFromTracking false)
     add_executable(hs2_startup_checks tests/HS2Manager.CppUiChecks/DataLocationChecks.cpp)
     target_link_libraries(hs2_startup_checks PRIVATE hs2_startup)
     target_compile_options(hs2_startup_checks PRIVATE /utf-8 /W4 /EHsc)
     add_test(NAME native_startup COMMAND hs2_startup_checks)
-    add_executable(hs2_game_discovery_checks tests/HS2Manager.CppUiChecks/GameDiscoveryChecks.cpp)
+    add_executable(
+        hs2_game_discovery_checks tests/HS2Manager.CppUiChecks/GameDiscoveryChecks.cpp
+                                  src/HS2Manager.NativeApp/Infrastructure/GameDiscovery.cpp
+    )
     target_link_libraries(hs2_game_discovery_checks PRIVATE hs2_startup)
+    target_compile_definitions(hs2_game_discovery_checks PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
     target_compile_options(hs2_game_discovery_checks PRIVATE /utf-8 /W4 /EHsc)
     add_test(NAME native_game_discovery COMMAND hs2_game_discovery_checks)
     add_executable(hs2_startup_recovery_checks tests/HS2Manager.CppUiChecks/StartupRecoveryChecks.cpp)

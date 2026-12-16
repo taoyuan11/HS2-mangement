@@ -146,6 +146,7 @@ namespace hs2
         };
         save();
         bool committed = false;
+        std::string packageWarning;
         try
         {
             fs::create_directories(target.parent_path());
@@ -173,6 +174,20 @@ namespace hs2
                 WriteNew(Path(op.BackupPath), original, token);
                 if (HashFile(Path(op.BackupPath), token) != expectedHash)
                     throw std::runtime_error("原卡备份校验失败，未覆盖原卡");
+            }
+            if (!library_.empty())
+            {
+                auto previous = source;
+                previous.Hash = expectedHash;
+                try
+                {
+                    op.Package = SnapshotCardPackage(library_, previous);
+                }
+                catch (const std::exception &e)
+                {
+                    // 损坏的专属包不应阻止用户救出草稿。保留原始索引，不绑定其它版本。
+                    packageWarning = " · 无法读取此卡配套索引，已保留原索引。" + std::string(e.what());
+                }
             }
             op.Phase = "Prepared";
             save();
@@ -206,13 +221,12 @@ namespace hs2
             }
             op.Phase = "Committed";
             save();
-            std::string packageWarning;
             if (!library_.empty())
             {
                 metadata.Hash = op.Hash;
                 try
                 {
-                    InheritCardPackage(library_, source, metadata);
+                    CommitCardPackage(library_, op, metadata);
                 }
                 catch (const std::exception &e)
                 {
@@ -236,7 +250,9 @@ namespace hs2
                 throw std::runtime_error("保存位置已被其他资源库记录使用，请检查操作日志");
             repository_.Save(parsed);
             op.Card = parsed;
-            op.Phase = "Indexed";
+            // 索引写入失败时，保留待提交清单，供恢复操作重放。
+            op.Phase = packageWarning.empty() || op.Package.is_null() ? "Indexed" : "Committed";
+            op.Error = packageWarning;
             save();
             Cleanup(op);
             return {parsed, CharacterDocument::Open(target), op.Id, op.BackupPath, packageWarning};

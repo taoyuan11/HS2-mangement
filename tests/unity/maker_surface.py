@@ -22,16 +22,16 @@ from maker_tune import fingerprint, reserved_families
 
 RADII = {1: 17, 2: 15, 4: 12, 8: 10}
 GROUPS = {
-    "torso": (("cf_J_Hips", "cf_J_Spine01", "cf_J_Spine02"), ("bias", "height", "headSize", "legLength")),
+    "torso": (("cf_J_Hips", "cf_J_Spine01", "cf_J_Spine02"), ("bias", "height", "waistHeight")),
     "arms": (tuple(f"cf_J_{joint}_{side}" for side in ("L", "R") for joint in ("ArmUp00", "ArmLow01", "Hand")),
              ("bias", "height")),
     "legs": (tuple(f"cf_J_{joint}_{side}" for side in ("L", "R") for joint in ("LegUp00", "LegLow01", "Foot01")),
-             ("bias", "height", "legLength")),
+             ("bias", "height")),
     "neck": (("cf_J_Neck",), ("bias", "height", "headSize")),
     "head": (("cf_J_Head",), ("bias", "height", "headSize")),
     "ornament": (("N_Head",), ("bias", "height", "headSize")),
 }
-SLIDERS = {"height": (0, .64, 2., 1.5), "headSize": (9, .16, 6., 1.5), "legLength": (18, .18, 3., 1.3)}
+SLIDERS = {"height": (0, .64, 2., 1.5), "headSize": (9, .16, 6., 1.5), "waistHeight": (18, .18, 3., 1.3)}
 SCALES = np.array([.048, .045, .053, .032, .024, .039, .019, .02, .015], dtype="f")
 
 
@@ -78,10 +78,13 @@ class Kernels:
 
 
 def palette_inputs(rig, names):
-    index = {j["name"]: k for k, j in enumerate(rig["palette"])}
-    if len(index) != len(rig["palette"]) or not set(names).issubset(index):
+    # Secondary joints are local to a single renderer. Their names link the actual
+    # skinning sample to its rest transform without reserving a shared shader index.
+    joints = [*rig["palette"], *rig.get("secondary", [])]
+    index = {j["name"]: j for j in joints}
+    if len(index) != len(joints) or not set(names).issubset(index):
         raise ValueError("Sample joints do not match the independent palette")
-    ordered = [rig["palette"][index[name]] for name in names]
+    ordered = [index[name] for name in names]
     rest = np.array([j["rest"] for j in ordered], dtype="f")
     linear = np.array([j["linear"] for j in ordered], dtype="f")
     body = np.asarray(rig["body"], dtype="f")

@@ -25,9 +25,25 @@ class SurfaceTests(unittest.TestCase):
         rest, _, body = palette_inputs(rig, ["a", "b"])
         self.assertEqual(rest[:, 0].tolist(), [1, 0])
         body[0], body[9], body[18] = -2, 2, .18
-        np.testing.assert_allclose(factors(body, GROUPS["torso"][1]), [1, -1.5, 1.5, 0], atol=1e-5)
+        np.testing.assert_allclose(factors(body, GROUPS["torso"][1]), [1, -1.5, 0], atol=1e-5)
+        np.testing.assert_allclose(factors(body, GROUPS["head"][1]), [1, -1.5, 1.5], atol=1e-5)
+        np.testing.assert_allclose(factors(body, GROUPS["legs"][1]), [1, -1.5], atol=1e-5)
         with self.assertRaises(ValueError):
             palette_inputs(rig, ["unknown"])
+
+    def test_renderer_local_joints_keep_independent_bind_poses(self):
+        def joint(name, p):
+            return {"name": name, "rest": [p, 0, 0], "linear": np.eye(3) * p}
+
+        rig = {"body": [.5] * 40, "palette": [joint("base", 1)],
+               "secondary": [joint("Secondary_Hair_0", 2), joint("Secondary_Skirt_1", 3)]}
+        rest, linear, _ = palette_inputs(rig, ["Secondary_Skirt_1", "base", "Secondary_Hair_0"])
+        self.assertEqual(rest[:, 0].tolist(), [3, 1, 2])
+        self.assertEqual(linear[:, 2, 2].tolist(), [3, 1, 2])
+        self.assertEqual(len(rig["palette"]), 1)
+        rig["secondary"].append(joint("base", 5))
+        with self.assertRaises(ValueError):
+            palette_inputs(rig, ["base"])
 
     def test_bind_jacobian_matches_world_motion(self):
         rows = np.zeros((1, 20), "f")

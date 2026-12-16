@@ -1,4 +1,5 @@
 #include "Application/NativeWindow.h"
+#include "Library/StandaloneLibrary.h"
 #include "Common/ProgressRange.h"
 #include "Preview/NativePreview.h"
 #include "Archive/PackageArchive.h"
@@ -83,7 +84,8 @@ namespace hs2::ui
     fire_and_forget NativeWindow::OpenTemporaryPreview(fs::path source)
     {
         auto lifetime = shared_from_this();
-        if (busy_ || editor_ || closing_ || dialogOpen_)
+        if (busy_ || editor_ || closing_ || dialogOpen_ || !libraryReady_ ||
+            !ResourceContext::Initialized(Path(settings_.GamePath)))
             co_return;
         uint64_t generation = 0;
         bool started = false;

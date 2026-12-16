@@ -1,3 +1,5 @@
+#include "Library/CardPackages.h"
+#include "Preview/TemporaryPreviewSession.h"
 #include "Library/StandaloneLibrary.h"
 #include "CreationService.h"
 #include "Assets/AssetReader.h"
@@ -67,8 +69,35 @@ namespace hs2::creation
                                                              std::optional<fs::path> source, std::stop_token token)
     {
         auto document = source ? CharacterDocument::Open(*source, token) : DefaultCharacter(sex, token);
-        document = ResolveBodySelection(document, Resources(nullptr, {}, token), token);
-        return CreationProject::Create(ProjectsRoot(), std::move(name), std::move(kind), std::move(document));
+        std::string resourceSet;
+        if (ResourceContext::Initialized(game_))
+        {
+            if (source)
+            {
+                auto card = CardParser().Parse(*source, token);
+                card.Hash = document.SourceHash();
+                if (fs::is_regular_file(data_ / "library.db"))
+                    if (auto saved = CardRepository(data_).FindByPath(*source))
+                        card.Id = saved->Id;
+                auto resources = TemporaryPreviewSession::CardResources(card, game_, data_, {}, token);
+                if (resources && resources->PackageOnly)
+                {
+                    if (!resources->Index.Complete)
+                        resourceSet = card.Id; // 保留损坏索引的诊断，工程仍可用独立模型打开。
+                    else
+                    {
+                        CardRecord snapshot;
+                        snapshot.Hash = card.Hash;
+                        StoreCardPackage(game_, snapshot, resources->Index, token);
+                        resourceSet = snapshot.Id;
+                    }
+                }
+            }
+        }
+        else
+            document = ResolveBodySelection(document, Resources(nullptr, {}, token), token);
+        return CreationProject::Create(ProjectsRoot(), std::move(name), std::move(kind), std::move(document),
+                                       std::move(resourceSet));
     }
 
     CharacterDocument CreationService::ResolveBodySelection(const CharacterDocument &document,
@@ -103,6 +132,22 @@ namespace hs2::creation
         result->Game = game_;
         result->Data = data_ / "Creation/Cache";
         result->CatalogCache = data_;
+        if (state && !state->ResourceSet.empty() && ResourceContext::Initialized(game_))
+        {
+            CardRecord snapshot;
+            snapshot.Id = state->ResourceSet;
+            auto stored = ReadCardPackage(game_, snapshot, token);
+            result->PackageOnly = true;
+            result->Package = game_ / "Assets/CardMods";
+            if (stored)
+            {
+                result->Files = stored->CardBundles;
+                result->Index = std::move(*stored);
+            }
+            else
+                result->Index.Warnings.push_back("工程的配套素材索引缺失，已保留原卡引用。");
+        }
+        else
         {
             std::lock_guard lock(indexGate_);
             if (!index_)
@@ -123,7 +168,7 @@ namespace hs2::creation
                               return file.Guid == mod.Guid;
                           });
             result->Index.Files.push_back(mod);
-            result->Priorities[package] = 10;
+            result->Index.Priorities[package] = result->Index.NextPriority();
             result->Package = package.parent_path();
         }
         return result;

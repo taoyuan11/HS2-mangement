@@ -5,6 +5,8 @@
 #include "Preview/TemporaryPreviewSession.h"
 #include "Application/NativeWindow.h"
 #include "Library/StandaloneLibrary.h"
+#include "Library/CardPackages.h"
+#include "Character/IndependentAssets.h"
 #include "Infrastructure/UiEvents.h"
 #include <ShlObj.h>
 #include <Shobjidl.h>
@@ -80,7 +82,7 @@ namespace hs2::ui
         auto lifetime = shared_from_this();
         try
         {
-            if (paths.empty() || busy_ || closing_ || gameSetupPending_)
+            if (paths.empty() || busy_ || closing_ || librarySetupPending_ || !libraryReady_)
                 co_return;
             bool companions = false;
             bool folder = std::any_of(paths.begin(), paths.end(),
@@ -162,8 +164,16 @@ namespace hs2::ui
         {
             if (closing_ || closePrompt_)
                 co_return;
-            if (gameSetupPending_ && name != L"Cancel_Click")
+            if (librarySetupPending_ && name != L"Cancel_Click")
                 co_return;
+            // 库初始化失败时保留设置、日志与重试入口，不能把未验证的路径交给旧版素材服务。
+            if ((!libraryReady_ || !ResourceContext::Initialized(Path(settings_.GamePath))) &&
+                name != L"Settings_Click" && name != L"Refresh_Click" && name != L"Logs_Click" &&
+                name != L"Cancel_Click" && name != L"Cards_SelectionChanged" && name != L"ClosePreview_Click")
+            {
+                Report("独立库尚未就绪。请检查设置和内置资源，点刷新重试。");
+                co_return;
+            }
             if (name == L"CharacterProjects_Click" || name == L"ModProjects_Click")
             {
                 ShowProjects(name == L"ModProjects_Click" ? "mod" : "character");
@@ -192,6 +202,202 @@ namespace hs2::ui
                 creation_->Cancel();
             if (preview_ && preview_->Action(name, sender))
                 co_return;
+            if (name == L"ImportPreviewCard_Click")
+            {
+                if (!temporaryPreview_ || busy_ || editor_ || dialogOpen_ || !preview_ || temporaryOpening_)
+                    co_return;
+                for (const auto &item : temporaryPreview_->Cards)
+                    if (item.Card.Id == preview_->Card().Id)
+                    {
+                        Work("导入预览人物卡和配套素材",
+                             [this, item, owner = temporaryPreview_, library = Path(settings_.GamePath)](auto stop, auto progress)
+                             {
+                                 auto result = files_->ImportPreview(item, library, progress, stop);
+                                 if (!result.Success)
+                                     throw std::runtime_error(result.Message);
+                                 return result.Message + " · " + Utf8(item.Relative.filename()) +
+                                        (result.Warning.empty() ? "" : " · " + result.Warning);
+                             });
+                        break;
+                    }
+                co_return;
+            }
+            if (name == L"CardSupplements_Click" || name == L"FallbackHair_Click")
+            {
+                if (busy_ || editor_ || dialogOpen_)
+                    co_return;
+                auto selection = preview_ ? std::vector<CardRecord>{preview_->Card()} : Selected();
+                if (selection.size() != 1 || selection.front().Status != CardStatus::Valid)
+                {
+                    Report("请选择一张有效人物卡。");
+                    co_return;
+                }
+                auto card = selection.front();
+                auto library = Path(settings_.GamePath);
+                auto temporary = temporaryPreview_;
+                std::optional<std::string> hair;
+                std::vector<fs::path> paths;
+                if (name == L"FallbackHair_Click")
+                {
+                    ComboBox choices;
+                    choices.HorizontalAlignment(HorizontalAlignment::Stretch);
+                    choices.Items().Append(box_value(L"按卡片自动匹配"));
+                    std::string previous;
+                    if (temporary)
+                    {
+                        for (auto &item : temporary->Cards)
+                            if (item.Card.Id == card.Id)
+                                previous = item.Resources->Index.HairSubstitute;
+                    }
+                    else
+                        previous = ReadHairSubstitute(library, card);
+                    int selected = 0;
+                    std::vector<std::string> identifiers{""};
+                    auto addStyles = [&](const auto &styles)
+                    {
+                        for (const auto &style : styles)
+                        {
+                            identifiers.emplace_back(style.Mesh);
+                            choices.Items().Append(box_value(to_hstring(style.Name)));
+                            if (previous == style.Mesh)
+                                selected = int(identifiers.size()) - 1;
+                        }
+                    };
+                    addStyles(independent::Hair);
+                    addStyles(independent::ProceduralHair);
+                    choices.SelectedIndex(selected);
+                    StackPanel panel;
+                    panel.Spacing(12);
+                    TextBlock message;
+                    message.TextWrapping(TextWrapping::Wrap);
+                    message.Text(temporary ? L"仅对此次临时预览有效，原配后发可用时优先使用原配模型。"
+                                           : L"保存在此卡的独立库记录中，不改动 PNG。原配后发可用时优先使用原配模型。");
+                    panel.Children().Append(message);
+                    panel.Children().Append(choices);
+                    ContentDialog dialog;
+                    dialog.XamlRoot(root_.XamlRoot());
+                    dialog.RequestedTheme(root_.RequestedTheme());
+                    dialog.Title(box_value(L"选择替代发型"));
+                    dialog.Content(panel);
+                    dialog.PrimaryButtonText(L"应用");
+                    dialog.CloseButtonText(L"取消");
+                    dialogOpen_ = true;
+                    auto answer = co_await dialog.ShowAsync();
+                    dialogOpen_ = false;
+                    if (answer != ContentDialogResult::Primary || closing_ || choices.SelectedIndex() < 0)
+                        co_return;
+                    hair = identifiers.at(choices.SelectedIndex());
+                    if (temporary)
+                    {
+                        if (temporary != temporaryPreview_ || !preview_ || preview_->Card().Id != card.Id)
+                            co_return;
+                        for (auto &item : temporary->Cards)
+                            if (item.Card.Id == card.Id)
+                            {
+                                auto context = std::make_shared<PreviewResourceContext>(*item.Resources);
+                                context->Id = NewId();
+                                context->Index.HairSubstitute = *hair;
+                                item.Resources = context;
+                                preview_->Load(card, root_, false, {}, {}, true, context);
+                                model_->Text(L"PreviewFileName", Utf8(item.Relative));
+                                model_->Text(L"PreviewFilePath", Utf8(temporary->Source) + " · " + Utf8(item.Relative));
+                                break;
+                            }
+                        co_return;
+                    }
+                }
+                else
+                {
+                    winrt::Windows::Storage::Pickers::FileOpenPicker picker;
+                    for (auto ext : {L".zipmod", L".zip", L".7z", L".rar", L".unity3d"})
+                        picker.FileTypeFilter().Append(ext);
+                    picker.CommitButtonText(temporary ? L"临时补充" : L"为此卡补充");
+                    check_hresult(picker.as<IInitializeWithWindow>()->Initialize(Handle()));
+                    auto files = co_await picker.PickMultipleFilesAsync();
+                    for (auto const &file : files)
+                        paths.emplace_back(file.Path().c_str());
+                    if (paths.empty() || closing_ || busy_ || temporary != temporaryPreview_)
+                        co_return;
+                    if (temporary)
+                    {
+                        if (!preview_ || preview_->Card().Id != card.Id)
+                            co_return;
+                        for (auto &item : temporary->Cards)
+                            if (item.Card.Id == card.Id)
+                            {
+                                auto result = std::make_shared<PreviewResources>();
+                                Work("临时补充素材",
+                                     [item, paths = std::move(paths), data = dataDirectory_, result]
+                                     (auto stop, auto progress)
+                                     {
+                                         auto additions = TemporaryPreviewSession::UnpackAdditions(
+                                             paths, data, ExecutableDirectory() / L"native/win-x64/7z.dll", progress, stop);
+                                         auto context = TemporaryPreviewSession::Supplement(item, additions, stop);
+                                         CheckCancelled(stop);
+                                         *result = std::move(context);
+                                         return std::string("已更新本次预览。可连同当前素材导入资料库。");
+                                     },
+                                     [this, id = card.Id, temporary, result]
+                                     {
+                                         if (!*result || temporaryPreview_ != temporary)
+                                             return;
+                                         for (auto &entry : temporary->Cards)
+                                             if (entry.Card.Id == id)
+                                             {
+                                                 entry.Resources = *result;
+                                                 if (preview_ && preview_->Card().Id == id)
+                                                 {
+                                                     preview_->Load(entry.Card, root_, false, {}, {}, true, *result);
+                                                     model_->Text(L"PreviewFileName", Utf8(entry.Relative));
+                                                     model_->Text(L"PreviewFilePath",
+                                                                  Utf8(temporary->Source) + " · " + Utf8(entry.Relative));
+                                                 }
+                                                 break;
+                                             }
+                                     });
+                                break;
+                            }
+                        co_return;
+                    }
+                }
+                auto changed = std::make_shared<bool>(false);
+                Work(hair ? "保存替代发型" : "校验并补充配套素材",
+                    [this, card, paths = std::move(paths), library, hair, changed](auto stop, auto progress)
+                    {
+                        auto current = repository_->FindById(card.Id);
+                        if (!current || !SamePath(Path(current->Path), Path(card.Path)))
+                            throw std::runtime_error("人物卡已变更，请重新选择。");
+                        PreviewResources context;
+                        if (!ReadCardPackage(library, card, stop) && !Within(Path(card.Path), library / "UserData/chara"))
+                            context = TemporaryPreviewSession::CardResources(card, library, dataDirectory_, progress, stop);
+                        auto base = context && context->PackageOnly ? &context->Index : nullptr;
+                        size_t count = 0;
+                        if (hair)
+                        {
+                            if (base)
+                            {
+                                auto bound = card;
+                                bound.Hash = HashFile(Path(card.Path), stop);
+                                StoreCardPackage(library, bound, *base, stop);
+                            }
+                            SaveHairSubstitute(library, card, *hair, stop);
+                        }
+                        else
+                        {
+                            auto additions = TemporaryPreviewSession::UnpackAdditions(
+                                paths, dataDirectory_, ExecutableDirectory() / L"native/win-x64/7z.dll", progress, stop);
+                            count = SupplementCardPackage(library, card, additions.Paths, base, stop);
+                        }
+                        *changed = true;
+                        return hair ? std::string("已更新此卡的替代发型。") :
+                                      "已为此卡补充 " + std::to_string(count) + " 个素材，原始人物卡未改动。";
+                    }, [this, id = card.Id, changed]
+                    {
+                        if (*changed && preview_ && !temporaryPreview_ && preview_->Card().Id == id)
+                            preview_->Load(preview_->Card(), root_, false, {}, {}, true);
+                    });
+                co_return;
+            }
             if (name == L"TemporaryPreview_Click")
             {
                 OpenTemporaryPreview();
@@ -804,7 +1010,7 @@ namespace hs2::ui
     fire_and_forget NativeWindow::Settings()
     {
         auto lifetime = shared_from_this();
-        if (dialogOpen_ || gameSetupPending_)
+        if (dialogOpen_ || librarySetupPending_)
             co_return;
         try
         {
@@ -1022,14 +1228,20 @@ namespace hs2::ui
                         next.GamePath = Utf8(Path(path).lexically_normal());
                         if (!SamePath(Path(next.GamePath), Path(settings_.GamePath)))
                         {
-                            if (next.MigrationSource.empty())
+                            if (next.MigrationSource.empty() && ResourceContext::Initialized(Path(settings_.GamePath)) &&
+                                !ResourceContext::InsideInstallation(Path(settings_.GamePath)))
                                 next.MigrationSource = settings_.GamePath;
                             ResourceContext::Resolve(next, dataDirectory_, ExecutableDirectory())
                                 .Initialize(dataDirectory_, Path(next.MigrationSource));
                         }
                         next.ExtraRoots.clear();
                         for (auto const &value : roots)
-                            next.ExtraRoots.push_back(Utf8(fs::absolute(Path(to_string(unbox_value<hstring>(value))))));
+                        {
+                            auto root = fs::absolute(Path(to_string(unbox_value<hstring>(value))));
+                            if (ResourceContext::InsideInstallation(root))
+                                throw std::runtime_error("请从额外人物目录移除游戏安装路径：" + Utf8(root));
+                            next.ExtraRoots.push_back(Utf8(root));
+                        }
                         next.AutoCheckUpdates =
                             unbox_value_or<bool>(view.FindName(L"AutoUpdateBox").as<CheckBox>().IsChecked(), true);
                         next.RecursiveCardSearch =
@@ -1067,6 +1279,7 @@ namespace hs2::ui
             }
             if (result == ContentDialogResult::Primary)
             {
+                files_ = std::make_unique<CardFileService>(*repository_, Path(settings_.GamePath));
                 ApplyTheme();
                 Reload();
                 StartLibraryScan();

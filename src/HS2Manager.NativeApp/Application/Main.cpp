@@ -2,6 +2,7 @@
 #include "Update.h"
 #undef GetCurrentTime
 #include "Infrastructure/DataLocation.h"
+#include "Infrastructure/PreviewActivation.h"
 #include "Infrastructure/ProcessLifetime.h"
 #include "Application/NativeWindow.h"
 #include <fstream>
@@ -28,7 +29,8 @@ namespace hs2::ui
         std::unique_ptr<CardRepository> repository;
         static inline int exitCode = 0;
         static inline std::wstring updateReadyEvent;
-        static inline std::filesystem::path dataDirectory;
+        static inline std::filesystem::path dataDirectory, previewSource;
+        PreviewActivation activation;
 
         explicit Application(std::unique_ptr<CardRepository> value) : repository(std::move(value))
         {
@@ -63,7 +65,12 @@ namespace hs2::ui
             try
             {
                 InitializeResources();
-                window = NativeWindow::Create(dataDirectory, std::move(repository));
+                window = NativeWindow::Create(dataDirectory, std::move(repository), std::move(previewSource));
+                activation.Listen(dataDirectory, [weak = std::weak_ptr(window)](auto source)
+                {
+                    auto owner = weak.lock();
+                    return owner && owner->RequestPreview(std::move(source));
+                });
                 if (!updateReadyEvent.empty())
                 {
                     update::Handle ready(OpenEventW(EVENT_MODIFY_STATE, FALSE, updateReadyEvent.c_str()));
@@ -121,10 +128,19 @@ int RunApplication()
         if (!instance)
             throw_last_error();
         if (GetLastError() == ERROR_ALREADY_EXISTS)
-            throw std::runtime_error("该资料库已由另一个 HS2 Manager 实例打开。");
+        {
+            if (location.PreviewSource.empty() || !hs2::ui::Application::updateReadyEvent.empty())
+                throw std::runtime_error("该资料库已由另一个 HS2 Manager 实例打开。");
+            if (!hs2::ui::PreviewActivation::Forward(location.Directory, location.PreviewSource))
+                throw std::runtime_error("已打开的资料库暂时无法接收预览。请完成当前操作，并使用同一目录里的 HS2 Manager 重试。");
+            instance.close();
+            winrt::uninit_apartment();
+            return 0;
+        }
         hs2::ui::PrepareLibrary(location);
         std::filesystem::create_directories(location.Directory);
         hs2::ui::Application::dataDirectory = location.Directory;
+        hs2::ui::Application::previewSource = location.PreviewSource;
         hs2::ui::SetProcessErrorDirectory(location.Directory);
         // 数据库打开与恢复在启动 XAML 之前完成，错误能由原生对话框明确报告。
         auto repository = hs2::ui::OpenLibrary(location.Directory);
