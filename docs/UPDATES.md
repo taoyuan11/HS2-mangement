@@ -20,7 +20,7 @@
 
 提交失败会保留待发布改动并终止，不创建标签。推送失败会保留本地提交和标签，输出具体恢复命令；先解决 Git 报告的问题并检查远端状态，再在仓库中执行该命令。重复运行 `push-releases.cmd` 不会覆盖已有标签。若远端分支已经前进，先人工整理分支与未发布的标签；不要强制覆盖已公开版本。构建失败则在 GitHub Actions 中查看日志并重试工作流；代码需要修正时使用新版本号。
 
-GitHub Actions 仅在推送 `v*` 版本标签（例如 `v1.5.1`）时触发，在 Windows 2022 托管 runner 中还原固定版本 SDK，执行完整 Release 构建、CTest、包依赖审计和发布脚本测试，成功后正式发布。标签必须与 `VERSION` 中的版本号完全对应。普通分支推送、PR 和手动操作不触发此工作流；已有标签运行失败时仍可在 Actions 中重试。无需游戏目录或个人电脑在线；真实游戏画面与 GUI 冒烟仍在本机验证。
+GitHub Actions 仅在推送 `v*` 版本标签（例如 `v1.5.1`）时触发，在 Windows 2022 托管 runner 中还原固定版本 SDK，执行完整 Release 构建、CTest、包依赖审计和发布脚本测试，成功后正式发布。标签必须与 `VERSION` 中的版本号完全对应。普通分支推送、PR 和手动操作不触发此工作流，已有标签运行失败时仍可在 Actions 中重试。无需游戏目录或个人电脑在线。本地和云端测试均不打开 GUI，便携包使用[无界面资料库检查](../tests/ui/StandaloneCheck.md)。
 
 FBX 2020.3.7 安装包从 Autodesk 官方地址下载并检查 SHA-256，使用 runner 自带的 7-Zip 提取 SDK 文件，沿用项目附带的许可。PhysX 3.4.2 固定到源码提交 `5e42a5f112351a223c19c17bb331e6c55037b8eb`，检查 Git 对象完整性。7-Zip 源码与 NuGet 依赖继续使用现有校验值。缓存只保存 SDK 输入和 NuGet 包，不缓存应用构建结果。
 
@@ -71,12 +71,10 @@ FBX 2020.3.7 安装包从 Autodesk 官方地址下载并检查 SHA-256，使用 
 python -m unittest discover -s tests/release -p 'test_*.py'
 .\scripts\build\Build-Cpp.ps1 -Jobs 4
 .\tests\package\Test-ParallelPackage.ps1
-# 真实更新助手、进程交接、启动确认和数据保留，均在隔离安装副本中执行。
+# 在隔离安装副本中验证交接记录、安装事务和数据保留。测试不执行更新助手或主程序。
 .\tests\package\Test-UpdaterProcess.ps1 -Package '.\artifacts\release\HS2Manager-1.5.0-cpp-win-x64' -Checker '<构建目录>\modules\src\HS2Manager.NativeUpdate\Release\hs2_update_checks.exe'
-# GUI 冒烟使用隔离程序与数据副本，并在结束时回收所有测试进程。
-.\tests\ui\Invoke-CppWinUiSmoke.ps1 -Executable '<构建目录>\bin\Release\HS2Manager.exe' -FixtureTool '<构建目录>\modules\Release\hs2_ui_fixtures.exe'
 ```
 
 CTest 的 `application_update` 覆盖版本、发布信息、包完整性、路径、安装锁、冲突、文件占用、故障回滚及数据保留，并在多个替换步骤强制结束测试子进程后验证中断恢复。发布脚本使用模拟 GitHub API 验证草稿、上传失败、重复运行与 Latest 策略，不会创建测试 Release。
 
-同一 Python 测试入口还会在 Windows PowerShell 5.1 和 PowerShell 7 下运行发布命令测试，使用包含中文及空格路径的临时仓库和本地裸远端，验证全部改动提交、版本与标签一致、原子推送、失败恢复及启动链。测试隔离用户 Git 配置，只允许本地文件协议，不推送真实仓库；GitHub 构建的现有测试步骤会自动收集这些用例。
+同一 Python 测试入口还会在 Windows PowerShell 5.1 和 PowerShell 7 下运行发布命令测试，使用包含中文及空格路径的临时仓库和本地裸远端，验证全部改动提交、版本与标签一致、原子推送及失败恢复。启动脚本使用模拟构建和参数记录脚本，批处理文件只读检查。测试隔离用户 Git 配置，只允许本地文件协议。GitHub 构建的现有测试步骤会自动收集这些用例。

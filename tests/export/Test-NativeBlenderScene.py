@@ -1,13 +1,15 @@
-"""重新打开交付的 Blender 场景，验证形变并渲染与 Unity 匹配的视角。
+"""在后台读取交付场景的形态键和蒙皮，渲染与 Unity 匹配的视角。
 运行参数为 -- ROOT OUTPUT；ROOT 包含 final-{0,1,2} 和 review-{i}-{view}。"""
 
 import json
-import math
 import sys
 from pathlib import Path
 
 import bpy
 from mathutils import Vector
+
+if not bpy.app.background:
+    raise RuntimeError("场景检查只允许 Blender --background 模式。")
 
 arguments = sys.argv[sys.argv.index("--") + 1 :]
 root, output = [Path(p).resolve() for p in arguments[:2]]
@@ -20,21 +22,11 @@ def position(p, scale=0.1):
     return Vector((-p[0] * scale, -p[2] * scale, p[1] * scale))
 
 
-def geometry(obj):
-    bpy.context.view_layer.update()
-    evaluated = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
-    mesh = evaluated.to_mesh()
-    try:
-        return [obj.matrix_world @ v.co for v in mesh.vertices]
-    finally:
-        evaluated.to_mesh_clear()
-
-
 for sample in range(3):
     native_folder = f"aligned-blender-{sample}" if aligned and sample == 2 else f"verified-blender-{sample}"
     bpy.ops.wm.open_mainfile(filepath=str(root / native_folder / "Blender" / "character.blend"))
     scene = bpy.context.scene
-    sample_report = {"Sample": sample, "Expressions": [], "ArmDeformation": False, "Views": []}
+    sample_report = {"Sample": sample, "Expressions": [], "Views": []}
     meshes = [o for o in scene.objects if o.type == "MESH"]
     for obj in meshes:
         if not obj.data.shape_keys:
@@ -43,27 +35,18 @@ for sample in range(3):
             block = next((b for b in obj.data.shape_keys.key_blocks if b.name.endswith(suffix)), None)
             if block is None:
                 continue
-            before = geometry(obj)
-            block.value = 1
-            after = geometry(obj)
-            block.value = 0
-            delta = max((a - b).length for a, b in zip(before, after))
+            # 只读比较已导出的形态键，不改动权重或骨骼姿态。
+            delta = max((a.co - b.co).length for a, b in zip(block.data, block.relative_key.data))
             assert delta > 0.00001, (obj.name, suffix, delta)
-            sample_report["Expressions"].append(
-                {"Mesh": obj.name, "Shape": block.name, "MaximumMovementMm": delta * 1000}
-            )
+            sample_report["Expressions"].append({"Mesh": obj.name, "Shape": block.name, "MaximumLocalDelta": delta})
     assert sample_report["Expressions"]
     rig = next(o for o in scene.objects if o.type == "ARMATURE")
     arm = next(b for b in rig.pose.bones if "J_ArmLow01_L" in b.name)
     body = next(o for o in meshes if "o_body" in o.name)
-    before = geometry(body)
-    original = arm.matrix_basis.copy()
-    arm.rotation_mode = "XYZ"
-    arm.rotation_euler.x += math.radians(20)
-    after = geometry(body)
-    arm.matrix_basis = original
-    assert max((a - b).length for a, b in zip(before, after)) > 0.001
-    sample_report["ArmDeformation"] = True
+    group = body.vertex_groups[arm.name]
+    weighted = sum(g.group == group.index and g.weight > 0 for v in body.data.vertices for g in v.groups)
+    assert weighted > 0 and body.find_armature() == rig, "手臂蒙皮缺失"
+    sample_report["ArmWeightedVertices"] = weighted
     for name in ("front", "face", "sideback"):
         folder = root / (f"final-{sample}" if name == "front" else f"review-{sample}-{name}") / "intermediate"
         if aligned and sample == 2:

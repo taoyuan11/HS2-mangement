@@ -1,5 +1,5 @@
 """读取 HS2_NATIVE_REVIEW 请求，并从匹配视角渲染原生关卡。
-使用 -ExecCmds="py this.py"，使 Slate 截图回调能够执行完成。"""
+使用 -RenderOffscreen -Unattended -NoSplash -ExecCmds="py this.py" 离屏采集。"""
 
 import json
 import math
@@ -9,6 +9,10 @@ import traceback
 from pathlib import Path
 
 import unreal
+
+flags = unreal.SystemLibrary.get_command_line().casefold().split()
+if not {"-renderoffscreen", "-unattended", "-nosplash"}.issubset(flags):
+    raise RuntimeError("场景回读需要 -RenderOffscreen -Unattended -NoSplash。")
 
 request = json.loads(Path(os.environ["HS2_NATIVE_REVIEW"]).read_text(encoding="utf-8-sig"))
 output = Path(request["Output"])

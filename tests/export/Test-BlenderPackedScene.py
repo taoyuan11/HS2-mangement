@@ -6,6 +6,9 @@ from pathlib import Path
 
 import bpy
 
+if not bpy.app.background:
+    raise RuntimeError("回读检查只允许 Blender --background 模式。")
+
 blend, manifest, output = [Path(p).resolve() for p in sys.argv[sys.argv.index("--") + 1 :]]
 output.mkdir(parents=True, exist_ok=True)
 bpy.ops.wm.open_mainfile(filepath=str(blend))

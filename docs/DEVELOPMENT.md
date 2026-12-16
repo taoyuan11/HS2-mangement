@@ -16,6 +16,7 @@ HS2-mangement/
             Views/                     XAML 视图和共享样式
             Assets/                    图标等界面资源
         HS2Manager.NativeCreation/     创作工程、网格与贴图编辑、素材构建和安装回退
+            Standalone/                独立模型、贴图与默认人物卡的 C++ 编译器
         HS2Manager.NativeUpdate/       版本检查、包校验和更新助手
         HS2Manager.NativeAssetBuild/   原生素材配方、模型导入与 UnityFS 资源包写入
             ThirdParty/                保持上游原样的 cgltf 依赖
@@ -56,7 +57,7 @@ HS2-mangement/
             Resources/ModelExport/     Blender 和 Unreal 转换脚本
     native/                            独立 FBX 与 PhysX 适配层
     scripts/
-        assets/                        品牌资源生成
+        assets/                        品牌资源生成、独立资源配方与重建脚本
         build/                         C++ 应用与原生适配层构建
         development/                   源码启动与格式化
         package/                       运行库复制、发布与包检查
@@ -68,7 +69,7 @@ HS2-mangement/
         export/                        Blender、Unreal 与导出验证
         native/                        原生渲染、布料和采集诊断
         performance/                   性能对比
-        ui/                            WinUI 启动和退出检查
+        ui/                            无界面资料库和便携包检查、历史文件跟踪分析
         unity/                         历史参考画面与基准工具
         fixtures/                      冻结数值基准，不随格式化改写
     docs/                              使用说明、设计及验证记录
@@ -136,11 +137,13 @@ Install-Module PSScriptAnalyzer -RequiredVersion 1.24.0 -Scope CurrentUser
 .\tests\package\Test-ParallelPackage.ps1
 ```
 
-GUI 启动和退出检查通过 `tests/ui/Invoke-CppWinUiSmoke.ps1 -Executable <程序路径> -FixtureTool <hs2_ui_fixtures.exe 路径>` 单独执行，不在构建或打包中运行。
+所有测试都在无界面环境运行。构建 WinUI 只编译应用。手动启动入口 `start.cmd` 和 `Build-Cpp.ps1 -Run` 跳过 CTest，不能作为测试入口。界面相关的业务逻辑在 `tests/HS2Manager.CppUiChecks/` 用控制台程序验证。便携包校验见[独立资料库检查](../tests/ui/StandaloneCheck.md)。
+
+创建和编辑网格使用 `src/HS2Manager.NativeCreation/` 的 C++ 工具。禁止用 Python 或 Blender Python API 建模。内置资源通过[原生编译器](STANDALONE.md#开发与验证)重建。用户可选的 Blender 和 Unreal 导出脚本只接收已生成的 FBX，负责格式导入、材质、场景设置和回读。
 
 进程退出策略位于 `Infrastructure/ProcessLifetime`，必须先于 COM／XAML 初始化。正常退出先停止自有线程、关闭 SQLite 并释放 UI 对象，最后结束本进程，避免第三方 `DLL_PROCESS_DETACH` 在 Windows 已停止其线程后再次等待。不得直接在业务操作中调用 `FinishProcess`；只有清理完成或致命异常／退出超时时才能使用。30 秒期限不覆盖用户选择保存／放弃／取消的等待，关闭被否决时必须撤销。该策略只修改本进程的 WER 标志，不修改系统注册表或结束其他进程。
 
-`process_exit_lifetime` 使用独立进程检查正常结束、卸载会阻塞的 DLL、重复关闭期限、取消期限、原生异常、绕过异常过滤器的快速失败，以及主进程被强制结束后的模型转换子进程回收。检查同时验证进程及 WER 克隆不再存在、程序和 DLL 目录能完整删除。GUI 冒烟检查另覆盖强制结束／重启、首次扫描中关闭、80 张人物卡资料库重启，并完整删除独立的运行库副本。
+`process_exit_lifetime` 使用独立进程检查正常结束、卸载会阻塞的 DLL、重复关闭期限、取消期限、原生异常、绕过异常过滤器的快速失败，以及主进程被强制结束后的模型转换子进程回收。检查同时验证进程及 WER 克隆不再存在、程序和 DLL 目录能完整删除。`standalone_library_roundtrip` 在新数据库中扫描 80 张人物卡和 1 张普通图片，验证图片导入、男女卡编辑另存及跨进程回读。
 
 便携目录和 ZIP 只携带 Windows App SDK 的 `zh-CN` 简体中文 MUI 资源及 `en-US` 英文回退资源，其他语言的独立 MUI 文件在发布复制时排除；开发构建目录仍可包含 SDK 的完整语言资源。`Test-CppPackage.ps1` 会检查必需的中英文资源，并拒绝发布包中多余的语言文件。公共 PRI、XAML 和运行库保留完整。
 

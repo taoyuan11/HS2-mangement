@@ -162,15 +162,31 @@ int wmain(int argc, wchar_t **argv)
             return 1;
         }
     }
-    if (argc == 5 && std::wstring(argv[1]) == L"--handoff")
+    if (argc == 5 && std::wstring(argv[1]) == L"--install-test-copy")
     {
         try
         {
             fs::path installation(argv[2]), package(argv[3]), data(argv[4]);
-            auto lease = InstallationLease(installation);
-            auto request = PrepareLaunch(installation, package, data);
-            auto helper = LaunchUpdater(request);
-            std::cout << "HELPER:" << GetProcessId(helper.Value) << "\nCACHE:" << Utf8(CacheRoot(installation)) << '\n';
+            Require(fs::is_regular_file(installation / L"obsolete-test.txt") && data == installation / L"Data",
+                    "Expected an isolated test installation");
+            auto cache = CacheRoot(installation);
+            Require(fs::is_empty(cache), "Update test requires a new installation cache");
+            std::cout << "CACHE:" << Utf8(cache.filename()) << std::endl;
+            // 正式助手在成功后会启动主窗口，失败时也可能弹窗。直接执行同一事务并验证交接记录。
+            {
+                auto lease = InstallationLease(installation);
+                auto request = Json::parse(ReadText(PrepareLaunch(installation, package, data)));
+                Require(Path(request.at("installation")) == installation && Path(request.at("package")) == package &&
+                            Path(request.at("data")) == data && request.at("parent") == GetCurrentProcessId(),
+                        "Update request does not describe this test installation");
+            }
+            auto lease = InstallationLease(installation, true);
+            auto journal = Install(installation, package, data);
+            Require(Json::parse(ReadText(journal)).at("state") == "installed", "Installation did not finish");
+            for (auto name : {L"HS2Manager.exe", L"HS2Updater.exe", L"package-files.json"})
+                Require(HashFile(installation / name) == HashFile(package / name), "Installed package mismatch");
+            Complete(journal);
+            Require(Json::parse(ReadText(journal)).at("state") == "complete", "Transaction did not complete");
             return 0;
         }
         catch (std::exception const &e)
@@ -178,6 +194,12 @@ int wmain(int argc, wchar_t **argv)
             std::cerr << e.what() << '\n';
             return 1;
         }
+    }
+    if (argc != 1 && !(argc == 3 && std::wstring_view(argv[1]) == L"--archive") &&
+        !(argc == 6 && std::wstring_view(argv[1]) == L"--crash-install"))
+    {
+        std::cerr << "Unknown update check or incorrect arguments\n";
+        return 2;
     }
     if (argc == 6 && std::wstring(argv[1]) == L"--crash-install")
     {

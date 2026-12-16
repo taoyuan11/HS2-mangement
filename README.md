@@ -169,7 +169,7 @@ C++ 版本已执行真实人物字段、无损读写、保存事务和界面流�
 .\scripts\build\Build-Cpp.ps1
 ```
 
-`scripts/package/Publish-Cpp.ps1` 编译独立 FBX / 物理适配层、C++ 业务模块及 WinUI 程序，运行 CTest，发布自带 Windows App SDK 与 VC++ 运行库的便携目录及 ZIP，并写入 SHA-256 清单。构建和打包不再运行 GUI 窗口测试；需要时可单独执行 `tests/ui/Invoke-CppWinUiSmoke.ps1`。输出位于 `artifacts/release`；已有输出不会被覆盖，可用 `-OutputDirectory` 指定新目录。`-SkipTests` 跳过自动测试，发布包的纯原生依赖审计仍然执行。无需构建或下载 Unity。
+`scripts/package/Publish-Cpp.ps1` 编译独立 FBX / 物理适配层、C++ 业务模块及 WinUI 程序，运行 CTest，发布自带 Windows App SDK 与 VC++ 运行库的便携目录及 ZIP，并写入 SHA-256 清单。构建和打包仅执行无界面测试。便携包的独立验证方法见[测试说明](tests/ui/StandaloneCheck.md)。输出位于 `artifacts/release`；已有输出不会被覆盖，可用 `-OutputDirectory` 指定新目录。`-SkipTests` 跳过自动测试，发布包的纯原生依赖审计仍然执行。无需构建或下载 Unity。
 
 各构建入口支持 `-Jobs 4` 控制编译、CTest、发布文件复制及 SHA-256 计算的并行度，默认最多 4 路；内存紧张时可指定 `-Jobs 1`。ZIP 使用快速压缩，文件内容保持一致，包体积可能略大。PhysX 兼容头文件仅在内容变化时更新，重复打包可复用已有编译结果。
 
@@ -177,7 +177,7 @@ C++ 版本已执行真实人物字段、无损读写、保存事务和界面流�
 
 PhysX 构建将编译器 PDB 放入各项目的中间目录，与链接器 PDB 分开，避免旧 SDK 共用调试数据库。遇到 LNK1318 等 PDB 缓存错误时，脚本会清理相关 Release 依赖并串行重建一次；其他错误或重试失败仍会终止发布。首次失败、清理和重建日志分别保存在 PhysX 构建目录的 `build-sdk.log`、`build-sdk-clean.log` 和 `build-sdk-rebuild.log` 中。
 
-日常可双击 `start.cmd`，以 Release 配置构建并运行；首次使用会自动恢复缺失的 SDK 并构建原生适配层，无需预先打包。源码在 NAS 时，编译产物放在 `%LOCALAPPDATA%/HS2Manager/CppBuild/<项目标识>`，资料库保留原来的 `%LOCALAPPDATA%/HS2Manager/Source/<项目与配置标识>`，游戏资源仍可位于网络盘；映射盘和 UNC 路径复用已有资料库。`start.cmd --data "D:\HS2ManagerData"` 可指定本机资料。原有数据库、设置、封面、编辑备份及操作日志继续保留。
+日常可双击 `start.cmd`，以 Release 配置构建并运行。手动启动会跳过 CTest。首次使用会自动恢复缺失的 SDK 并构建原生适配层，无需预先打包。源码在 NAS 时，编译产物放在 `%LOCALAPPDATA%/HS2Manager/CppBuild/<项目标识>`，资料库保留原来的 `%LOCALAPPDATA%/HS2Manager/Source/<项目与配置标识>`，游戏资源仍可位于网络盘；映射盘和 UNC 路径复用已有资料库。`start.cmd --data "D:\HS2ManagerData"` 可指定本机资料。原有数据库、设置、封面、编辑备份及操作日志继续保留。
 
 在 Visual Studio 打开 `HS2Manager.Native.sln` 或 `HS2Manager.slnx`。生产代码在 `src/HS2Manager.NativeApp`、`NativeCore`、`NativeScene`、`NativeRendering`、`NativeExport`、`NativeAssetBuild`、`NativeCreation` 和 `NativeUpdate`；底层库也可通过根目录 `CMakeLists.txt` 构建。旧 C#、Unity 与桥接源代码、参考解决方案及专用构建和测试脚本已移除，可通过 Git 历史查看。冻结数值基准保留在 `tests/fixtures`，供 C++ 回归检查及历史对照使用。
 

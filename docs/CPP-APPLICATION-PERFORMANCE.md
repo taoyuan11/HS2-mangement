@@ -41,6 +41,6 @@ python tests/performance/Compare-DocumentPerformance.py `
 
 脚本交替启动独立进程，记录每次测量、程序 SHA-256 和中位数，并要求输入卡与最终保存结果的 SHA-256 全部一致。超时或失败时回收本次检查进程，不留下服务。
 
-完整验证入口为 `build-cpp.ps1`；额外的真实 GPU 编辑回归使用 `hs2_preview_visibility_checks`，覆盖显示切换、形体和颜色、配饰增删、扩展修改及恢复、撤销重做、60 次连续修改与关闭。WinUI 启动及退出由 `tests/ui/Invoke-CppWinUiSmoke.ps1` 单独检查。
+完整验证入口为 `scripts/build/Build-Cpp.ps1`。额外的真实 GPU 编辑回归使用 `hs2_preview_visibility_checks`，覆盖显示切换、形体和颜色、配饰增删、扩展修改及恢复、撤销重做、60 次连续修改与关闭。启动路径和进程回收由 `native_startup`、`native_startup_recovery`、`process_exit_lifetime` 无界面检查。
 
 本轮 Release 构建、CTest 20/20（其中核心检查 103 项）、真实 GPU 编辑回归、并行发布检查及 WinUI 冒烟均通过。界面检查覆盖空库、强制结束后重启、首次扫描中关闭、80 张卡片的扫描和两次重启，并验证测试程序及运行库副本可完整删除。运行库审计通过 67 个原生 PE 文件。

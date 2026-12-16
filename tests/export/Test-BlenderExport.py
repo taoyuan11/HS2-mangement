@@ -12,6 +12,9 @@ sys.dont_write_bytecode = True
 import bpy
 from mathutils import Vector
 
+if not bpy.app.background:
+    raise RuntimeError("导出检查只允许 Blender --background 模式。")
+
 folder, output, script = [Path(p).resolve() for p in sys.argv[sys.argv.index("--") + 1 :]]
 output.mkdir(parents=True, exist_ok=True)
 loader = importlib.machinery.SourceFileLoader("hs2_import", str(script))

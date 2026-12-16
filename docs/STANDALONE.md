@@ -98,6 +98,17 @@ python tests/unity/Check-StandaloneCoverage.py "D:\Cards" "D:\Coverage" --expect
 
 批量参数测试、轮廓和材质误差测量、未参与拟合的素材分组及验收规则见[独立预览拟合与回归](../tests/unity/INDEPENDENT-FITTING.md)。
 
-常规构建直接使用仓库内已编译的资源。重新生成资源时使用 Python、Pillow 与 msgpack 运行 `scripts/assets/Build-Standalone.py`。首次生成需要下载固定版本的 MakeHuman CC0 数据，缓存位于 `artifacts/standalone`。许可和来源见 [第三方声明](../THIRD-PARTY-NOTICES.md)。
+常规构建直接使用仓库内已编译的资源。重建时由 `src/HS2Manager.NativeCreation/Standalone/` 中的 C++ 编译器处理 OBJ、形变、蒙皮、服装、贴图和默认卡。PowerShell 负责下载、压缩和生成校验清单。两个 MakeHuman CC0 归档首次下载到 `artifacts/standalone`，版本和 SHA-256 见 `scripts/assets/StandaloneRecipe.json`。许可和来源见[第三方声明](../THIRD-PARTY-NOTICES.md)。
+
+```powershell
+$build = Join-Path $env:LOCALAPPDATA 'HS2Manager/CppBuild/standalone'
+.\scripts\build\Build-Cpp.ps1 -SkipUi -BuildDirectory $build
+$tools = Join-Path $build 'modules/src/HS2Manager.NativeCreation/Release'
+$out = Join-Path $PWD ('artifacts/standalone/rebuilt-' + [Guid]::NewGuid().ToString('N'))
+.\scripts\assets\Build-Standalone.ps1 -Compiler "$tools/hs2_standalone_assets.exe" -Output $out
+& "$tools/hs2_standalone_asset_checks.exe" scripts/assets/portraits src/HS2Manager.NativeScene/Resources/Standalone "$out/character.hsm"
+```
+
+重建写入新目录，不覆盖仓库资源。最后一条命令逐项核对几何缓冲、关节、服装绑定和两张默认卡，检查贴图尺寸并报告像素差异。原生位图过滤和压缩与旧工具不同，整包哈希可能变化。替换资源时须连同同批次的 `manifest.json` 一起更新。
 
 运行 `scripts/build/Build-Cpp.ps1` 执行 CTest。运行 `scripts/package/Publish-Cpp.ps1 -PreviewTest` 额外检查男女预览、修改后的画面、FBX 回读和自制 MOD 安装回退。测试使用专用临时资料库，无需真实用户数据。游戏内兼容性需单独验证。

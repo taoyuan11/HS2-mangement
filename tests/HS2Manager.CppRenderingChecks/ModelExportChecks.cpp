@@ -415,8 +415,11 @@ int wmain(int argc, wchar_t **argv)
     auto com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     try
     {
-        if (argc >= 7 && std::wstring(argv[1]) == L"--real")
+        if (argc > 1 && std::wstring_view(argv[1]) == L"--real")
         {
+            // 实机检查只走原生 FBX。编辑器转换协议由 native_export_tools 的控制台替身覆盖。
+            if (argc != 7 && !(argc == 9 && std::wstring_view(argv[7]) == L"--compare-scope"))
+                throw std::invalid_argument("Headless export checks support native FBX only [--compare-scope file]");
             if (SUCCEEDED(com))
             {
                 CoUninitialize();
@@ -427,15 +430,6 @@ int wmain(int argc, wchar_t **argv)
             ModelExportOptions options;
             options.View.Width = 256;
             options.View.Height = 256;
-            if (argc > 7 && std::wstring(argv[7]) == L"Blender")
-            {
-                options.Target = ModelExportTarget::Blender;
-                if (argc > 8)
-                    options.BlenderPath = Utf8(argv[8]);
-                options.View.Width = options.View.Height = 512;
-            }
-            if (argc > 7 && std::wstring(argv[7]) == L"Unreal")
-                options.Target = ModelExportTarget::Unreal;
             auto report =
                 ModelExportService(runtime).Export({{CardParser().Parse(card), {}, 0}}, game, data, output, options,
                                                    [](const WorkProgress &p)
@@ -447,7 +441,7 @@ int wmain(int argc, wchar_t **argv)
             Check(report.Items.size() == 1 && (report.Items[0].Status == ModelExportStatus::Complete ||
                                                report.Items[0].Status == ModelExportStatus::Incomplete),
                   "Real model export failed");
-            if (argc > 8 && std::wstring(argv[7]) == L"--compare-scope")
+            if (argc == 9)
             {
                 auto folder = Path(report.Items[0].Directory);
                 auto loaded = Json::parse(ReadFile(folder / "resources.json"));

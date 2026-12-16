@@ -165,7 +165,8 @@ else {
 }
 Invoke-BuildTool $cmake $cmakeArguments
 Invoke-BuildTool $cmake @('--build', $native, '--config', $Configuration, '--parallel', "$Jobs", '--', '/nr:false', '/v:minimal')
-if (!$SkipTests) {
+# 手动启动和测试分开，测试流程不进入应用启动分支。
+if (!$SkipTests -and !$Run) {
     Invoke-BuildTool $ctest @('--test-dir', $native, '-C', $Configuration, '--parallel', "$Jobs", '--output-on-failure')
 }
 if (!$SkipUi) {
@@ -205,7 +206,6 @@ if (!$SkipUi) {
     Copy-Item -LiteralPath (Join-Path $native "src/HS2Manager.NativeUpdate/$Configuration/HS2Updater.exe") -Destination (Join-Path (Split-Path -Parent $executable) 'HS2Updater.exe')
     Copy-Item -LiteralPath (Join-Path $native "src/HS2Manager.NativeCreation/$Configuration/HS2MakerRender.exe") -Destination (Split-Path -Parent $executable)
     & (Join-Path $source 'scripts/package/Test-CppPackage.ps1') -Package (Split-Path -Parent $executable) -DevelopmentOutput
-    # GUI 冒烟测试仅由 tests/ui/Invoke-CppWinUiSmoke.ps1 显式运行，构建不打开应用窗口。
     if ($ResultFile) {
         $resultPath = [IO.Path]::GetFullPath($ResultFile)
         New-Item -ItemType Directory -Path (Split-Path -Parent $resultPath) -Force | Out-Null

@@ -290,6 +290,14 @@ int main(int argc, char **argv)
         skinnedGltf["skins"] = {{{"joints", {2}}}};
         WriteJson(root / "skin.gltf", skinnedGltf);
         auto skin = ImportModel(root / "skin.gltf", {});
+        // 即使内容是可解析的模型，导入入口也必须拒绝脚本扩展名。
+        WriteJson(root / "skin.Py", skinnedGltf);
+        Reject(
+            [&]
+            {
+                ImportModel(root / "skin.Py", {});
+            },
+            "Python script extension accepted as a model");
         auto importedExtra = std::find_if(skin.Bones.begin(), skin.Bones.end(),
                                           [](const auto &bone)
                                           {

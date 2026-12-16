@@ -64,8 +64,10 @@ C++ 版本已使用同一张真实人物卡执行通用 FBX、Blender 5.3.0 Rele
 .\scripts\build\Build-Cpp.ps1 -BuildDirectory C:\Build\HS2Manager
 # 不带参数运行合成 GPU、图像及导出选项检查；完整构建也通过 CTest 运行该检查。
 C:\Build\HS2Manager\modules\src\HS2Manager.NativeExport\Release\hs2_model_export_checks.exe
-# 可选实际服务导出：使用完整运行目录、本机独立测试资料及游戏目录之外的新输出位置。
-C:\Build\HS2Manager\modules\src\HS2Manager.NativeExport\Release\hs2_model_export_checks.exe --real '<应用运行目录>' '<游戏目录>' '<本机测试资料目录>' '<人物卡.png>' '<新输出目录>' Blender
+# 原生 FBX 实机回读使用独立测试资料和游戏目录之外的新输出位置。
+C:\Build\HS2Manager\modules\src\HS2Manager.NativeExport\Release\hs2_model_export_checks.exe --real '<应用运行目录>' '<游戏目录>' '<本机测试资料目录>' '<人物卡.png>' '<新输出目录>'
+# 用替身验证导入路径和无界面参数检查，不运行 Blender 或 Unreal。
+python -m unittest discover -s tests/export -p 'test_*.py'
 ```
 
-测试和转换启动的工具通过 Windows Job Object 登记所有权，正常结束、失败、超时、取消和宿主退出均回收本次启动的进程及后代，不终止用户已有程序。
+CTest 的 `native_export_tools` 用控制台替身检查转换参数、取消、超时和子进程回收。`--real` 只允许原生 FBX，不启动外部编辑器。独立回读脚本要求 Blender 后台模式或 Unreal 无人值守的命令行／离屏模式。形态键与蒙皮仅做静态数据核验，动态形变由原生检查覆盖。

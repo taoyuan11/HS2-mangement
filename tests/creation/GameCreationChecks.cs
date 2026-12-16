@@ -246,8 +246,9 @@ public class GameCreationChecks : BaseUnityPlugin
 
     IEnumerator Start()
     {
-        Application.runInBackground = true;
         var root = Path.GetDirectoryName(Application.dataPath);
+        if (!Application.isBatchMode || !File.Exists(Path.Combine(root, "creation-sandbox.json"))) yield break;
+        Application.runInBackground = true;
         var input = new Input { items = File.ReadAllLines(Path.Combine(root, "creation-test-input.tsv"))
             .Where(line => !String.IsNullOrEmpty(line)).Select(line => line.Split('\t'))
             .Select(columns => new Item { path = columns[0], kind = columns[1], slot = Int32.Parse(columns[2]), target = columns.Length > 3 ? columns[3] : "face" }).ToArray() };

@@ -337,15 +337,19 @@ class PushReleaseCases:
         self.assertEqual(self.git("tag", "--list", directory=self.remote), "")
         self.assertEqual(self.git("rev-parse", "v1.5.1^{}"), self.git("rev-parse", "HEAD"))
 
-    def test_start_command_reaches_relocated_build_and_cleans_launch_file(self):
-        for name in ("start.cmd", "scripts/development/Start-CppSource.ps1"):
-            target = self.repo / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(SOURCE / name, target)
-        # 用受控构建产物验证真实启动链，不启动 GUI 或原生编译服务。
+    def test_source_launcher_forwards_arguments_and_cleans_launch_file(self):
+        # 批处理入口只读检查。隔离副本中只有模拟构建和参数记录脚本。
+        wrapper = (SOURCE / "start.cmd").read_text(encoding="utf-8")
+        self.assertIn(r'-File "%~dp0scripts\development\Start-CppSource.ps1" %*', wrapper)
+        self.assertLess(wrapper.index('set "PSModulePath="'), wrapper.index("powershell.exe "))
+        name = "scripts/development/Start-CppSource.ps1"
+        target = self.repo / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(SOURCE / name, target)
         build = self.write(
             "scripts/build/Build-Cpp.ps1",
-            "param([string]$ResultFile)\n"
+            "param([string]$ResultFile, [switch]$SkipTests)\n"
+            "if (!$SkipTests) { throw 'Interactive startup must not run tests' }\n"
             "$root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))\n"
             "Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256 | Out-Null\n"
             "New-Item -ItemType Directory (Split-Path -Parent $ResultFile) -Force | Out-Null\n"
@@ -360,12 +364,20 @@ class PushReleaseCases:
             "$global:LASTEXITCODE = 0\n",
         )
         self.env["LOCALAPPDATA"] = str(self.root / "local")
-        # 从各版本的默认模块路径启动，覆盖 PowerShell 7 模块遮蔽 5.1 内置命令的情况。
         self.env.pop("PSMODULEPATH", None)
-        self.env["PSMODULEPATH"] = self.command(
-            [self.shell, "-NoProfile", "-NonInteractive", "-Command", "$env:PSModulePath"]
-        ).stdout.strip()
-        self.command(self.cmd_line("start.cmd", "--data", "D:\\Test Data"))
+        self.command(
+            [
+                self.shell,
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(target),
+                "--data",
+                "D:\\Test Data",
+            ]
+        )
         result = json.loads((self.repo / "launch-result.json").read_text(encoding="utf-8-sig"))
         # Windows 临时目录可能使用 8.3 短路径，启动脚本会将其展开为长路径。
         self.assertTrue(Path(result["Source"]).samefile(self.repo), f"{result['Source']!r} != {str(self.repo)!r}")

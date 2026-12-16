@@ -46,7 +46,7 @@ namespace HS2Manager.Checks
         {
             output = Environment.GetEnvironmentVariable("HS2_REFERENCE_OUTPUT");
             string card = Environment.GetEnvironmentVariable("HS2_REFERENCE_CARD");
-            if (String.IsNullOrEmpty(output) || String.IsNullOrEmpty(card) ||
+            if (!Application.isBatchMode || String.IsNullOrEmpty(output) || String.IsNullOrEmpty(card) ||
                 !File.Exists("creation-sandbox.json")) yield break;
             Directory.CreateDirectory(output);
             Time.captureFramerate = 30;
@@ -68,17 +68,14 @@ namespace HS2Manager.Checks
             Shutdown(0);
         }
 
-        static void Shutdown(int status)
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        static extern bool TerminateProcess(IntPtr process, uint exitCode);
+
+        static void Shutdown(uint status)
         {
-            Application.Quit(status);
-            // Some maker builds intercept Quit with a modal prompt in batch mode.
-            if (File.Exists("creation-sandbox.json"))
-                new System.Threading.Thread(() =>
-                {
-                    System.Threading.Thread.Sleep(3000);
-                    // This is the disposable player process itself. No other instance is targeted.
-                    System.Diagnostics.Process.GetCurrentProcess().Kill();
-                }) { IsBackground = true }.Start();
+            // 部分插件在批处理模式也会拦截 Application.Quit 并弹窗。报告写完后只结束本次测试副本。
+            if (Application.isBatchMode && File.Exists("creation-sandbox.json"))
+                TerminateProcess(new IntPtr(-1), status);
         }
 
         void Update()
@@ -275,8 +272,8 @@ namespace HS2Manager.Checks
             fixture.FixedShaderTime = true;
             target.Create();
             cam.targetTexture = target;
-            cam.enabled = !Application.isBatchMode;
-            for (int i = 0; i < 180; ++i) { yield return frame; if (Application.isBatchMode) cam.Render(); }
+            cam.enabled = false;
+            for (int i = 0; i < 180; ++i) { yield return frame; cam.Render(); }
             var renderers = character.objTop.GetComponentsInChildren<Renderer>(true);
             var bounds = fixture.PortraitOnly ? new Bounds() : GeometryBounds(renderers);
             var center = bounds.center;
@@ -335,7 +332,7 @@ namespace HS2Manager.Checks
                 Configure(cam, view);
                 if (phase == 0)
                 {
-                    for (int i = 0; i < fixture.Frames; ++i) { yield return frame; if (Application.isBatchMode) cam.Render(); }
+                    for (int i = 0; i < fixture.Frames; ++i) { yield return frame; cam.Render(); }
                     Save(target, sample);
                     if (sample == "face" && Environment.GetEnvironmentVariable("HS2_REFERENCE_IMAGES_ONLY") != "1")
                     {
@@ -350,7 +347,7 @@ namespace HS2Manager.Checks
                 {
                     foreach (var r in visible) if (r) r.enabled = false;
                     yield return frame;
-                    if (Application.isBatchMode) cam.Render();
+                    cam.Render();
                 }
                 Save(target, sample + "-background");
                 if (!grouped)

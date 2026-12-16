@@ -6,8 +6,10 @@ $testParent = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'HS2Manager/Te
 $root = Join-Path $testParent ('update-process-' + [Guid]::NewGuid().ToString('N'))
 $installation = Join-Path $root 'Old installation'
 $data = Join-Path $installation 'Data'
-$owned = [Collections.Generic.List[Diagnostics.Process]]::new()
-$helper = $null
+$Checker = (Resolve-Path -LiteralPath $Checker).Path
+if ([IO.Path]::GetFileName($Checker) -ne 'hs2_update_checks.exe') {
+    throw '只允许使用无界面的 hs2_update_checks.exe。'
+}
 $cache = ''
 try {
     New-Item -ItemType Directory -Path $installation -Force | Out-Null
@@ -16,11 +18,13 @@ try {
         throw '无法准备隔离安装副本。'
     }
     $info = Join-Path $installation 'package-info.json'
-    $metadata = Get-Content -LiteralPath $info -Raw | ConvertFrom-Json
+    $metadata = Get-Content -LiteralPath $info -Raw -Encoding UTF8 | ConvertFrom-Json
     $metadata.version = '1.4.9'
     $metadata | ConvertTo-Json | Set-Content -LiteralPath $info -Encoding utf8
     $manifestPath = Join-Path $installation 'package-files.json'
-    $manifest = @(Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json)
+    # Windows PowerShell 5.1 将整个 JSON 数组作为一个管道对象输出，先接收结果再转为数组。
+    $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $manifest = @($manifest)
     foreach ($entry in $manifest) {
         if ($entry.Path -eq 'package-info.json') {
             $entry.Bytes = (Get-Item -LiteralPath $info).Length
@@ -40,107 +44,31 @@ try {
         Theme = 'Light'
     } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $data 'settings.json') -Encoding utf8
     'keep user file' | Set-Content -LiteralPath (Join-Path $installation 'agent.json') -Encoding utf8
-    $before = (Get-FileHash -LiteralPath (Join-Path $installation 'agent.json')).Hash
-    $handoff = @(& $Checker --handoff $installation $source $data)
-    if ($LASTEXITCODE -ne 0) {
-        throw ('更新进程交接失败：' + ($handoff -join ', '))
-    }
-    $helperLine = $handoff | Where-Object { $_ -like 'HELPER:*' } | Select-Object -First 1
-    $helperId = [int]$helperLine.Substring(7)
-    $cache = ($handoff | Where-Object { $_ -like 'CACHE:*' } | Select-Object -First 1).Substring(6)
-    $helper = Get-Process -Id $helperId -ErrorAction SilentlyContinue
-    if ($helper) {
-        if ($helper.Path -ne (Join-Path $cache 'HS2Updater.exe')) {
-            throw '助手进程标识不符。'
+    'test database' | Set-Content -LiteralPath (Join-Path $data 'library.db') -Encoding UTF8
+    $preserved = @('agent.json', 'Data/settings.json', 'Data/library.db') | ForEach-Object { Join-Path $installation $_ }
+    $before = Get-FileHash -LiteralPath $preserved
+    $result = @(& $Checker --install-test-copy $installation $source $data)
+    $exitCode = $LASTEXITCODE
+    foreach ($line in $result) {
+        if ($line -cmatch '^CACHE:([0-9a-fA-F]{24})$') {
+            $cache = Join-Path $env:LOCALAPPDATA "HS2Manager/Updates/$($Matches[1])"
         }
-        $owned.Add($helper)
     }
-    $deadline = [DateTime]::UtcNow.AddSeconds(60)
-    $app = $null
-    while ([DateTime]::UtcNow -lt $deadline) {
-        $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$helperId")
-        foreach ($child in $children) {
-            if ($child.ExecutablePath -eq (Join-Path $installation 'HS2Manager.exe')) {
-                $app = Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue
-                if ($app) {
-                    $owned.Add($app)
-                    break
-                }
-            }
-        }
-        if ($app) {
-            break
-        }
-        if ($helper -and $helper.HasExited) {
-            break
-        }
-        Start-Sleep -Milliseconds 200
+    if ($exitCode -ne 0 -or !$cache) {
+        throw "无界面更新事务失败（$exitCode）。"
     }
-    if (!$app) {
-        throw "更新后未找到新程序。诊断目录：$cache"
-    }
-    if ($helper -and !$helper.WaitForExit(60000)) {
-        throw "更新助手没有退出。诊断目录：$cache"
-    }
-    $journal = Get-Content -LiteralPath (Join-Path $cache 'transaction.json') -Raw | ConvertFrom-Json
-    if ($journal.state -ne 'complete') {
-        throw '新版启动后未确认完成更新。'
-    }
-    $app.Refresh()
-    if ($app.HasExited -or !$app.MainWindowHandle) {
-        throw '新版 WinUI 未保持正常运行。'
-    }
-    # 提前持有进程句柄，避免按 PID 获取的对象在快速退出后无法读取退出码。
-    $processHandle = $app.Handle
-    $closeAccepted = $app.CloseMainWindow()
-    $exited = $app.WaitForExit(30000)
-    $exitCode = if ($exited) {
-        $app.ExitCode
-    }
-    else {
-        $null
-    }
-    if (!$closeAccepted -or !$exited -or $exitCode -ne 0) {
-        $startupLog = Join-Path $data 'native-error.log'
-        if (Test-Path -LiteralPath $startupLog) {
-            Get-Content -LiteralPath $startupLog
-        }
-        throw "新版没有正常关闭：accepted=$closeAccepted exited=$exited code=$exitCode"
-    }
-    if (!(Test-Path -LiteralPath (Join-Path $data 'library.db')) -or
-        (Get-FileHash -LiteralPath (Join-Path $installation 'agent.json')).Hash -ne $before -or
-        (Test-Path -LiteralPath $oldOnly)) {
+    if ((Compare-Object $before (Get-FileHash -LiteralPath $preserved) -Property Path, Hash) -or
+        (Test-Path -LiteralPath $oldOnly) -or (Test-Path -LiteralPath (Join-Path $installation '.hs2-update-pending'))) {
         throw '数据保留或旧文件清理不符。'
     }
-    $newInfo = Get-Content -LiteralPath $info -Raw | ConvertFrom-Json
-    $expected = Get-Content -LiteralPath (Join-Path $source 'package-info.json') -Raw | ConvertFrom-Json
+    $newInfo = Get-Content -LiteralPath $info -Raw -Encoding UTF8 | ConvertFrom-Json
+    $expected = Get-Content -LiteralPath (Join-Path $source 'package-info.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($newInfo.version -ne $expected.version) {
         throw '安装后版本不符。'
     }
-    Write-Output 'PASS updater handoff, parent exit, replacement, new WinUI startup acknowledgement, data preservation and process cleanup.'
+    Write-Output 'PASS headless update request, replacement, transaction completion and data preservation.'
 }
 finally {
-    # 即使助手在交接后失败，也回收本次唯一安装副本下已启动的新窗口。
-    foreach ($child in @(Get-CimInstance Win32_Process -Filter "Name='HS2Manager.exe'")) {
-        if ($child.ExecutablePath -eq (Join-Path $installation 'HS2Manager.exe') -and
-            !($owned | Where-Object { $_.Id -eq $child.ProcessId })) {
-            $remaining = Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue
-            if ($remaining) {
-                $owned.Add($remaining)
-            }
-        }
-    }
-    foreach ($process in $owned) {
-        try {
-            if (!$process.HasExited) {
-                $process.Kill()
-                $process.WaitForExit(10000) | Out-Null
-            }
-        }
-        finally {
-            $process.Dispose()
-        }
-    }
     # 仅清理本次创建且已确认位于测试父目录内的副本。
     if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($root)) -ne $testParent -or
         ![IO.Path]::GetFileName($root).StartsWith('update-process-')) {

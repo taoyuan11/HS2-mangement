@@ -102,4 +102,14 @@ if(BUILD_TESTING)
     add_executable(hs2_ui_fixtures tests/HS2Manager.CppUiChecks/Fixtures.cpp)
     target_link_libraries(hs2_ui_fixtures PRIVATE hs2_core)
     target_compile_options(hs2_ui_fixtures PRIVATE /utf-8 /W4 /EHsc)
+    add_test(
+        NAME standalone_library_roundtrip
+        COMMAND
+            powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File
+            "${CMAKE_SOURCE_DIR}/tests/ui/Test-StandaloneLibrary.ps1" -FixtureTool "$<TARGET_FILE:hs2_ui_fixtures>"
+            -Builtin "${CMAKE_SOURCE_DIR}/src/HS2Manager.NativeScene/Resources/Standalone" -Cover
+            "${CMAKE_SOURCE_DIR}/src/HS2Manager.NativeApp/Assets/Brand/hs2-manager.png"
+    )
+    # 避免 PowerShell 7 的模块路径遮蔽 Windows PowerShell 5.1 内置的 Get-FileHash。
+    set_tests_properties(standalone_library_roundtrip PROPERTIES ENVIRONMENT_MODIFICATION "PSModulePath=unset:")
 endif()

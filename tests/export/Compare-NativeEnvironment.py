@@ -10,6 +10,9 @@ from pathlib import Path
 import bpy
 import numpy as np
 
+if not bpy.app.background:
+    raise RuntimeError("图像比较只允许 Blender --background 模式。")
+
 reference, actual, output = map(Path, sys.argv[sys.argv.index("--") + 1 :])
 rows = []
 errors = []

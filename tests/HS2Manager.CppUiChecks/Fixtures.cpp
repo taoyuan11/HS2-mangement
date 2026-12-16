@@ -1,4 +1,6 @@
 #include "Common/Core.h"
+#include "Library/StandaloneLibrary.h"
+#include <algorithm>
 #include <iostream>
 using namespace hs2;
 
@@ -91,6 +93,24 @@ int wmain(int argc, wchar_t **argv)
 {
     try
     {
+        if (argc == 4 && std::wstring_view(argv[1]) == L"--scan")
+        {
+            // 仅在新数据库中重新索引测试库，不读取用户的启动配置或额外扫描路径。
+            auto data = fs::absolute(argv[2]), library = fs::absolute(argv[3]);
+            if (!ResourceContext::Initialized(library) || !fs::create_directory(data))
+                throw std::runtime_error("First scan requires a standalone library and a new data directory");
+            AppSettings settings;
+            settings.Standalone = true;
+            settings.GamePath = Utf8(library);
+            settings.AutoCheckUpdates = false;
+            settings.Save(data);
+            CardRepository repository(data);
+            if (!repository.All().empty())
+                throw std::runtime_error("Expected an empty library before first scan");
+            CardLibraryService(repository).Scan(settings.ScanRoots());
+            std::cout << "PASS first scan in a fresh database\n";
+            return 0;
+        }
         if (argc == 4 && std::wstring_view(argv[1]) == L"--import-picture")
         {
             auto root = fs::absolute(argv[2]);
@@ -169,14 +189,10 @@ int wmain(int argc, wchar_t **argv)
         {
             CardRepository repository(argv[2]);
             auto all = repository.All();
-            auto valid = std::count_if(all.begin(), all.end(),
-                                       [](auto const &card)
-                                       {
-                                           return card.Status == CardStatus::Valid;
-                                       });
-            if (all.size() != 81 || valid != 80)
-                throw std::runtime_error("UI startup did not preserve or index the populated fixture");
-            std::cout << "PASS UI library: 80 characters, 1 image-only\n";
+            if (all.size() != 81 || std::ranges::count(all, CardStatus::Valid, &CardRecord::Status) != 80 ||
+                std::ranges::count(all, CardStatus::ImageOnly, &CardRecord::Status) != 1)
+                throw std::runtime_error("Stored library does not match the populated fixture");
+            std::cout << "PASS reopened library: 80 characters, 1 image-only\n";
             return 0;
         }
         if (argc != 3)

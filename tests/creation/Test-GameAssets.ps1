@@ -8,6 +8,10 @@
     [switch]$NoGraphics
 )
 $ErrorActionPreference = 'Stop'
+$Runner = (Resolve-Path -LiteralPath $Runner).ProviderPath
+if ([IO.Path]::GetFileName($Runner) -ne 'hs2_creation_tool_runner.exe') {
+    throw '游戏验收必须由 hs2_creation_tool_runner.exe 以批处理模式运行。'
+}
 $sourceRoot = (Resolve-Path -LiteralPath $Game).Path
 $testRoot = (Resolve-Path -LiteralPath $Sandbox).Path
 $marker = Join-Path $testRoot 'creation-sandbox.json'
@@ -37,7 +41,7 @@ if (Test-Path -LiteralPath $report) {
 # Runner 以 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE 管理游戏和子进程，超时／异常均回收。
 for ($attempt = 1; $attempt -le $StartupAttempts; ++$attempt) {
     $runId = [guid]::NewGuid().ToString('N')
-    $runArguments = @('-batchmode', '-force-d3d11', '-screen-width', '640', '-screen-height', '480', '-logFile', (Join-Path $testRoot "game-$runId.log"))
+    $runArguments = @('-batchmode', '-silent-crashes', '-force-d3d11', '-screen-width', '640', '-screen-height', '480', '-logFile', (Join-Path $testRoot "game-$runId.log"))
     if ($NoGraphics) {
         $runArguments += '-nographics'
     }

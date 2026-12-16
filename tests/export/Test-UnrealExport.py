@@ -9,6 +9,10 @@ from pathlib import Path
 
 import unreal
 
+flags = unreal.SystemLibrary.get_command_line().casefold().split()
+if not {"-run=pythonscript", "-unattended", "-nosplash"}.issubset(flags):
+    raise RuntimeError("导出检查需要命令行模式 -run=pythonscript -Unattended -NoSplash。")
+
 request = json.loads(Path(os.environ["HS2_UNREAL_VALIDATION"]).read_text(encoding="utf-8-sig"))
 output = Path(request["Output"])
 report = {

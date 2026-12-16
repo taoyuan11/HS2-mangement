@@ -2,7 +2,7 @@
 
 ## Standalone character resources
 
-The packaged model in `Resources/Standalone/character.hsm` includes adapted MakeHuman mesh data, adult morph targets, skin weights, clothing, hair, eyebrows, eyelashes, eyes and textures under [CC0 1.0](licenses/MakeHuman-CC0.md). The sources are the [MakeHuman data repository](https://github.com/makehumancommunity/makehuman/tree/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/makehuman/data) and the [CC0 system assets pack](https://static.makehumancommunity.org/assets/assetpacks.html). The offline compiler in `scripts/assets/Build-Standalone.py` remaps the UV coordinates, splits garments, bakes a base layer and generates the two default card files. The portraits in the cards were rendered from these adapted assets with the standalone renderer. The package includes no MakeHuman application code.
+The packaged model in `Resources/Standalone/character.hsm` includes adapted MakeHuman mesh data, adult morph targets, skin weights, clothing, hair, eyebrows, eyelashes, eyes and textures under [CC0 1.0](licenses/MakeHuman-CC0.md). The sources are the [MakeHuman data repository](https://github.com/makehumancommunity/makehuman/tree/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/makehuman/data) and the [CC0 system assets pack](https://static.makehumancommunity.org/assets/assetpacks.html). The offline C++ compiler in `src/HS2Manager.NativeCreation/Standalone/` remaps the UV coordinates, splits garments, bakes a base layer and generates the two default card files. The portraits in the cards were rendered from these adapted assets with the standalone renderer. The package includes no MakeHuman application code.
 
 ## C++ application and portable package
 

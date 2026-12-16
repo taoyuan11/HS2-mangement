@@ -1,4 +1,4 @@
-#requires -Version 7.2
+﻿#requires -Version 7.2
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Game,
@@ -20,6 +20,9 @@ $ErrorActionPreference = 'Stop'
 $Game = (Resolve-Path -LiteralPath $Game).ProviderPath
 $Card = (Resolve-Path -LiteralPath $Card).ProviderPath
 $Runner = (Resolve-Path -LiteralPath $Runner).ProviderPath
+if ([IO.Path]::GetFileName($Runner) -ne 'hs2_creation_tool_runner.exe') {
+    throw '参考采集必须由 hs2_creation_tool_runner.exe 以批处理模式运行。'
+}
 $Sandbox = [IO.Path]::GetFullPath($Sandbox)
 $Output = [IO.Path]::GetFullPath($Output)
 if ((Test-Path -LiteralPath $Sandbox) -or (Test-Path -LiteralPath $Output)) {
@@ -120,29 +123,43 @@ $start.Environment['HS2_REFERENCE_CONTINUOUS'] = if ($ContinuousViews) { '1' } e
 $start.Environment['HS2_REFERENCE_REPEAT'] = if ($RepeatViews) { '1' } else { '0' }
 $start.Environment['MONO_THREADS_PER_CPU'] = '1'
 $player = Join-Path $Sandbox 'HoneySelect2.exe'
-foreach ($value in @($player, $Sandbox, "$Output/player.log", '240', '-screen-fullscreen', '0',
+# 参考插件在批处理模式下手动渲染到纹理，不创建游戏窗口。
+foreach ($value in @($player, $Sandbox, "$Output/player.log", '240', '-batchmode', '-silent-crashes',
     '-force-d3d11', '-screen-width', '1280', '-screen-height', '720', '-logFile', "$Output/unity.log")) {
     [void]$start.ArgumentList.Add($value)
 }
-# Limit Unity worker creation during startup, then restore the inherited affinity for DHH loading.
+# 启动时限制 Unity 工作线程数，之后为 DHH 加载恢复原处理器掩码。
 $self = Get-Process -Id $PID
 $mask = $self.ProcessorAffinity
+$job = $null
 try {
-    $self.ProcessorAffinity = [IntPtr]($mask.ToInt64() -band (-$mask.ToInt64()))
-    $job = [Diagnostics.Process]::Start($start)
-} finally {
-    $self.ProcessorAffinity = $mask
-}
-if (!$job.WaitForExit(10000)) {
-    $children = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($job.Id)"
-    foreach ($child in $children) {
-        if ($child.ExecutablePath -ne $player -or $child.CreationDate -lt $job.StartTime) { continue }
-        $p = Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue
-        if ($p -and $p.Path -eq $player -and [Math]::Abs(($p.StartTime - $child.CreationDate).Ticks) -lt 10) {
-            $p.ProcessorAffinity = $mask
-        }
+    try {
+        $self.ProcessorAffinity = [IntPtr]($mask.ToInt64() -band (-$mask.ToInt64()))
+        $job = [Diagnostics.Process]::Start($start)
+    } finally {
+        $self.ProcessorAffinity = $mask
     }
-    $job.WaitForExit()
+    if (!$job.WaitForExit(10000)) {
+        $children = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($job.Id)"
+        foreach ($child in $children) {
+            if ($child.ExecutablePath -ne $player -or $child.CreationDate -lt $job.StartTime) { continue }
+            $p = Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue
+            if ($p -and $p.Path -eq $player -and [Math]::Abs(($p.StartTime - $child.CreationDate).Ticks) -lt 10) {
+                $p.ProcessorAffinity = $mask
+            }
+        }
+        while (!$job.WaitForExit(500)) { }
+    }
+    if ($job.ExitCode -ne 0) { throw "参考采集进程退出码 $($job.ExitCode)，请检查 $Output 中的日志。" }
+} finally {
+    # 取消或异常时使用本次启动的进程句柄。关闭运行器会同时释放其持有的游戏作业。
+    if ($job) {
+        if (!$job.HasExited) {
+            $job.Kill()
+            $job.WaitForExit()
+        }
+        $job.Dispose()
+    }
 }
 if ((Test-Path -LiteralPath "$Output/error.txt") -or !(Test-Path -LiteralPath "$Output/fixture.json")) {
     throw "实机采集未完成，请检查 $Output 中的日志。"

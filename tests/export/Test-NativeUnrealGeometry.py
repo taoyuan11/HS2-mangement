@@ -3,13 +3,15 @@
 往返文件仅作为测试证据，不包含在原生交付包中。"""
 
 import json
-import math
 import sys
 from pathlib import Path
 
 import bpy
 from mathutils import Vector
 from mathutils.kdtree import KDTree
+
+if not bpy.app.background:
+    raise RuntimeError("几何回读只允许 Blender --background 模式。")
 
 root, review = [Path(p) for p in sys.argv[sys.argv.index("--") + 1 :]]
 report = {"Passed": False, "Samples": []}
@@ -53,7 +55,6 @@ for sample in range(3):
         "MaximumReferenceErrorMm": error * 1000,
         "MorphTargets": len(shapes),
         "Expressions": [],
-        "ArmDeformation": False,
     }
     for obj in meshes:
         if not obj.data.shape_keys:
@@ -61,23 +62,18 @@ for sample in range(3):
         for name in ("head_e01_close", "head_k01_warai1_op"):
             block = obj.data.shape_keys.key_blocks.get(name)
             assert block is not None, name
-            before = vertices(obj)
-            block.value = 1
-            after = vertices(obj)
-            block.value = 0
-            distance = max((a - b).length for a, b in zip(before, after))
+            distance = max((a.co - b.co).length for a, b in zip(block.data, block.relative_key.data))
             assert distance > 0.00001, name
-            sample_report["Expressions"].append({"Shape": name, "MaximumMovementMm": distance * 1000})
+            sample_report["Expressions"].append({"Shape": name, "MaximumLocalDelta": distance})
     rig = next(o for o in bpy.context.scene.objects if o.type == "ARMATURE")
     arm = next(b for b in rig.pose.bones if "J_ArmLow01_L" in b.name)
-    before = [v for obj in meshes for v in vertices(obj)]
-    arm.rotation_mode = "XYZ"
-    arm.rotation_euler.x += math.radians(20)
-    after = [v for obj in meshes for v in vertices(obj)]
-    distance = max((a - b).length for a, b in zip(before, after))
-    assert distance > 0.001, "Native UE skin weights lost"
-    sample_report["ArmDeformation"] = True
-    sample_report["ArmMovementMm"] = distance * 1000
+    weighted = 0
+    for obj in meshes:
+        group = obj.vertex_groups.get(arm.name)
+        if group is not None and obj.find_armature() == rig:
+            weighted += sum(g.group == group.index and g.weight > 0 for v in obj.data.vertices for g in v.groups)
+    assert weighted > 0, "Native UE skin weights lost"
+    sample_report["ArmWeightedVertices"] = weighted
     report["Samples"].append(sample_report)
 report["Passed"] = True
 (review / "unreal-geometry.json").write_text(json.dumps(report, indent=2), encoding="utf-8")

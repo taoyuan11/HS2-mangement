@@ -1,5 +1,5 @@
 """在独立的 Test-UnrealExport 项目中执行 UE 编辑器截图审查。
-将 HS2_UNREAL_VALIDATION 指向 request.json，再传入 -ExecCmds="py this.py"。"""
+将 HS2_UNREAL_VALIDATION 指向 request.json，使用 -RenderOffscreen -Unattended -NoSplash -ExecCmds="py this.py"。"""
 
 import json
 import os
@@ -10,6 +10,10 @@ import uuid
 from pathlib import Path
 
 import unreal
+
+flags = unreal.SystemLibrary.get_command_line().casefold().split()
+if not {"-renderoffscreen", "-unattended", "-nosplash"}.issubset(flags):
+    raise RuntimeError("渲染检查需要 -RenderOffscreen -Unattended -NoSplash。")
 
 request = json.loads(Path(os.environ["HS2_UNREAL_VALIDATION"]).read_text(encoding="utf-8-sig"))
 output = Path(request["Output"])

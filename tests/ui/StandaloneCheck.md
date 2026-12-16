@@ -1,29 +1,18 @@
-# 用空资料库验证 Windows 便携包
+# 无界面验证 Windows 便携包
 
-在获授权的 Windows x64 交互式桌面上，将验证工具解压到空目录，便携 ZIP 保持原样。把交付清单里的 SHA-256 与工具中 README.md 的命令核对后再运行。脚本会多次打开窗口，并在专用测试目录模拟一次异常退出。请保留原始 ZIP。
-
-## 基本验证
-
-运行 README.md 的 PowerShell 命令。可通过 `-Output` 指定一个尚不存在的目录。脚本先验证 ZIP 散列与包内文件，再从解压结果复制运行目录，使用单独的临时资料库。正常流程退出后删除临时库与运行副本，保留解压结果和证据。
-
-- `run.json` 和 `package-files.csv` 记录环境、工具及包内文件的 SHA-256。
-- `smoke.log`、`evidence/preview-inputs.csv` 和 `evidence/roundtrip.json` 记录空库启动、打开、切换、导入、滑杆修改、另存和重开。编辑通过原生服务进行，WinUI 复核打开和切换。
-- `evidence/modules.csv` 是按阶段采样的模块清单。`io.csv` 是主窗口进程的累计读写量，可能包括非文件设备。`data-snapshots.csv` 是测试目录文件快照。三者均不能证明所有瞬时访问。
-
-## 新第三方样本
-
-给同一命令追加 `-AdditionalCards @('D:\Cards\male.png','D:\Cards\female.png')`。脚本只复制指定 PNG，在新库执行导入、另存、重开，逐张比较原件 SHA-256。每个样本增加两个窗口会话、三条预览记录及一份 `sample-N.json`。默认内置样例、已调试样本和自己生成的卡均不可计入盲测。测试前独立记录样本来源、授权、性别、是否首次接触及机器安装历史。脚本不会从文件名判断性别或独立性。
-
-对有授权的可选素材，另建空库先只导入卡，再给副本补充素材，关闭后复开。记录预览诊断、所用模型和高度。用单独的测试库模拟指定包离线，观察降级提示和重新加载。恢复该包后再次复查。不要移动原始下载包或其他资料库的文件。
-
-## 逐路径复核
-
-在许可范围内使用本机已有的 Process Monitor 等文件事件工具，限定测试程序，覆盖首次启动到最后退出。记录过滤条件、捕获起止、丢失事件和系统环境。在同一轮测试内导出英文列名的 CSV，至少包含 Time of Day、Process Name、PID、Operation、Path 和 Result。保留原始日志。已授权的外部测试机可用下列命令整理主窗口事件。
+在 Windows x64 上运行。使用本次源码构建的 `hs2_ui_fixtures.exe`，不运行 ZIP 内的应用或更新器。若单独分发验证工具，将 `Test-StandaloneZip.ps1`、`Test-StandaloneLibrary.ps1` 和 `hs2_ui_fixtures.exe` 放在同一目录。
 
 ```powershell
-.\Read-StandaloneFileTrace.ps1 -EvidenceDirectory .\Run\evidence -TraceCsv .\events.csv
+$build = Join-Path $env:LOCALAPPDATA 'HS2Manager/CppBuild/check'
+.\scripts\build\Build-Cpp.ps1 -SkipUi -BuildDirectory $build
+.\tests\ui\Test-StandaloneZip.ps1 -Archive '<便携 ZIP 路径>' -SHA256 '<交付清单中的 SHA-256>' `
+    -FixtureTool "$build/modules/Release/hs2_ui_fixtures.exe" -Output '<尚不存在的结果目录>'
 ```
 
-可追加 `-ExtraRoots` 指定需要关注的其他路径。进程缺少记录或发现疑似游戏路径时命令会失败，并保留结果供复查。查阅失败的打开尝试、短命的转发进程、子进程和工具进程。核对 PID 是否复用，确认没有遗漏会话。单次筛查无法证明机器从未安装过游戏。
+脚本校验 ZIP、资源清单和包内文件，检查是否夹带游戏数据。控制台工具在临时目录创建独立资料库，分别检查初次扫描、已有库重开、80 张人物卡和 1 张普通图片的分类，以及普通图片导入。它会将内置男女卡分别导入新库，修改脸部滑杆，另存后用新进程回读，并核对原件哈希。工具退出后删除本轮临时资料库。
 
-原始追踪可能包含用户名和私人路径，分发前请先检查。不得把本机隔离结果或合成 CSV 解析测试标作干净系统实测。
+附加样本可用 `-AdditionalCards @('D:\Cards\male.png','D:\Cards\female.png')`。只复制指定 PNG，不加载同目录的配套素材。每张卡都在不同的临时资料库中验证。
+
+结果目录保留解压文件、`run.json`、`package-files.csv` 和 `library.log`。内置样本的校验记录为 `evidence/roundtrip.json` 和 `evidence/male.json`，附加样本为 `evidence/sample-N.json`。
+
+此检查不验证窗口显示、交互、进程 I/O 或系统路径访问。`Read-StandaloneFileTrace.ps1` 仅供分析已有的旧版窗口测试记录。
