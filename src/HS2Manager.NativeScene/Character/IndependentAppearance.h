@@ -1,5 +1,6 @@
 #pragma once
 #include "Character/CharacterDefinition.h"
+#include "Common/Core.h"
 #include <array>
 #include <span>
 #include <stop_token>
@@ -45,7 +46,8 @@ namespace hs2::independent
         std::shared_ptr<const GpuTextureData> Body(GpuTextureData &texture, const Parameter &body,
                                                    std::span<const uint8_t> coverage, std::stop_token token) const;
         void Eyes(GpuTextureData &texture, const Parameter &face,
-                  std::shared_ptr<GpuTextureData> *cornea = nullptr, std::stop_token token = {}) const;
+                  std::shared_ptr<GpuTextureData> *cornea = nullptr, std::stop_token token = {},
+                  std::string_view omit = {}, Json *trace = nullptr) const;
         const GpuTextureData *LashMask() const;
         static void PaintLashStrips(GpuTextureData &texture, const Parameter &face, const GpuTextureData &map);
         void BrowsAndLashes(GpuTextureData &texture, const Parameter &face, bool brow) const;

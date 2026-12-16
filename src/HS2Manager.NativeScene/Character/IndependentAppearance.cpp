@@ -1043,7 +1043,8 @@ namespace hs2::independent
     }
 
     void AppearanceMaps::Eyes(GpuTextureData &texture, const Parameter &face,
-                              std::shared_ptr<GpuTextureData> *cornea, std::stop_token token) const
+                              std::shared_ptr<GpuTextureData> *cornea, std::stop_token token,
+                              std::string_view omit, Json *trace) const
     {
         // 保留高模角膜的透明区域，两个虹膜分别着色，避免把深色瞳孔乘到整个眼白上。
         // 高模眼球共用一张 512 方图，虹膜直径约为 90 像素。先插值角膜的覆盖通道，再采样随卡的高清纹理。
@@ -1138,7 +1139,36 @@ namespace hs2::independent
             float shift = (Value(face, "pupilY") - .5f) * .09f + .023f;
             float emission = Value(pupil, "pupilEmission", 0);
             float highlightOpacity = Opacity(face.Get("hlColor"));
-            bool packed = irisMap && Sample(*irisMap, .5f, .5f).z > .48f;
+            if (omit == "texture")
+                irisMap = nullptr;
+            if (omit == "pigment")
+            {
+                float grey = .26f * iris.x + .65f * iris.y + .09f * iris.z;
+                iris.x = iris.y = iris.z = grey;
+            }
+            if (omit == "emission")
+                emission = 0;
+            if (omit == "highlight")
+                highlightOpacity = 0;
+            if (omit == "opacity")
+                irisOpacity = opacity = 1;
+            bool packed = omit != "mask" && irisMap && Sample(*irisMap, .5f, .5f).z > .48f;
+            float peak = std::max({iris.x, iris.y, iris.z});
+            float chroma = peak - std::min({iris.x, iris.y, iris.z});
+            // 自发光和普通染色是独立通道。只在有虹膜贴图且染料有饱和度时，按卡片的
+            // 高发光量恢复透射色。普通亮色瞳的绝对色差阈值不变。
+            float fluorescence = irisMap && omit != "scatter" ? EyeRamp((emission - .65f) / .35f) *
+                EyeRamp((chroma / std::max(.05f, peak) - .32f) * 3.f) : 0.f;
+            if (trace)
+            {
+                auto name = [](const GpuTextureData *t) { return t ? t->Name : std::string{}; };
+                trace->push_back({{"side", side}, {"sourceEye", second ? 1 : 0}, {"iris", name(irisMap)},
+                                  {"pupil", name(pupilMap)}, {"highlight", name(glintMap)}, {"packed", packed},
+                                  {"rgb", {iris.x, iris.y, iris.z}}, {"pupilRGB", {black.x, black.y, black.z}},
+                                  {"chroma", chroma}, {"emission", emission}, {"irisOpacity", irisOpacity},
+                                  {"pupilOpacity", opacity}, {"highlightOpacity", highlightOpacity},
+                                  {"scatter", fluorescence}, {"cornea", cornea != nullptr}});
+            }
             const auto extent = std::sqrt(.08f);
             const int first = std::max(0, int((cx - extent) * texture.Width));
             const int last = std::min(texture.Width, int((cx + extent) * texture.Width) + 1);
@@ -1308,10 +1338,16 @@ namespace hs2::independent
                             irisPower += .274f * saturation * Square(ink) * core;
                         }
                         // 亮色虹膜的下缘聚光仍按各通道染料求值，不给瞳孔和巩膜着色。
-                        float chroma = std::max({iris.x, iris.y, iris.z}) - std::min({iris.x, iris.y, iris.z});
                         float vivid = EyeRamp((chroma - .32f) * 2.3f) * EyeRamp((i - .39f) * 2.f);
                         irisPower += .59f * vivid * Square(i) * (.34f + .66f * lower) * rim * edge * irisOpacity *
                                      (1 - center * opacity) * (.68f + .32f * emission);
+                        if (fluorescence > 0)
+                        {
+                            float dye = std::max(0.f, i + .82f * (i - peak));
+                            float filament = .16f + .84f * std::clamp(shine + grain, 0.f, 1.f);
+                            irisPower += fluorescence * Square(dye) * filament * (.46f + 1.32f * lower) *
+                                         edge * rim * irisOpacity * (1 - center * opacity);
+                        }
                         float surface = std::lerp(whitePower, irisPower, lens);
                         transmitted = surface;
                         if (glintMap)

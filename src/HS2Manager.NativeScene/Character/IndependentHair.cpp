@@ -2118,6 +2118,8 @@ namespace hs2::independent
         if (loose)
             length = 3.00f;
         length *= 1 + .30f * Slider(adjustment.Get("moveRate"), 1);
+        if (!rootsOnly && shape == HairShape::Natural && bundles.Children.size() <= 1)
+            length *= 1 + .28f * fullness;
         float turn = .26f * Slider(adjustment.Get("rotRate"), 0);
         int attachment = rig.BackHair >= 0 ? rig.BackHair : Rig::HairRoot;
         if (!rootsOnly && shape != HairShape::Natural)

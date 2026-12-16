@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory = $true)][string]$Executable,
     [Parameter(Mandatory = $true)][string]$FixtureTool,
-    [string]$EvidenceDirectory
+    [string]$EvidenceDirectory,
+    [string[]]$AdditionalCards = @()
 )
 $ErrorActionPreference = 'Stop'
 $sourceExe = (Resolve-Path -LiteralPath $Executable).Path
@@ -10,6 +11,29 @@ $fixture = (Resolve-Path -LiteralPath $FixtureTool).Path
 if ($EvidenceDirectory) {
     $EvidenceDirectory = [IO.Path]::GetFullPath($EvidenceDirectory)
     New-Item -ItemType Directory -Path $EvidenceDirectory -ErrorAction Stop | Out-Null
+    # 仅采集本次启动的进程。I/O 计数包括管道等设备，不能代替全路径文件跟踪。
+    if (!('HS2Smoke.Io' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace HS2Smoke {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Counts {
+        public ulong Reads, Writes, Other, BytesRead, BytesWritten, OtherBytes;
+    }
+    public static class Io {
+        [DllImport("kernel32.dll", SetLastError=true)]
+        static extern bool GetProcessIoCounters(IntPtr handle, out Counts counters);
+        public static Counts Sample(IntPtr handle) {
+            Counts c;
+            if (!GetProcessIoCounters(handle, out c))
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            return c;
+        }
+    }
+}
+'@
+    }
 }
 $data = Join-Path $env:LOCALAPPDATA ('HS2Manager/Tests/cpp-winui/' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $data -Force | Out-Null
@@ -129,6 +153,16 @@ function Test-WindowStartup([string]$DataDirectory, [string]$Label, [switch]$For
         if ($EvidenceDirectory) {
             $owned.Refresh()
             $modules = @($owned.Modules)
+            $io = [HS2Smoke.Io]::Sample($owned.Handle)
+            [pscustomobject]@{Stage=$Label; Process=$ownedId; Started=$created.ToString('o')
+                Reads=$io.Reads; Writes=$io.Writes; BytesRead=$io.BytesRead; BytesWritten=$io.BytesWritten} |
+                Export-Csv -LiteralPath (Join-Path $EvidenceDirectory 'io.csv') -Append -Encoding UTF8
+            Get-ChildItem -LiteralPath $DataDirectory -Recurse -File -Force |
+                Where-Object { !$_.FullName.StartsWith($package + '\', [StringComparison]::OrdinalIgnoreCase) } |
+                ForEach-Object {
+                    [pscustomobject]@{Stage=$Label; Process=$ownedId; File=$_.FullName.Substring($data.Length + 1)
+                        Length=$_.Length; Modified=$_.LastWriteTimeUtc.ToString('o')}
+                } | Export-Csv -LiteralPath (Join-Path $EvidenceDirectory 'data-snapshots.csv') -Append -Encoding UTF8
             $modules | ForEach-Object {
                 [pscustomobject]@{Stage=$Label; Process=$ownedId; Started=$created.ToString('o'); File=$_.FileName}
             } | Export-Csv -LiteralPath (Join-Path $EvidenceDirectory 'modules.csv') -Append -Encoding UTF8
@@ -202,6 +236,24 @@ try {
         & $fixture --reopen-copy $edit
         if ($LASTEXITCODE) { throw 'Edited library did not survive restart.' }
         if (Compare-Object $before (Get-FileHash -LiteralPath $inputs).Hash) { throw 'Source image changed.' }
+        $number = 0
+        foreach ($card in $AdditionalCards) {
+            $number++
+            $sourcePath = (Resolve-Path -LiteralPath $card).Path
+            $originalHash = (Get-FileHash -LiteralPath $sourcePath).Hash
+            $copy = Join-Path $data "Independent-$number.png"
+            Copy-Item -LiteralPath $sourcePath -Destination $copy
+            $case = Join-Path $data "Additional-$number"
+            & $fixture --edit-copy $case $copy
+            if ($LASTEXITCODE) { throw "Additional input $number failed to import or edit" }
+            $saved = Get-Content -LiteralPath (Join-Path $case 'roundtrip.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+            Test-WindowStartup (Join-Path $case 'Data') "sample $number" -OpenCards @($saved.imported,$saved.edited) -SettleMilliseconds 0
+            Test-WindowStartup (Join-Path $case 'Data') "sample $number restart" -OpenCards @($saved.edited) -SettleMilliseconds 0
+            & $fixture --reopen-copy $case
+            if ($LASTEXITCODE -or $originalHash -ne $saved.original -or
+                (Get-FileHash -LiteralPath $sourcePath).Hash -ne $originalHash) { throw "Sample $number changed" }
+            Copy-Item -LiteralPath (Join-Path $case 'roundtrip.json') -Destination (Join-Path $EvidenceDirectory "sample-$number.json")
+        }
     }
     $fixtureRoot = Join-Path $data 'Fixture'
     & $fixture $fixtureRoot (Join-Path (Split-Path -Parent $exe) 'Assets/Brand/hs2-manager.png')

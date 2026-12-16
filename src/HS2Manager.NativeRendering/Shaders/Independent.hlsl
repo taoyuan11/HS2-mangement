@@ -4568,6 +4568,10 @@ float4 PS(Fragment f, bool front : SV_IsFrontFace) : SV_TARGET
             float stitch = smoothstep(.19, .73, metalLine + .26 * relief) *
                            smoothstep(.08, .44, dot(baseCloth, float3(.24, .65, .11)));
             float3 thread = lerp(gold, 1, .31) * stitch * ao * edge * (.07 + .41 * catchLight + .29 * shine);
+            // 金属区的有色反射只沿细纹保留，排除大片平滑缎面和透明边缘。
+            float threadMask = stitch * metalLine * relief * smoothstep(.27,.84,tex.a);
+            float grazing = pow(saturate(1 - abs(dot(n,v))), 2);
+            thread += gold * threadMask * ao * (.13 + .49 * catchLight + .22 * grazing) * weaveLight;
             satin *= lerp(1, 1.04, stitch);
             c = lerp(c, satin + filaments * (.068 + .63 * catchLight) + .32 * thread * settings.x, .78);
         }
@@ -4749,6 +4753,12 @@ float4 PS(Fragment f, bool front : SV_IsFrontFace) : SV_TARGET
             float3 luster = (.007 + .021 * color) * (relief * relief * relief + .042 * orientation);
             float3 dye = saturate(c / max(.012, max(c.r, max(c.g, c.b))));
             float3 reflected = luster * lerp(dye, 1, .47) * smoothstep(.38, .83, relief);
+            // 横向色罩的发结在转折处形成第二条反射带。按法线和发轴抑制平坦区域及发束缝隙。
+            float ridge = smoothstep(.03, .43, abs(dot(n,axis)) + abs(spread));
+            float arc = exp2(-36 * pow(abs(dot(axis,h) - .16 + .27 * spread), 2));
+            float contour = smoothstep(.24,.77,side) * (1 - smoothstep(.86,1,side));
+            float3 coat = lerp(dye, float3(.91,.90,1), .54);
+            reflected += coat * (.032 * arc + .009 * roll) * ridge * contour * micro;
             c = max(0, c * (1 - .028 * strength * (1 - wrap)) + reflected * strength * settings.x);
         }
         // 主发和恢复遮罩的发束可有很低的表面光泽，毛干外层仍保留较宽的反射。

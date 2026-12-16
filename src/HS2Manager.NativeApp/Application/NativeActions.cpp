@@ -414,7 +414,7 @@ namespace hs2::ui
                         panel.Children().Append(height);
                         TextBlock rule;
                         rule.TextWrapping(TextWrapping::Wrap);
-                        rule.Text(L"有效清单高度（含零）优先，其次沿用原鞋位置。校正只作用于替代鞋，有抬升时使用适配鞋底的靴型。");
+                        rule.Text(L"有效清单高度（含零）优先，其次沿用原鞋位置。四种替代鞋都可抬升，超出足弓范围的部分按厚底近似。实际模型和高度来源见预览诊断。");
                         panel.Children().Append(rule);
                         ContentDialog dialog;
                         dialog.XamlRoot(root_.XamlRoot());

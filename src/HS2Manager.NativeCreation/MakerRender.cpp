@@ -310,6 +310,20 @@ namespace
             if (std::abs(rise - expected) > .00001f)
                 throw std::runtime_error("鞋履切换后根高度异常");
             auto front = views.at(0), close = views.at(3);
+            float sole = FLT_MAX;
+            for (auto &r : scene.Renderers)
+                if (r->Role == "clothes" && r->Slot == 7 && r->Visible() && r->HasGeometry())
+                {
+                    auto points = r->BakeReferenceMesh().Positions;
+                    for (auto &sub : r->Mesh->Submeshes)
+                        for (int j = 0; j < sub.IndexCount; ++j)
+                        {
+                            auto i = r->Mesh->Index(size_t(sub.FirstIndex) + j) + sub.BaseVertex;
+                            auto p = r->Node->TransformPoint(points.at(i));
+                            if (std::isfinite(p.y))
+                                sole = std::min(sole, p.y);
+                        }
+                }
             float distance = Vector(close.at("Position")).z - face.Center.z;
             // 与预览滚轮一次放大的距离倍率相同。缩放不改变相机中心。
             auto zoom = close;
@@ -317,6 +331,7 @@ namespace
             position.z += distance * std::exp(-.12f);
             zoom["Position"] = Point(position);
             samples.push_back({{"step", step}, {"root", rise}, {"low", full.Center.y - full.Extents.y},
+                               {"shoeLow", sole == FLT_MAX ? Json(nullptr) : Json(sole)},
                                {"high", full.Center.y + full.Extents.y}, {"front", front},
                                {"face", close}, {"zoom", zoom}});
         };
@@ -339,7 +354,8 @@ namespace
 
     void RenderCard(Devices &devices, const fs::path &library, const fs::path &runtime, const fs::path &output,
                     const std::wstring &option, const CardRecord &card, PreviewResources resources,
-                    bool saveParts = false, bool exercise = false, Json *timing = nullptr, bool framing = false)
+                    bool saveParts = false, bool exercise = false, Json *timing = nullptr, bool framing = false,
+                    const Json &experiment = Json::object())
     {
         const bool supplied = fs::path(option).extension() == L".json";
         auto input = Path(card.Path), data = runtime / "Data";
@@ -371,6 +387,11 @@ namespace
             throw std::runtime_error("无法创建新输出目录");
         auto preparing = Clock::now();
         NativeCharacterService service(library, data, runtime / "classdata.tpk", resources);
+        Json eyes = Json::array();
+        service.EyeTrace = &eyes;
+        service.OmitEyeLayer = experiment.value("omitEyeLayer", "");
+        if (experiment.contains("omitMaterialEdit"))
+            service.OmitMaterialEdit = experiment.at("omitMaterialEdit").get<size_t>();
         auto prepared = service.Prepare(card, nullptr, {}, [&](const WorkProgress &progress)
         {
             if (timing)
@@ -408,6 +429,14 @@ namespace
         }
         std::cout << "motion=" << d.MotionState << " renderers=" << scene.Renderers.size() << std::endl;
         player.Update(time);
+        // 仅供固定机位可见性对照。保留装配、蒙皮与遮挡关系，只关闭指定槽的绘制。
+        if (experiment.contains("omitDraw"))
+        {
+            const auto &target = experiment.at("omitDraw");
+            for (auto &r : scene.Renderers)
+                if (r->Role == target.at("role").get<std::string>() && r->Slot == target.at("slot").get<int>())
+                    r->Enabled = false;
+        }
         if (option == L"inspect" || option == L"inspect-gpu")
         {
             auto report = GeometryReport(scene);
@@ -524,6 +553,10 @@ namespace
         WriteJson(output / "scope.json", {{"cameraSource", supplied ? "fixture" : "geometry"},
                                           {"rootHeight", scene.Root->LocalPosition().y},
                                           {"manifestHeight", d.Heels.HasRoot},
+                                          {"eyeStages", eyes},
+                                          {"omitEyeLayer", service.OmitEyeLayer},
+                                          {"omitDraw", experiment.value("omitDraw", Json{})},
+                                          {"omitMaterialEdit", experiment.value("omitMaterialEdit", -1)},
                                           {"materialEdits", edits},
                                           {"builtin", d.Standalone},
                                           {"partMasks", saveParts},
@@ -597,7 +630,8 @@ namespace
             std::cout << cards.size() + 1 << "/" << cases.size() << " " << hash << std::endl;
             auto option = automatic ? std::to_wstring(config.value("height", 720)) : fixture.wstring();
             RenderCard(devices, library, runtime, output / hash, option, item.Card, item.Resources,
-                       config.value("parts", false), config.value("exercise", false), &timing, config.value("framing", false));
+                       config.value("parts", false), config.value("exercise", false), &timing,
+                       config.value("framing", false), config);
             cards.push_back({{"directory", hash}, {"hash", hash}, {"mods", item.Resources->Index.Files.size()},
                              {"warnings", session->Warnings}});
             session.reset();

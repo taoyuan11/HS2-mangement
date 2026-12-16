@@ -32,7 +32,8 @@ namespace hs2::independent
             return r.Role == "clothes" && r.Part &&
                    (r.Part->Prefab.Bundle != "builtin" || r.Part->Prefab.Asset == "mandarin" ||
                     r.Part->Prefab.Asset == "sports_jersey" || r.Part->Prefab.Asset == "pleated_skirt" ||
-                    r.Part->Prefab.Asset == "high_collar" || r.Part->Prefab.Asset == "layered_skirt") &&
+                    r.Part->Prefab.Asset == "high_collar" || r.Part->Prefab.Asset == "layered_skirt" ||
+                    r.Part->Prefab.Asset == "scoop_neck" || r.Part->Prefab.Asset == "a_line_skirt") &&
                    r.Mesh && r.Mesh->VertexBytes.size() == sizeof(Vertex) * r.Mesh->VertexCount;
         }
 
@@ -3485,6 +3486,27 @@ namespace hs2::independent
                 v.Tangent = {t.x, t.y, t.z, v.Tangent.w};
                 v.Position = p;
                 Write(m, i, v);
+            }
+            // 低帮鞋网格带有不同厚度的原始鞋底。仅修正鞋底到脚背的过渡，
+            // 不移动根节点、脚踝、原配鞋或其他服饰。两脚分别测量，避免一侧悬空。
+            if (r->Role == "clothes" && r->Slot == 7 && r->Part && r->Part->Prefab.Bundle == "builtin" &&
+                (r->Part->Prefab.Asset == "shoes04" || r->Part->Prefab.Asset == "shoes05"))
+            {
+                float sole[2]{FLT_MAX, FLT_MAX};
+                for (int i = 0; i < m.VertexCount; ++i)
+                {
+                    auto p = Read(m, i).Position;
+                    sole[p.x < 0] = std::min(sole[p.x < 0], p.y);
+                }
+                for (int i = 0; i < m.VertexCount; ++i)
+                {
+                    auto v = Read(m, i);
+                    auto &p = v.Position;
+                    float floor = sole[p.x < 0];
+                    float contact = Smooth((.84f - p.y) / std::max(.25f, .67f - floor));
+                    p.y -= std::clamp(floor + heelHeight + .03f, -.19f, .19f) * contact;
+                    Write(m, i, v);
+                }
             }
         }
     }

@@ -286,6 +286,12 @@ namespace hs2
                 d->Diagnostics.push_back(std::string("部分扩展无法读取，已保留原始数据。") + e.what());
             }
         }
+        if (OmitMaterialEdit)
+        {
+            if (*OmitMaterialEdit >= d->MaterialEdits.size())
+                throw std::invalid_argument("材质对照项越界");
+            d->MaterialEdits.erase(d->MaterialEdits.begin() + *OmitMaterialEdit);
+        }
         std::map<std::string, ResourceResolution> resolved;
         for (auto &[property, reference] : references)
             resolved.emplace(property, ResourceResolution::For(reference));
@@ -820,7 +826,8 @@ namespace hs2
             if (texture->Bytes.size() != size_t(texture->Width) * texture->Height * 4 || !texture->Width)
                 throw std::runtime_error("内置贴图大小不符");
             if (name == "high-poly")
-                maps.Eyes(*texture, d->Face, &lining, token);
+                maps.Eyes(*texture, d->Face, OmitEyeLayer == "cornea" ? nullptr : &lining, token,
+                          OmitEyeLayer, EyeTrace);
             else if (role == "head")
                 skinDetail = maps.Skin(*texture, d->Face, token, &decals);
             else if (role == "body" && pack.at("textures").contains("lining"))
@@ -878,6 +885,8 @@ namespace hs2
                         pos.x = std::lerp(pos.x, ankle.x, shrink);
                         pos.z = std::lerp(pos.z, ankle.z, shrink);
                     }
+                    if (role == "clothes" && slot == 7)
+                        pos = FitPlatform(pos, d->Heels.Height, name == "shoes04");
                     fitted.push_back(pos);
                 }
                 if (role == "face" && slot == 1)
@@ -1559,6 +1568,8 @@ namespace hs2
         if (!assigned(1) && !bottomLoaded && top && !topLoaded && manualStyle && d->Sex)
             d->Diagnostics.push_back("单件连衣裙缺失，所选上、下装将一同替代连衣裙。");
         bool sleeveSet = matchingSleeves && hints.Shoulders > 0;
+        bool separates = d->Sex && top && bottom && !topLoaded && !bottomLoaded && !outfit && hints.Torso;
+        bool roundNeck = hints.Torso && hints.NeckOpening >= .38f && !sleeveSet;
         // 某些卡只保存原版衣片的替换贴图。独立版型用自己的网格和匹配的 UV 分区承载它，
         // 不把无关槽位的贴图或别套卡的图案当作本件衣服的底图。
         auto patternFor = [&](int slot, std::string_view name, int type = 1) -> std::shared_ptr<const GpuTextureData>
@@ -1608,26 +1619,29 @@ namespace hs2
                 d->Diagnostics.push_back(std::string(slot ? "下装" : "上衣") + " · 手动选择独立" + variant.Name);
                 continue;
             }
-            if ((outfit && slot <= 1) || (sleeveSet && slot == 0))
+            if ((outfit && slot <= 1) || (sleeveSet && slot == 0) ||
+                (separates && ((slot == 0 && (roundNeck || hints.TaperedCuff)) ||
+                               (slot == 1 && hints.CompactSkirt))))
             {
                 if (!slot)
                 {
-                    auto shirt = generated("high_collar", "clothes", 0, garment);
+                    auto shirt = generated(roundNeck ? "scoop_neck" : "high_collar", "clothes", 0, garment);
                     if (sleeveSet)
                         BuildBodice(*shirt, rig, garment, hints);
                     else
                         BuildDress(*shirt, rig, garment, pack.at("textures").at("brocade").get_binary(), true,
-                                   {}, hints.NeckOpening);
+                                   {}, &hints);
                     scene->Renderers.push_back(shirt);
+                    d->Diagnostics.push_back(roundNeck ? "上衣缺失，按领口轮廓生成独立圆领上衣" : "上衣缺失，使用独立立领版型");
                 }
                 else
                 {
-                    auto skirt = generated("layered_skirt", "clothes", 1, garment);
+                    auto skirt = generated(hints.CompactSkirt ? "a_line_skirt" : "layered_skirt", "clothes", 1, garment);
                     BuildSkirt(*skirt, rig, ItemAt(d->Clothes.Get("parts"), 0), garment, hints);
                     scene->Renderers.push_back(skirt);
                     builtinBottom = true;
-                    d->Diagnostics.push_back(hints.Hem > 0 ? "套装模型缺失，按卡片封面估算裙摆宽度和配色"
-                                                           : "套装模型缺失，使用独立立领上衣和分层裙");
+                    d->Diagnostics.push_back(hints.CompactSkirt ? "下装缺失，按窄下摆生成双层 A 字裙"
+                                                               : "下装缺失，使用独立分层裙，按封面估算裙摆与配色");
                 }
                 continue;
             }
@@ -1710,7 +1724,7 @@ namespace hs2
             {
                 auto dress = generated("mandarin", "clothes", 0, garment);
                 BuildDress(*dress, rig, garment, pack.at("textures").at("brocade").get_binary(), false, {},
-                           missing ? hints.NeckOpening : 0.f);
+                           missing ? &hints : nullptr);
                 scene->Renderers.push_back(dress);
                 coveredBy[1] = 0;
                 d->Diagnostics.push_back(missing ? "连衣裙素材缺失，使用内置立领裙预览"
@@ -1747,13 +1761,18 @@ namespace hs2
                 (preferences.CorrectHeight && (shoeLoaded || d->Heels.HasRoot) ? "，未使用手动值 " +
                     std::to_string(preferences.Height) : ""));
         }
+        std::string shoeReason = "原鞋可用，替代选项保留";
         if (!shoeLoaded && assigned(7))
         {
             int shoeStyle = preferences.Shoes;
+            shoeReason = "按本卡手选";
             if (!shoeStyle)
             {
                 if (!referenceFor("clothes.parts[7].id"))
+                {
                     shoeStyle = shoes.Int("id") == 10 ? 3 : shoes.Int("id") == 2 ? 2 : 1;
+                    shoeReason = "独立编号映射";
+                }
                 else
                 {
                     // 长筒轮廓、配套袜靴与鞋面分区着色优先。鞋型线索不能推断根高度。
@@ -1762,22 +1781,26 @@ namespace hs2
                     auto dye = Color(ItemAt(shoes.Get("colorInfo"), 0).Get("baseColor"));
                     auto trim = Color(ItemAt(shoes.Get("colorInfo"), 1).Get("baseColor"));
                     float contrast = std::abs(dye.x - trim.x) + std::abs(dye.y - trim.y) + std::abs(dye.z - trim.z);
-                    bool coordinated = socksRef && socksRef->Guid == shoeRef->Guid;
-                    shoeStyle = !longPants && (hints.TallBoots || coordinated) ? 4
-                              : contrast > 1.1f && !longPants ? 3 : contrast > .42f ? 2 : 1;
+                    bool coordinated = socksRef && !shoeRef->Guid.empty() && socksRef->Guid == shoeRef->Guid;
+                    shoeStyle = ChooseFootwear(hints, longPants, assigned(5) || assigned(6), coordinated, contrast);
+                    shoeReason = longPants ? "长裤遮挡鞋帮" : shoeStyle == 4 ? "双侧靴口与连续靴筒"
+                               : hints.LowerLegs ? "踝部或袜筒分界，靴筒证据不足"
+                               : "足部轮廓不足，按鞋袜及鞋面配色低置信度估计";
+                    if (coordinated)
+                        shoeReason += "，鞋袜同包";
                 }
             }
-            if (shoeStyle == 3 && d->Heels.Height == 0)
+            if (shoeStyle == 3)
             {
                 auto trainers = generated("high_tops", "clothes", 7, shoes);
-                BuildBoots(*trainers, rig, shoes, 0, points, Decode<Corner>(parts.at("body").at("vertices")), true);
+                BuildBoots(*trainers, rig, shoes, d->Heels.Height, points, Decode<Corner>(parts.at("body").at("vertices")), true);
                 scene->Renderers.push_back(trainers);
                 for (size_t i = 0; i < points.size(); ++i)
                     if (points[i].y < 1.04f)
                         hidden[i] = 7;
                 d->Diagnostics.push_back("鞋履按卡片配色生成独立高帮运动鞋");
             }
-            else if (shoeStyle == 4 || d->Heels.Height != 0)
+            else if (shoeStyle == 4)
             {
                 auto boots = generated("heeled_boots", "clothes", 7, shoes);
                 BuildBoots(*boots, rig, shoes, d->Heels.Height, points,
@@ -1791,6 +1814,18 @@ namespace hs2
             else
                 mesh(independent::Shoes[shoeStyle == 2].Mesh, "clothes", 7,
                      Color(ItemAt(shoes.Get("colorInfo"), 0).Get("baseColor")));
+        }
+        if (assigned(7) || preferences.Shoes)
+        {
+            constexpr const char *names[]{"自动", "皮鞋", "运动鞋", "高帮鞋", "长靴"};
+            auto found = std::find_if(scene->Renderers.begin(), scene->Renderers.end(), [](const auto &r)
+            {
+                return r->Role == "clothes" && r->Slot == 7 && r->Part && r->Mesh;
+            });
+            auto actual = found == scene->Renderers.end() ? std::string("无鞋履") : (*found)->Part->Prefab.Asset;
+            d->Diagnostics.push_back(std::string("替代鞋型选择 · ") + names[std::clamp(preferences.Shoes, 0, 4)] +
+                "，实际 · " + actual + " · " + (!assigned(7) ? "未设置鞋履" : shoeReason) +
+                (assigned(7) && !shoeLoaded && d->Heels.Height > 1.05f ? "，超出足弓范围部分按厚底近似" : ""));
         }
         auto skin = Color(d->Body.Get("skinColor"));
         mesh("body", "body", 0, skin);
@@ -2218,6 +2253,15 @@ namespace hs2
                     shape = HairShape::Bun;
                 if (!manualShape && !rootsOnly && groups >= 4 && shape == HairShape::Natural)
                     shape = HairShape::Waves;
+                if (!manualShape && !rootsOnly && shape == HairShape::Natural && !frontHair &&
+                    hints.Torso && hints.SideLocks > 0 && groups <= 2)
+                {
+                    // 有左右对称分缝时沿两侧展开，保留双束各自的位移和旋转。
+                    if (groups == 2 && hints.SideLocks > .65f)
+                        shape = HairShape::TwinCurls;
+                    else
+                        fullness = std::max(fullness, hints.SideLocks);
+                }
                 BuildLayeredHair(*r, rig, *headMesh, hair, fringe, rootsOnly, shape, fullness);
                 scene->Renderers.push_back(r);
                 if (manualShape)

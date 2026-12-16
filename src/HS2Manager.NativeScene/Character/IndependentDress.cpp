@@ -1,4 +1,5 @@
 #include "Character/IndependentDress.h"
+#include "Character/IndependentCostume.h"
 #include "Character/IndependentAppearance.h"
 #include <algorithm>
 #include <cmath>
@@ -19,7 +20,7 @@ namespace hs2::independent
         }
 
         std::shared_ptr<GpuTextureData> Brocade(std::span<const uint8_t> pattern, const Parameter &clothes,
-                                                float length, bool bodice)
+                                                float length, bool bodice, const CostumeHints *cut)
         {
             if (pattern.size() != Size * Size)
                 throw std::runtime_error("立领裙纹样尺寸无效");
@@ -31,6 +32,11 @@ namespace hs2::independent
             auto &colors = clothes.Get("colorInfo");
             auto fabric = Color(ItemAt(colors, 0).Get("baseColor"), {.46f, .07f, .12f, 1.f});
             auto thread = Color(ItemAt(colors, 2).Get("baseColor"), {1.f, .9f, .65f, 1.f});
+            if (cut && cut->DyeWeight > 0 && std::min({fabric.x, fabric.y, fabric.z}) > .78f)
+            {
+                auto c = Lerp({fabric.x, fabric.y, fabric.z}, cut->Fabric, cut->DyeWeight);
+                fabric = {c.x, c.y, c.z, 1};
+            }
             if (bodice && std::max({fabric.x, fabric.y, fabric.z}) < .063f)
             {
                 fabric = {.111f, .12f, .166f, 1};
@@ -103,7 +109,7 @@ namespace hs2::independent
 
     void BuildDress(NativeSceneRenderer &renderer, const Rig &rig, const Parameter &clothes,
                     std::span<const uint8_t> pattern, bool bodice, std::shared_ptr<const GpuTextureData> jersey,
-                    float opening)
+                    const CostumeHints *cut)
     {
         auto &s = rig.Rest;
         float hem = s[0].y - 1.38f;
@@ -128,6 +134,16 @@ namespace hs2::independent
                           {collar, .465f, .60f, -.29f, 1}};
         if (bodice)
             hem = s[0].y + .9f;
+        else if (cut && cut->Torso && !jersey)
+        {
+            // 裙长只能从下半身可见范围估计，腰臀控制点沿用角色的实际尺寸。
+            float extension = std::clamp((cut->SkirtScale - .78f) * 3.3f, 0.f, 1.23f);
+            rows[0].Y = hem -= extension;
+            rows[0].Width += extension * .42f;
+            rows[0].Front += extension * .18f;
+            rows[0].Back -= extension * .21f;
+        }
+        float opening = cut ? cut->NeckOpening : 0.f;
         if (jersey)
         {
             hem = std::clamp(bust - .97f, waist - .35f, waist + 1.02f);
@@ -197,7 +213,8 @@ namespace hs2::independent
                     // 露颈的替代衣片在肩部展开成弧领，过渡止于胸线之上。
                     float rim = opening * std::pow(v, 6.f);
                     vert.Position.x *= 1 + .43f * rim;
-                    vert.Position.y -= rim * (.32f + .28f * std::max(z, 0.f));
+                    float scoop = cut && cut->Torso ? .21f : 0.f;
+                    vert.Position.y -= rim * (.32f + (.28f + scoop) * std::max(z, 0.f));
                     vert.UV = {u, 1 - v - slit / (collar - hem)};
                     if (jersey)
                     {
@@ -258,7 +275,7 @@ namespace hs2::independent
         m->Submeshes = {{0, int(triangles.size())}};
         rig.SetMesh(renderer, vertices);
         m->Validate();
-        renderer.Diffuse = jersey ? jersey : Brocade(pattern, clothes, collar - hem, bodice);
+        renderer.Diffuse = jersey ? jersey : Brocade(pattern, clothes, collar - hem, bodice, cut);
         auto material = std::make_shared<GpuMaterialData>();
         material->Name = m->Name;
         if (jersey)

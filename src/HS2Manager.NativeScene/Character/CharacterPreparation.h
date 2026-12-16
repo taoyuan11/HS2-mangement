@@ -28,6 +28,10 @@ namespace hs2
 
         // 开发工具可保留装配生成的悬挂形变，原始独立预览直接写入绑定网格。
         bool KeepDrapeShapes = false;
+        // 仅用于开发渲染器对照实验。选项由调用方提供，不从卡片或随卡包读取。
+        std::string OmitEyeLayer;
+        Json *EyeTrace = nullptr;
+        std::optional<size_t> OmitMaterialEdit;
 
         CharacterCatalog &Catalog()
         {

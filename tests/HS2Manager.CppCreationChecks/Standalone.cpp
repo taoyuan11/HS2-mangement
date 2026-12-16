@@ -3495,6 +3495,22 @@ namespace
         BuildDress(jersey, rig, {}, {}, false, skirt.Diffuse);
         BuildPleatedSkirt(pleats, rig, skirt.Diffuse);
         BuildBoots(sneakers, rig, {}, 0, {}, {}, true);
+        CostumeHints legs;
+        Check(ChooseFootwear(legs, false, true, true, 1.3f) == 1, "same package forced boots on a portrait");
+        legs.LowerLegs = legs.ContinuousShaft = true;
+        Check(ChooseFootwear(legs, false, true, false, 0) != 4, "dark socks treated as boots");
+        legs.BootCuff = true;
+        Check(ChooseFootwear(legs, false, false, false, 0) == 4 &&
+                  ChooseFootwear(legs, true, false, false, 0) != 4, "boot silhouette or trouser exclusion lost");
+        legs.AnkleTrim = true;
+        Check(ChooseFootwear(legs, false, true, true, 2) != 4, "ankle separation ignored");
+        for (bool leather : {false, true})
+            for (float height : {0.f, .75f, 1.f, 3.f})
+            {
+                auto sole = FitPlatform({0, .03f, 1.4f}, height, leather);
+                auto cuff = FitPlatform({0, 1.18f, .2f}, height, leather);
+                Check(std::abs(sole.y + height - .03f) < .0001f && cuff.y == 1.18f, "shoe lost sole or cuff");
+            }
         Check(jersey.Diffuse == skirt.Diffuse && pleats.Diffuse == skirt.Diffuse, "embedded sportswear atlas lost");
         {
             std::array<MaterialEdit, 2> states;

@@ -141,16 +141,102 @@ namespace hs2::independent
                 hints.SkirtScale = .79f + .37f * skirt;
                 hints.SleeveLength = .73f + .31f * Smooth(cuff / 80.f);
                 hints.ShortSleeves = cuff >= 26 && cuff < 118;
-                if (shoulder < 25 && fill < .36f)
+                // 肩线前有收窄的颈部、下方能看到腰线才使用衣片证据。避免把近景的脸当作上衣。
+                int neck = paired(shoulder - 6, 16, 48);
+                int chest = paired(shoulder + 7, 16, 48);
+                int waist = paired(shoulder + 23, 16, 48);
+                hints.Torso = neck <= 13 && chest >= 7 && chest <= 27 && waist >= 6 && waist <= 26 &&
+                              paired(shoulder, 12, 48) < 31 && fill < .55f;
+                if (hints.Torso)
                 {
-                    int boots = 0;
-                    for (int y = 93; y < 113; ++y)
-                        for (int x = 34; x < 48; ++x)
-                            boots += foreground(x, y) && foreground(W - 1 - x, y) &&
-                                     pixel(x, y).x < 100 && pixel(W - 1 - x, y).x < 100;
-                    hints.TallBoots = boots > 34;
+                    // 只保留两侧一致的非肤色色块，低置信度或原卡已有明确染色时不覆盖主色。
+                    Vector3 sum{};
+                    int samples = 0;
+                    for (int y = shoulder + 5; y <= shoulder + 21; ++y)
+                        for (int x = 39; x < 47; ++x)
+                        {
+                            auto l = pixel(x, y), r = pixel(W - 1 - x, y);
+                            if (!foreground(x, y) || !foreground(W - 1 - x, y) || LengthSquared(l - r) > 85 * 85)
+                                continue;
+                            auto c = (l + r) * .5f;
+                            if (c.x > 90 && c.x > c.y + 5 && c.z < c.x && c.y > .65f * c.x)
+                                continue;
+                            sum += c;
+                            ++samples;
+                        }
+                    if (samples > 36)
+                    {
+                        hints.Fabric = sum / (176.f * samples);
+                        hints.DyeWeight = .75f * Smooth((samples - 32.f) / 46.f);
+                    }
+                    int separated = 0;
+                    for (int y = shoulder + 29; y < shoulder + 47; ++y)
+                        separated += paired(y, 37, 46) >= 4 && paired(y, 11, 32) < 3;
+                    hints.CompactSkirt = separated >= 11 && broad < 67;
+                    hints.TaperedCuff = cuff >= 48 && paired(shoulder + 19, 16, 34) <= 3;
+                    hints.SideLocks = Smooth((std::min(gaps[0], gaps[1]) - 1.f) / 6.f);
                 }
             }
+        }
+        // 正面全身图中分别跟踪两条腿，排除下缘卡框、宽裙、裁到大腿的半身图。
+        // 只有膝下有成对的横向色阶、靴筒延伸至踝部且不露出脚背，才支持长靴。
+        if (shoulder && shoulder < 27 && fill < .38f)
+        {
+            struct Slice
+            {
+                float value{}, detail{};
+                int width{};
+            };
+            Slice legs[2][128]{};
+            for (int side : {0, 1})
+                for (int y = 76; y <= 119; ++y)
+                {
+                    auto &s = legs[side][y];
+                    float low = 255, high = 0;
+                    for (int x = 34; x < 47; ++x)
+                    {
+                        int u = side ? W - 1 - x : x;
+                        if (!foreground(u, y))
+                            continue;
+                        auto p = pixel(u, y);
+                        float level = (p.x + 2 * p.y + p.z) * .25f;
+                        s.value += level;
+                        ++s.width;
+                        low = std::min(low, level);
+                        high = std::max(high, level);
+                    }
+                    s.value /= float(std::max(1, s.width));
+                    s.detail = std::max(0.f, high - low);
+                }
+            int visible = 0, cuff = 0, shaft = 0, trim = 0;
+            for (int y = 81; y <= 101; ++y)
+            {
+                bool edge = true;
+                for (auto &leg : legs)
+                {
+                    auto &a = leg[y - 3], &b = leg[y + 3];
+                    edge &= a.width >= 3 && a.width <= 9 && b.width >= 3 && b.width <= 8 &&
+                            a.value > b.value + 32 && leg[y - 4].value > leg[y + 4].value + 28;
+                }
+                if (edge)
+                    cuff = y;
+            }
+            for (auto &leg : legs)
+                for (int y = 99; y <= 119; ++y)
+                {
+                    auto &s = leg[y];
+                    if (s.width < 2 || s.width > 8)
+                        continue;
+                    ++visible;
+                    if (cuff && s.value < leg[cuff - 4].value - 22 && s.detail >= 13)
+                        ++shaft;
+                    if (y > 108 && std::abs(s.value - leg[105].value) > 37)
+                        ++trim;
+                }
+            hints.LowerLegs = visible >= 33;
+            hints.BootCuff = cuff != 0;
+            hints.ContinuousShaft = shaft >= 29;
+            hints.AnkleTrim = trim >= 6;
         }
         // 头饰与服装的主色常常不同。只有两侧在相近高度出现相同的鲜明点色，
         // 且中间没有同色的大块头发，才为缺失的成套头饰生成成对的缎带。
@@ -225,6 +311,7 @@ namespace hs2::independent
             }
             // 正面平举构图可以直接测量裙摆，优先于通用肩线估计值。
             hints.Width = hints.SkirtScale = hints.SleeveLength = 1;
+            hints.CompactSkirt = hints.TaperedCuff = false;
             hints.Hem = Smooth((hem - 6.f) / 10.f);
             if (hints.Hem > 0)
             {
@@ -432,6 +519,8 @@ namespace hs2::independent
     {
         Garment skirt;
         auto fabric = Product(Lerp(Dye(lower, 0), Dye(upper, 0), .48f), {.70f, .74f, .86f});
+        if (std::min({fabric.x, fabric.y, fabric.z}) > .56f)
+            fabric = Lerp(fabric, hints.Fabric, .72f * hints.DyeWeight);
         auto trim = Dye(lower, 1);
         auto lining = LengthSquared(hints.Accent) > .01f ? hints.Accent : Lerp(trim, fabric, .42f);
         float hip = rig.Rest[0].y, belt = rig.Rest[1].y + .26f;
@@ -448,7 +537,7 @@ namespace hs2::independent
         };
         // 内衬和外裙分别建模。上缘固定在腰围，逐层加大褶皱振幅，后片长于前片。
         constexpr int rings = 58;
-        for (int layer = 0; layer < 3; ++layer)
+        for (int layer = 0; layer < (hints.CompactSkirt ? 2 : 3); ++layer)
         {
             skirt.Tube(216, rings,
                        [&](Vertex &v, float a, float u, int i)
@@ -458,6 +547,8 @@ namespace hs2::independent
                            float rear = Smooth((.56f - c) / 1.56f);
                            float sweep = .33f * std::sin(a * 3) + .13f * std::cos(a * 4);
                            float length = 2.69f + .38f * layer + 1.43f * rear + sweep;
+                           if (hints.CompactSkirt)
+                               length = 3.56f + .19f * layer + .35f * rear + .15f * sweep;
                            float apron = Smooth((c - .26f) * 1.61f);
                            float dip = Smooth((-s - .08f) * 2.8f);
                            length += volume * (.61f - .41f * rear - .083f * layer) +
@@ -500,6 +591,9 @@ namespace hs2::independent
         }
         // 两片外层垂褶从后腰落向裙摆两边。使用独立断面，缓解大幅度移动时内外裙片互穿。
         for (float sign : {-1.f, 1.f})
+        {
+            if (hints.CompactSkirt)
+                break;
             skirt.Tube(
                 36, 48,
                 [&](Vertex &v, float a, float u, int i)
@@ -540,6 +634,7 @@ namespace hs2::independent
                     v.UV = {u, .854f + .054f * t};
                     bind(v);
                 });
+        }
         skirt.Tube(112, 12,
                    [&](Vertex &v, float a, float u, int i)
                    {
@@ -551,7 +646,7 @@ namespace hs2::independent
                        bind(v);
                    });
         skirt.Publish(
-            renderer, rig, "layered_skirt", 1024, 768,
+            renderer, rig, hints.CompactSkirt ? "a_line_skirt" : "layered_skirt", 1024, 768,
             [&](float u, float v)
             {
                 if (v >= .848f && v < .913f)
@@ -653,7 +748,7 @@ namespace hs2::independent
                                      float elbow = Smooth((run / length - .72f) * 5.2f);
                                      run -= length * .093f * elbow * Smooth((facing + .24f) * 1.37f);
                                  }
-                                 run *= hints.SleeveLength;
+                                 run *= hints.SleeveLength * (hints.TaperedCuff ? .79f : 1.f);
                                  v.Position = origin + along * run + up * (rise * c) + forward * (depth * s);
                                  v.UV = {u, (layer + .02f + t * .96f) / 3};
                                  v.Attach(arm);
@@ -1313,6 +1408,30 @@ namespace hs2::independent
     }
 
     // 高跟靴的筒口落在小腿上，穿鞋时身体抬高，筒长相应减小。遮挡使用相同的偏移量。
+    int ChooseFootwear(const CostumeHints &hints, bool longPants, bool hosiery, bool coordinated, float contrast)
+    {
+        // 同包只能说明可能配套。已有袜层时还要有独立鞋面分色，避免把袜筒当靴筒。
+        if (!longPants && hints.LowerLegs && hints.BootCuff && hints.ContinuousShaft && !hints.AnkleTrim &&
+            (!hosiery || (coordinated && contrast > 1.1f)))
+            return 4;
+        if (hosiery && (coordinated || hints.AnkleTrim))
+            return 1;
+        return contrast > 1.1f && !longPants ? 3 : contrast > .42f ? 2 : 1;
+    }
+
+    // 足弓的倾角有限。前掌随鞋面下压，多出的高度由底台承担，踝口始终和腿部相接。
+    Vector3 FitPlatform(Vector3 p, float rise, bool leather)
+    {
+        if (rise == 0)
+            return p;
+        float sole = Smooth((.38f - p.y) / .23f);
+        float arch = Smooth((p.z - .18f) / 1.05f) * Smooth((1.08f - p.y) / .62f);
+        float pitch = std::clamp(rise, -.15f, leather ? .63f : .36f);
+        p.y -= std::lerp(pitch * arch, rise, sole);
+        p.z -= arch * pitch * .16f;
+        return p;
+    }
+
     float BootHeightOffset(float rise)
     {
         return std::clamp((rise - .42f) * .92f, 0.f, .55f);
@@ -1404,8 +1523,15 @@ namespace hs2::independent
                                y += .086f * Smooth((r.Y - .85f) * 3.f) * cz;
                                z += toe * .13f;
                            }
-                           v.Position = {axis[i] + sx * r.Width - std::copysign(toe * .059f, ankle.x), y - rise * toe,
-                                         z - rise * .31f * toe};
+                           float pitch = std::clamp(rise, 0.f, 1.05f);
+                           v.Position = {axis[i] + sx * r.Width - std::copysign(toe * .059f, ankle.x), y, z};
+                           if (sneakers)
+                               v.Position = FitPlatform(v.Position, rise, false);
+                           else
+                           {
+                               v.Position.y -= pitch * toe + (rise - pitch) * Smooth((.31f - y) / .15f);
+                               v.Position.z -= pitch * .31f * toe;
+                           }
                            v.UV = {u, r.UV};
                            v.Attach(foot);
                            v.Indices[1] = float(leg);

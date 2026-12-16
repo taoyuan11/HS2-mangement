@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Archive,
     [Parameter(Mandatory = $true)][ValidatePattern('^[A-Fa-f0-9]{64}$')][string]$SHA256,
     [string]$FixtureTool = (Join-Path $PSScriptRoot 'hs2_ui_fixtures.exe'),
+    [string[]]$AdditionalCards = @(),
     [string]$Output = (Join-Path $PWD ('StandaloneCheck-' + [Guid]::NewGuid().ToString('N')))
 )
 $ErrorActionPreference = 'Stop'
@@ -28,12 +29,15 @@ $files | Get-FileHash -Algorithm SHA256 | Export-Csv -LiteralPath (Join-Path $de
     windows = [Environment]::OSVersion.VersionString
     powershell = $PSVersionTable.PSVersion.ToString()
     fixtureTool = (Get-FileHash -LiteralPath $helper).Hash
+    additionalSamples = $AdditionalCards.Count
+    evidenceScope = 'Module samples, process IO totals, isolated data snapshots. No system-wide path trace.'
     started = [DateTime]::UtcNow.ToString('o')
 } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $dest 'run.json') -Encoding UTF8
-& (Join-Path $PSScriptRoot 'Invoke-CppWinUiSmoke.ps1') -Executable $exe[0].FullName -FixtureTool $helper -EvidenceDirectory (Join-Path $dest 'evidence') |
+& (Join-Path $PSScriptRoot 'Invoke-CppWinUiSmoke.ps1') -Executable $exe[0].FullName -FixtureTool $helper -AdditionalCards $AdditionalCards -EvidenceDirectory (Join-Path $dest 'evidence') |
     Tee-Object -FilePath (Join-Path $dest 'smoke.log')
 $modules = Import-Csv -LiteralPath (Join-Path $dest 'evidence/modules.csv')
-if (!$modules -or @(Import-Csv -LiteralPath (Join-Path $dest 'evidence/preview-inputs.csv')).Count -ne 5) {
+if (!$modules -or @(Import-Csv -LiteralPath (Join-Path $dest 'evidence/preview-inputs.csv')).Count -ne (5 + 3 * $AdditionalCards.Count) -or
+    @(Import-Csv -LiteralPath (Join-Path $dest 'evidence/io.csv')).Count -ne (10 + 2 * $AdditionalCards.Count)) {
     throw 'Incomplete preview evidence'
 }
 Write-Output "PASS portable application, SHA256 $SHA256, evidence $dest"
