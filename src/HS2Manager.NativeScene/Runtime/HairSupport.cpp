@@ -46,7 +46,7 @@ namespace hs2::independent
                     }
             }
 
-            float Clearance(Vector3 p, float radius) const
+            float Clearance(Vector3 p, float radius, float turn) const
             {
                 float u = p.x / Cell + Width / 2, v = 8 - p.y / Cell;
                 if (!(u > 0 && u < Width - 1 && v > 0 && v < Height - 1))
@@ -66,7 +66,8 @@ namespace hs2::independent
                 if (weights < .002f)
                     return 0;
                 float edge = Ease((.43f - p.y) / .43f) * Ease((p.y + 3.2f) / .95f);
-                float gap = p.z - depth / weights + .044f + std::min(.092f, .42f * radius);
+                float pad = .044f + std::min(.092f, .42f * radius);
+                float gap = p.z - depth / weights + std::lerp(.019f, pad + .065f, turn);
                 return std::max(0.f, gap) * Ease(weights) * edge;
             }
         };
@@ -118,7 +119,7 @@ namespace hs2::independent
                 std::memcpy(&vertex, m.VertexBytes.data() + sizeof(Vertex) * i, sizeof(vertex));
                 auto q = vertex.Position - head;
                 if (!(q.y < -.52f && q.y > -4.69f && std::abs(q.x) < 2.8f && q.z > -2.8f &&
-                      q.z < (body ? .38f : -.41f)))
+                      q.z < (body ? .38f : -.28f)))
                     continue;
                 Point point;
                 float sum = 0, dominant = 0;
@@ -147,12 +148,12 @@ namespace hs2::independent
                         }
                     }
                 }
-                if (std::abs(sum - 1.f) > .001f || (!body && dominant < .35f))
+                if (std::abs(sum - 1.f) > .001f || (!body && dominant < .28f))
                     continue;
                 float cell = body ? .078f : .14f;
                 auto key = std::tuple{point.Driver, int(std::floor(q.x / cell)), int(std::floor(q.y / cell))};
                 float z = body ? -q.z : q.z;
-                point.Mobility = Ease((-q.y - .48f) / .7f) * Ease((-q.z - .41f) / .22f);
+                point.Mobility = Ease((-q.y - .48f) / .7f) * Ease((-q.z - .28f) / .29f);
                 auto [entry, inserted] = cells.try_emplace(key, z, point);
                 if (!inserted && entry->second.first < z)
                     entry->second = {z, point};
@@ -168,11 +169,21 @@ namespace hs2::independent
         transforms_.resize(joints_.size());
     }
 
-    void HairSupport::Resolve()
+    void HairSupport::Resolve(bool liftingArm)
     {
         if (locks_.empty() || skin_.empty())
             return;
         auto origin = neck_->Position();
+        // 转头时侧发会扫过上臂。余量随头相对颈的偏航连续变化，
+        // 不让待机时的一处接触把整条骨链长期推离背部。
+        auto forward = Rotate(head_->LocalRotation(), {0, 0, 1});
+        float turn = Ease(std::abs(forward.x) / .5f);
+        const float sweepWeight = Ease((turn - .15f) / .6f);
+        // 抬臂会改变背部的有效接触面。只在手臂上举时保留额外间隙，避免改变静态轮廓。
+        float reach = 0;
+        for (auto *joint : joints_)
+            if (liftingArm && (joint->Name == "cf_J_ArmLow01_L" || joint->Name == "cf_J_ArmLow01_R"))
+                reach = std::max(reach, Ease((joint->Position().y - origin.y + 1.5f) / 1.3f));
         for (size_t i = 0; i < joints_.size(); ++i)
             transforms_[i] = joints_[i]->WorldMatrix();
         auto pose = [&](const Point &p)
@@ -189,7 +200,10 @@ namespace hs2::independent
         for (size_t i = 0; i < locks_.size(); ++i)
         {
             const auto &p = locks_[i];
-            targets_[i] = back.Clearance(pose(p), drivers_[p.Driver].Radius) * p.Mobility;
+            auto q = pose(p);
+            float shoulder = Ease((std::abs(q.x) - .34f) / 1.1f);
+            float sweep = turn * (1.f + .67f * shoulder * sweepWeight) + .21f * reach;
+            targets_[i] = back.Clearance(q, drivers_[p.Driver].Radius, sweep) * p.Mobility;
         }
 
         // 位移约束作用在蒙皮后的点上。分三轮把剩余的距离按权重分给相邻骨骼。
@@ -219,13 +233,14 @@ namespace hs2::independent
                 clearance_[j] = std::min(1.05f, clearance_[j] + correction_[j]);
             for (size_t j = drivers_.size(); j-- > 0;)
                 if (auto parent = drivers_[j].Parent; parent >= 0)
-                    clearance_[parent] = std::max(clearance_[parent], .52f * clearance_[j]);
+                    clearance_[parent] = std::max(clearance_[parent], std::lerp(.22f, .52f + .15f * sweepWeight, turn) * clearance_[j]);
             for (size_t j = 0; j < drivers_.size(); ++j)
             {
                 const auto &d = drivers_[j];
                 float previous = d.Parent >= 0 ? clearance_[d.Parent] : 0;
                 float influence = Ease((d.Drop - .54f) / .86f);
-                clearance_[j] = std::clamp(clearance_[j], previous * .8f, previous + .54f * influence);
+                clearance_[j] = std::clamp(clearance_[j], previous * std::lerp(.54f, .8f, turn),
+                                           previous + std::lerp(.4f, .61f + .17f * sweepWeight, turn) * influence);
             }
         }
         for (size_t j = 0; j < drivers_.size(); ++j)

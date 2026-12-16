@@ -767,6 +767,8 @@ namespace hs2::ui
                     camera.IncludeBounds(bounds.Center, bounds.Extents);
                     auto const &frame = pipeline->Draw(camera, size.Width, size.Height, time);
                     surface->Present(frame);
+                    if (reportVisibility && !pendingReady && callbacks_.VisibilityBounds && prepared.Scene->Definition->Standalone)
+                        callbacks_.VisibilityBounds(loaded, Bounds(*prepared.Scene, false), Bounds(*prepared.Scene, true));
                     if ((pendingReady || reportVisibility) && callbacks_.Resources)
                     {
                         prepared.RefreshResourceVisibility();

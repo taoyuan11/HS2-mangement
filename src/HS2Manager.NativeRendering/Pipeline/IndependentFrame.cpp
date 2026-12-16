@@ -683,7 +683,8 @@ namespace hs2
                         hanging[j] = r->Bones[j] && r->Bones[j]->Name.starts_with("N_Sleeve_");
                 const bool filtered = item.StrandHighlight > 0 && item.StrandResponse.x > 0 &&
                                       item.StrandResponse.y < .5f && item.StrandMap.w == 0 && item.StrandMap.y >= 0;
-                item.ShadeStrands = (filtered || item.HairBayer.x > 0 || (r->Role == "hair" && item.StrandMap.y > 0)) &&
+                item.ShadeStrands = (filtered || item.StrandRidges || item.HairBayer.x > 0 ||
+                                     (r->Role == "hair" && item.StrandMap.y > 0)) &&
                                     !item.Ornament && item.Locks == 0 && (m.BlendShapes.empty() || r->Role == "hair");
                 item.OrderTriangles = item.Translucent && !item.Glow && r->Role != "face" &&
                                       independent::TransparentTriangles::Supported(m);

@@ -112,6 +112,7 @@ namespace hs2
     {
         float Height = 0;
         std::vector<HeelBone> Bones;
+        bool HasRoot = false; // 清单明确给出的零高度也有效。
     };
 
     // 首次准备时缓存三种着装状态的塑形数据，预览切换不再读取资源或重建网格。

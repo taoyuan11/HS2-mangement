@@ -68,6 +68,8 @@ namespace hs2::ui
         {L"MainWindow", L"ImportPreviewCard", L"Click", L"ImportPreviewCard_Click"},
         {L"MainWindow", L"PreviewSupplements", L"Click", L"CardSupplements_Click"},
         {L"MainWindow", L"FallbackHair", L"Click", L"FallbackHair_Click"},
+        {L"MainWindow", L"FallbackOutfit", L"Click", L"FallbackOutfit_Click"},
+        {L"MainWindow", L"AssignAccessory", L"Click", L"AssignAccessory_Click"},
         {L"MainWindow", L"ActionMainWindow33", L"Click", L"Mods_Click"},
         {L"MainWindow", L"ActionMainWindow34", L"Click", L"EditCharacter_Click"},
         {L"MainWindow", L"ActionMainWindow35", L"Click", L"ToggleRail_Click"},

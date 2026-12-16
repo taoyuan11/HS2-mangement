@@ -48,6 +48,7 @@ namespace hs2::ui
         void Attach(xaml::FrameworkElement view, bool editor);
         void Resize();
         void Camera();
+        void UpdateBounds(NativeRendererBounds body, NativeRendererBounds face);
         void Frame(bool face = false, double yaw = 0);
         void Motions(PreviewReady const &ready);
         winrt::fire_and_forget Screenshot();

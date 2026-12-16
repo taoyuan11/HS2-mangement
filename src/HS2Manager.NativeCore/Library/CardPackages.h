@@ -25,6 +25,11 @@ namespace hs2
     void SaveHairSubstitute(const fs::path &library, CardRecord card, std::string mesh,
                             std::stop_token token = {});
     std::string ReadHairSubstitute(const fs::path &library, const CardRecord &card, std::stop_token token = {});
+    OutfitPreferences ReadOutfitPreferences(const fs::path &library, const CardRecord &card, std::stop_token token = {});
+    void SaveOutfitPreferences(const fs::path &library, CardRecord card, const OutfitPreferences &settings,
+                               std::stop_token token = {});
+    void SaveAccessoryChoice(const fs::path &library, CardRecord card, int slot,
+                             const std::optional<AccessoryChoice> &choice, std::stop_token token = {});
     // 空对象明确表示无私有包。待提交的事务只引用已校验、按内容存放的文件。
     fs::path CardPackageRoot(const fs::path &path);
     Json SnapshotCardPackage(const fs::path &library, const CardRecord &source);

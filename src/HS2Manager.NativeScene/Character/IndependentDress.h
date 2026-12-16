@@ -7,5 +7,5 @@ namespace hs2::independent
     constexpr int MandarinDress = 202;
     void BuildDress(NativeSceneRenderer &renderer, const Rig &rig, const Parameter &clothes,
                     std::span<const uint8_t> pattern, bool bodice = false,
-                    std::shared_ptr<const GpuTextureData> jersey = {});
+                    std::shared_ptr<const GpuTextureData> jersey = {}, float opening = 0);
 }

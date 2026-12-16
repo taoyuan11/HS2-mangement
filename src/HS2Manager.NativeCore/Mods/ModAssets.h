@@ -56,7 +56,18 @@ namespace hs2
         Applied,
         Partial,
         Inactive,
-        Preserved
+        Preserved,
+        Named,
+        Manual
+    };
+
+    // 解析途径在预检时确定，不能从显示状态、译文或材质诊断倒推。
+    enum class ResourceOrigin
+    {
+        Unspecified,
+        Reference,
+        SavedName,
+        Manual
     };
 
     struct ResourceResolution
@@ -70,6 +81,7 @@ namespace hs2
         std::vector<std::string> DeclaredTextures, Textures, FallbackTextures, Materials;
         ResourceState State = ResourceState::Unchecked;
         ResourceDisplay Display = ResourceDisplay::Pending;
+        ResourceOrigin Origin = ResourceOrigin::Unspecified;
         std::string Substitute, Reason;
 
         static ResourceResolution For(const ModReference &reference);
@@ -88,14 +100,16 @@ namespace hs2
     // 仅接收本角色包范围内的同类清单名。优先手动补充，同一层多个候选时不猜测。
     struct AccessoryLookup
     {
-        explicit AccessoryLookup(const AccessoryHint &hint);
+        explicit AccessoryLookup(const AccessoryHint &hint, const ModIndex *index = nullptr);
         ResourceResolution Record;
+        bool HasTarget() const { return choice_.has_value() || !Record.SavedName.empty(); }
         bool Consider(int category, int id, std::string_view name, std::string_view guid, size_t rank);
         bool Finish();
 
     private:
         size_t rank_ = 0;
         bool ambiguous_ = false;
+        std::optional<AccessoryChoice> choice_;
     };
 
     struct PreviewResourceContext;

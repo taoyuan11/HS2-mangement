@@ -30,7 +30,7 @@ namespace hs2::independent
 
     }
 
-    // 只提取统计量。平举双臂、纯色背景的正面卡还可估算裙摆和袖口尺寸，其余卡只取点缀色。
+    // 只提取色块和轮廓统计。平举双臂的正面封面还可估算裙摆和袖口尺寸。
     CostumeHints ReadCostumeHints(std::span<const uint8_t> portrait)
     {
         CostumeHints hints;
@@ -107,6 +107,51 @@ namespace hs2::independent
             hints.PortraitFill = fill;
             hints.SeparateLocks = std::max(gaps[0], gaps[1]) >= 5;
         }
+        // 先估计画面中肩线的位置。中轴两侧均有前景、上方仍有较窄的头颈时才采样。
+        // 避开 PNG 四周的装饰框。背景复杂、只有脸或人物偏离中心时不硬猜衣长。
+        int shoulder = 0;
+        for (int y = 14; y < 78 && !shoulder; ++y)
+        {
+            int occupied = paired(y, 12, 48);
+            if (occupied >= 12 && paired(y + 2, 12, 48) >= 12 &&
+                paired(y - 6, 12, 48) + 5 < occupied && paired(y - 8, 40, 48) >= 3)
+                shoulder = y;
+        }
+        if (shoulder && fill < .83f)
+        {
+            int exposed = 0;
+            for (int y = shoulder; y < shoulder + 9; ++y)
+                for (int x = 42; x < 54; ++x)
+                {
+                    auto col = pixel(x, y);
+                    exposed += foreground(x, y) && col.x > 86 && col.y > col.x * .64f &&
+                               col.x > col.y + 4 && col.z < col.x && col.z > col.y * .75f;
+                }
+            hints.NeckOpening = Smooth((exposed - 13.f) / 56.f);
+            if (shoulder < 44)
+            {
+                int broad = 0, cuff = 0;
+                for (int dy = 0; dy < 12; ++dy)
+                {
+                    broad += paired(shoulder + 32 + dy, 14, 35);
+                    cuff += paired(shoulder + 3 + dy, 19, 33);
+                }
+                auto skirt = Smooth((broad - 12.f) / 110.f);
+                hints.Width = .68f + .36f * skirt;
+                hints.SkirtScale = .79f + .37f * skirt;
+                hints.SleeveLength = .73f + .31f * Smooth(cuff / 80.f);
+                hints.ShortSleeves = cuff >= 26 && cuff < 118;
+                if (shoulder < 25 && fill < .36f)
+                {
+                    int boots = 0;
+                    for (int y = 93; y < 113; ++y)
+                        for (int x = 34; x < 48; ++x)
+                            boots += foreground(x, y) && foreground(W - 1 - x, y) &&
+                                     pixel(x, y).x < 100 && pixel(W - 1 - x, y).x < 100;
+                    hints.TallBoots = boots > 34;
+                }
+            }
+        }
         // 头饰与服装的主色常常不同。只有两侧在相近高度出现相同的鲜明点色，
         // 且中间没有同色的大块头发，才为缺失的成套头饰生成成对的缎带。
         struct Accent
@@ -178,6 +223,8 @@ namespace hs2::independent
                         count += 2;
                     }
             }
+            // 正面平举构图可以直接测量裙摆，优先于通用肩线估计值。
+            hints.Width = hints.SkirtScale = hints.SleeveLength = 1;
             hints.Hem = Smooth((hem - 6.f) / 10.f);
             if (hints.Hem > 0)
             {
@@ -422,7 +469,7 @@ namespace hs2::independent
                            // 在同一高度比较各层的横截面，防止内衬穿过后腰和裙身。下摆单独展开。
                            float radius = 1.29f - .071f * layer + (2.44f - .125f * layer) * std::pow(t, 1.42f) +
                                           (.067f + .17f * t) * pleat * t + ruffle;
-                           float y = belt - length * t + edge * (.14f * pleat - .28f * s + ruffle);
+                           float y = belt - length * hints.SkirtScale * t + edge * (.14f * pleat - .28f * s + ruffle);
                            float depth =
                                1.014f - .066f * layer + (1.49f - .095f * layer) * t + .13f * pleat * t + ruffle;
                            float flare = hints.Hem * Smooth((t - .17f) / .83f);
@@ -443,6 +490,9 @@ namespace hs2::independent
                            float fold = Smooth(1 - std::abs(c - .60f) * 2.45f) * Smooth((t - .29f) / .45f);
                            radius -= fold * (.26f + .36f * hints.Hem);
                            depth -= fold * (.19f + .34f * hints.Hem);
+                           float taper = 1 + (hints.Width - 1) * Smooth(t);
+                           radius *= taper;
+                           depth *= taper;
                            v.Position = {s * radius + .114f * bias * roll, y, (.45f - .43f * t) + c * depth - rear * .64f * t};
                            v.UV = {u, .28f * layer + .269f * t};
                            bind(v);
@@ -457,14 +507,15 @@ namespace hs2::independent
                     float t = 1 - i / 48.f;
                     float across = std::sin(a);
                     float width = (.39f + (1.2f + .25f * hints.Hem) * Smooth(t * 2)) * std::pow(1 - t, .57f);
-                    width *= 1.f - .52f * volume * Smooth((t - .51f) * 4.f);
+                    // 用后片中央开口露出内层，从腰部到膝部逐渐收窄，保留末端的不对称褶角。
+                    width *= 1.f - (.032f + .497f * volume) * Smooth((t - .51f) * 4.f);
                     float d = Smooth(t * 1.95f);
                     float wave = .087f * std::sin(6.9f * across + t * 5.3f) + .034f * std::cos(17.6f * across);
                     float bow = .25f * std::sin(t * 8.3f) - hints.Hem * .39f * std::sin(t * 11 + .42f * sign);
                     float point = Smooth((t - .49f) / .51f) * hints.Hem;
                     float fork = std::cos(4.9f * across + .74f * sign);
                     v.Position = {
-                        sign * (.53f + (2.71f + hints.Hem * .23f) * d + width * across + bow + .48f * across * point),
+                        sign * (.53f + (2.72f + hints.Hem * .23f) * d + width * across + bow + .47f * across * point),
                         belt - t * (8.12f + .69f * across + .30f * std::cos(3 * across)) + point * (.31f + .69f * fork),
                         -.59f - 2.45f * d - (1.97f + .64f * hints.Hem) * t + width * .5f * across + wave +
                             .12f * std::cos(a)};
@@ -475,6 +526,17 @@ namespace hs2::independent
                     v.Position.x += sign * volume * (spread - d * 1.27f - bow * .23f + .57f * across * t);
                     v.Position.y -= volume * (train * (.84f + .71f * ripple) - t * (.55f + .13f * across));
                     v.Position.z -= volume * (.96f * Smooth(2.f * t) - .18f * train + .42f * ripple * width);
+                    // 敞开的外裙从腰后分开，让中间的衬裙显露，褶边沿径向分层。
+                    float open = volume * Smooth((t - .08f) * 2.9f);
+                    v.Position.x += sign * open * (.47f + .54f * across + .17f * ripple);
+                    v.Position.z += open * (.69f + .47f * across);
+                    // 后腰外片在中段向内收折，给两侧下摆留出宽度。
+                    v.Position.x += sign * open * (1 - t) * (1.1f * across - .36f);
+                    v.Position.z += open * std::sin(Tau * t) * (.46f + .18f * across);
+                    v.Position.y -= open * t * (.65f + .53f * across);
+                    v.Position.x *= 1 + (hints.Width - 1) * d;
+                    v.Position.y = belt + (v.Position.y - belt) * hints.SkirtScale;
+                    v.Position.z *= 1 + (hints.Width - 1) * d;
                     v.UV = {u, .854f + .054f * t};
                     bind(v);
                 });
@@ -546,7 +608,7 @@ namespace hs2::independent
             auto forward = Unit(Cross(along, up));
             float length = std::clamp(std::sqrt(LengthSquared(rig.Rest.at(arm + 1) - origin)), 1.74f, 2.95f);
             // 袖筒收至肘上，褶边从肩下沿手臂向外翻。内侧只允许贴臂的小幅褶皱。
-            for (int layer = 0; layer < 3; ++layer)
+            for (int layer = 0; layer < (hints.Shoulders > 0 ? 3 : 1); ++layer)
                 sleeves.Tube(96, 24,
                              [&](Vertex &v, float angle, float u, int i)
                              {
@@ -563,8 +625,12 @@ namespace hs2::independent
                                  if (!layer)
                                  {
                                      run = length * (.861f - .501f * t) + .048f * crease * flare;
+                                     if (hints.Shoulders == 0)
+                                         run = length * (.76f - .86f * t) + .055f * crease * flare;
                                      run += inset * (.061f * t - .117f * (1 - t));
                                      float radius = .524f + .128f * t + flare * (.31f + .035f * crease);
+                                     if (hints.Shoulders == 0)
+                                         radius = .492f + .09f * t + .035f * crease * flare;
                                      rise = radius * (1.f + .211f * wing - (.203f + flare * .195f) * inset);
                                      depth = radius * .991f;
                                  }
@@ -587,6 +653,7 @@ namespace hs2::independent
                                      float elbow = Smooth((run / length - .72f) * 5.2f);
                                      run -= length * .093f * elbow * Smooth((facing + .24f) * 1.37f);
                                  }
+                                 run *= hints.SleeveLength;
                                  v.Position = origin + along * run + up * (rise * c) + forward * (depth * s);
                                  v.UV = {u, (layer + .02f + t * .96f) / 3};
                                  v.Attach(arm);
@@ -1143,10 +1210,10 @@ namespace hs2::independent
                          radius = .001f;
                      float sx = std::sin(a), sz = std::cos(a);
                      auto corner = [](float x) { return std::copysign(std::pow(std::abs(x), .45f), x); };
-                     float x = .85f * corner(sx) * radius, y = (.5f - t) * height * .807f;
-                     float z = .74f * corner(sz) * radius;
+                     float x = .61f * corner(sx) * radius, y = (.5f - t) * height * .67f;
+                     float z = .46f * corner(sz) * radius;
                      auto local = AccessoryPosition({x, y * .85f + z * .53f, z * .85f - y * .53f}, accessory);
-                     v.Position = {side * (.43f + .36f * t) + local.x, shoulder.y - height * .446f + local.y,
+                     v.Position = {side * (.35f + .91f * t) + local.x, shoulder.y - height * .446f + local.y,
                                    shoulder.z - 1.52f + local.z};
                      v.UV = {u, t};
                      v.Attach(2);
@@ -1158,9 +1225,9 @@ namespace hs2::independent
                  [&](Vertex &v, float a, float u, int i)
                  {
                      float t = i / 48.f;
-                     auto local = AccessoryPosition({.26f * std::cos(a), .054f * std::sin(a), 0}, accessory);
+                     auto local = AccessoryPosition({.117f * std::cos(a), .033f * std::sin(a), 0}, accessory);
                      v.Position = shoulder + local + Vector3{side * (-.13f - .45f * t),
-                                                           .59f - 4.6f * (t - .41f) * (t - .41f),
+                                                           .43f - 4.2f * (t - .41f) * (t - .41f),
                                                            .85f - 2.97f * t};
                      v.UV = {u, .97f};
                      v.Attach(2);

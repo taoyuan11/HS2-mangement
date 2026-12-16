@@ -353,7 +353,9 @@ namespace hs2
             for (auto &heel : data->Children)
                 if (heel.Name == "heel" && heel.Attribute("id") == std::to_string(shoe->Id))
                 {
-                    result.Height = XmlVector(heel.Child("root"), "vec", 0).y;
+                    auto *offset = heel.Child("root");
+                    result.Height = XmlVector(offset, "vec", 0).y;
+                    result.HasRoot = offset && offset->Attributes.contains("vec");
                     for (auto &[key, name] : std::vector<std::pair<std::string, std::string>>{
                              {"foot01", "cf_J_Foot01"}, {"foot02", "cf_J_Foot02"}, {"toes01", "cf_J_Toes01"}})
                     {
@@ -378,6 +380,7 @@ namespace hs2
         }
         catch (const std::exception &e)
         {
+            result = {};
             diagnostics.push_back("Heelz 鞋履参数读取失败：" + std::string(e.what()));
         }
         return result;

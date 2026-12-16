@@ -23,7 +23,7 @@ namespace hs2::ui
     struct PreviewCallbacks
     {
         // 先在界面线程按人物尺寸定位，再用 ConfirmView 允许绘制首帧。
-        std::function<void(uint64_t, NativeRendererBounds, NativeRendererBounds)> PrepareView;
+        std::function<void(uint64_t, NativeRendererBounds, NativeRendererBounds)> PrepareView, VisibilityBounds;
         // 交换链至少已提交一帧，收到后才能绑定面板并结束加载提示。
         std::function<void(PreviewReady)> Ready;
         std::function<void(uint64_t, const std::vector<ResourceResolution> &)> Resources;

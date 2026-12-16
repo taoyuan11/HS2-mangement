@@ -2,6 +2,7 @@
 #include "Library/CardPackages.h"
 #include "Mods/ModAssets.h"
 #include <fstream>
+#include <cmath>
 #include <windows.h>
 #include <algorithm>
 #include <map>
@@ -278,6 +279,65 @@ namespace hs2
             WriteJson(path, {{"id", id}, {"hash", card.Hash}});
         }
 
+        std::map<int, AccessoryChoice> ReadChoices(const Json &manifest)
+        {
+            std::map<int, AccessoryChoice> result;
+            if (!manifest.contains("accessories"))
+                return result;
+            const auto &rows = manifest.at("accessories");
+            if (!rows.is_array() || rows.size() > 4096)
+                throw std::runtime_error("配饰指定列表无效。");
+            for (const auto &row : rows)
+            {
+                auto number = [&](const char *key, int max)
+                {
+                    const auto &n = row.at(key);
+                    if (!n.is_number_integer() || n < 0 || n > max)
+                        throw std::runtime_error("配饰指定编号无效。");
+                    return n.get<int>();
+                };
+                AccessoryChoice choice{number("category", 363), number("id", INT_MAX), row.at("guid").get<std::string>()};
+                if (choice.Category < 351 || choice.Id == 99999999 || choice.Guid.empty() || choice.Guid.size() > 1024 ||
+                    !result.emplace(number("slot", 4095), choice).second)
+                    throw std::runtime_error("配饰指定记录无效。");
+            }
+            return result;
+        }
+
+        void WriteChoices(Json &manifest, const std::map<int, AccessoryChoice> &choices)
+        {
+            manifest.erase("accessories");
+            for (auto &[slot, c] : choices)
+                manifest["accessories"].push_back({{"slot", slot}, {"category", c.Category}, {"id", c.Id}, {"guid", c.Guid}});
+        }
+
+        OutfitPreferences ReadOutfit(const Json &manifest)
+        {
+            if (!manifest.contains("outfit"))
+                return {};
+            auto &item = manifest.at("outfit");
+            auto style = [&](const char *name)
+            {
+                auto &n = item.at(name);
+                if (!n.is_number_integer() || n < 0 || n > 4)
+                    throw std::runtime_error("独立服饰版型无效。");
+                return n.get<int>();
+            };
+            const auto height = item.at("height").get<double>();
+            if (!std::isfinite(height) || height < 0 || height > 3)
+                throw std::runtime_error("鞋跟校正应在 0 到 3 个场景单位之间。");
+            return {style("style"), style("shoes"), item.at("enabled").get<bool>(), float(height)};
+        }
+
+        void WriteOutfit(Json &manifest, const OutfitPreferences &settings)
+        {
+            if (settings == OutfitPreferences{})
+                manifest.erase("outfit");
+            else
+                manifest["outfit"] = {{"style", settings.Style}, {"shoes", settings.Shoes},
+                                      {"enabled", settings.CorrectHeight}, {"height", settings.Height}};
+        }
+
         void ValidatePackage(const Json &manifest)
         {
             if (manifest.value("version", 0) != 1 || !manifest.contains("mods") || !manifest.at("mods").is_array() ||
@@ -286,6 +346,8 @@ namespace hs2
             for (auto &key : manifest.at("mods"))
                 if (!key.is_string() || !HexKey(key.get_ref<const std::string &>(), 64))
                     throw std::runtime_error("配套 MOD 标识无效");
+            ReadChoices(manifest);
+            ReadOutfit(manifest);
             auto hair = manifest.value("hair", "");
             if (hair.size() > 64 || hair.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != hair.npos ||
                 (manifest.contains("migration") && !manifest.at("migration").is_boolean()) ||
@@ -413,6 +475,8 @@ namespace hs2
             }
         }
         Json manifest{{"version", 1}, {"mods", hashes}};
+        WriteChoices(manifest, mods.AccessoryChoices);
+        WriteOutfit(manifest, mods.Outfit);
         if (!mods.HairSubstitute.empty())
             manifest["hair"] = mods.HairSubstitute;
         for (auto &[name, source] : mods.CardBundles)
@@ -427,7 +491,8 @@ namespace hs2
         manifest["priorities"] = priorities;
         if (!mods.MigrationEnabled)
             manifest["migration"] = false;
-        if (hashes.empty() && !manifest.contains("bundles") && !manifest.contains("hair") && !card.Path.empty())
+        if (hashes.empty() && !manifest.contains("bundles") && !manifest.contains("hair") &&
+            mods.AccessoryChoices.empty() && !manifest.contains("outfit") && !card.Path.empty())
             return 0;
         CheckCancelled(token);
         ValidatePackage(manifest);
@@ -709,6 +774,53 @@ namespace hs2
         return count;
     }
 
+    OutfitPreferences ReadOutfitPreferences(const fs::path &library, const CardRecord &card, std::stop_token token)
+    {
+        auto file = PackageManifest(library, card);
+        return file.empty() ? OutfitPreferences{} : ReadOutfit(PackageContents(file, token));
+    }
+
+    void SaveOutfitPreferences(const fs::path &library, CardRecord card, const OutfitPreferences &settings,
+                               std::stop_token token)
+    {
+        auto manifest = CurrentPackage(library, card, token);
+        if (ReadOutfit(manifest) == settings)
+            return;
+        WriteOutfit(manifest, settings);
+        ValidatePackage(manifest);
+        CheckCancelled(token);
+        BindPackage(library, card, manifest);
+    }
+
+    void SaveAccessoryChoice(const fs::path &library, CardRecord card, int slot,
+                             const std::optional<AccessoryChoice> &choice, std::stop_token token)
+    {
+        auto manifest = CurrentPackage(library, card, token);
+        auto choices = ReadChoices(manifest);
+        if (choice)
+        {
+            auto index = ReadCardPackage(library, card, token);
+            if (!index)
+                throw std::runtime_error("请先为此卡补充配饰 MOD。");
+            index->AccessoryChoices[slot] = *choice;
+            const auto records = InspectModReferences(card, *index, token);
+            if (std::none_of(records.begin(), records.end(), [&](const ResourceResolution &item)
+                {
+                    return item.Role == "accessory" && item.Slot == slot && item.Original.Guid.empty() &&
+                           item.Original.Slot == 99999999 && item.Original.Category == choice->Category &&
+                           item.ResolvedGuid == choice->Guid && item.ResolvedId == choice->Id;
+                }))
+                throw std::runtime_error("配饰与该槽位或本卡的素材不匹配。");
+            choices[slot] = *choice;
+        }
+        else if (!choices.erase(slot))
+            return;
+        WriteChoices(manifest, choices);
+        ValidatePackage(manifest);
+        CheckCancelled(token);
+        BindPackage(library, card, manifest);
+    }
+
     void SaveHairSubstitute(const fs::path &library, CardRecord card, std::string mesh, std::stop_token token)
     {
         auto manifest = CurrentPackage(library, card, token);
@@ -743,6 +855,8 @@ namespace hs2
         index.GamePath = Utf8(library);
         index.Complete = true;
         index.HairSubstitute = files.value("hair", "");
+        index.Outfit = ReadOutfit(files);
+        index.AccessoryChoices = ReadChoices(files);
         index.MigrationEnabled = files.value("migration", true);
         auto priority = [&](const fs::path &path, const std::string &key)
         {

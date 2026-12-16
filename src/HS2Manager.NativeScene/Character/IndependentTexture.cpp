@@ -1,4 +1,5 @@
 #include "Character/IndependentTexture.h"
+#include "Character/IndependentTransmission.h"
 #include "Character/IndependentAppearance.h"
 #include <algorithm>
 #include <array>
@@ -209,7 +210,7 @@ namespace hs2::independent
         }
 
         // 比较透明通道在两条纹理轴上的变化，沿变化小的一轴计算发束切线。
-        bool HorizontalStrands(const GpuTextureData &image)
+        std::pair<int, int> AlphaVariation(const GpuTextureData &image)
         {
             int du = 0, dv = 0;
             for (int y = 0; y < 64; ++y)
@@ -221,7 +222,27 @@ namespace hs2::independent
                     du += std::abs(alpha[0] - alpha[4]);
                     dv += std::abs(alpha[0] - alpha[4 * image.Width]);
                 }
+            return {du, dv};
+        }
+
+        bool HorizontalStrands(const GpuTextureData &image)
+        {
+            auto [du, dv] = AlphaVariation(image);
             return dv > 2 * du && dv > 4096;
+        }
+
+        bool PaintedLocks(const GpuTextureData &image, const GpuMaterialData &material)
+        {
+            // 仅有彩绘底图的发片需要密集且方向一致的透明细线。金属头饰、贴花和普通染色图集不满足此条件。
+            if (image.Format != 4 || image.Width < 128 || image.Height < 128 ||
+                image.Bytes.size() < size_t(image.Width) * image.Height * 4)
+                return false;
+            for (const auto &[name, binding] : material.Textures)
+                if (name != "_MainTex" && binding.Texture.PathId)
+                    return false;
+            auto [du, dv] = AlphaVariation(image);
+            return std::max(du, dv) > 4096 && std::max(du, dv) > 2 * std::min(du, dv) &&
+                   ClassifyStrands(image) == StrandMap::Painted;
         }
 
         // Material Editor 支持 HDR 色。对非法值逐通道回退，避免一个过亮的通道把其余通道也变成白色。
@@ -1642,6 +1663,19 @@ namespace hs2::independent
                 }
             }
         }
+        // 在所有贴图和透光开关处理后再匹配，避免编辑在原卡内的排列顺序决定是否生效。
+        if (role != "clothes" || !surface.Finish || surface.Properties || !TransmittingSatin(material))
+            return;
+        for (size_t index = 0; index < definition.MaterialEdits.size(); ++index)
+        {
+            const auto &edit = definition.MaterialEdits[index];
+            if (edit.ObjectType != type || edit.Slot != slot || edit.Name != name || edit.Kind != "float" ||
+                !std::isfinite(edit.Number) || !material.Floats.contains(edit.Property) ||
+                (edit.Property != "_TransAmbient" && edit.Property != "_TransScattering"))
+                continue;
+            material.Floats[edit.Property] = std::clamp(edit.Number, 0.f, edit.Property == "_TransAmbient" ? 1.f : 128.f);
+            definition.UsedMaterialEdits.insert(index);
+        }
     }
 
     std::string DyeMaskName(const NativeAssetEntry &entry, std::string_view material, std::string_view texture)
@@ -2158,10 +2192,6 @@ namespace hs2::independent
         auto opacity = role == "accessory" || ornament >= 0 ? TextureOpacity(*tex) : OpacityRange::Solid;
         if (opacity == OpacityRange::Veil)
             mat->Floats["IndependentVeil"] = 1;
-        std::string name = tex->Name;
-        for (auto &c : name)
-            if (c >= 'A' && c <= 'Z')
-                c = char(c - 'A' + 'a');
         const bool ramp = !hair && main && IsGradientGlow(*mat);
         const bool noise = !hair && mat->Floats.contains("_Blend2") && mat->Floats.at("_Blend2") == 1 &&
                            mat->Floats.contains("_Emission");
@@ -2208,7 +2238,9 @@ namespace hs2::independent
             if (auto mask = texture("_ColorMask"))
                 finish = ApplyDyeMask(*tex, *mask, *mat, parameters.Get("acsColorInfo"), definition, role, slot, token);
         }
-        else if (!hair && opacity == OpacityRange::Cutout && name.find("hair") != std::string::npos)
+        else if (!decorated && !hair && role == "accessory" && (entry.Category == 351 || entry.Category == 352) &&
+                 opacity == OpacityRange::Cutout &&
+                 (DecodeStrandIds(*tex, *mat, token) || PaintedLocks(*tex, *mat)))
         {
             SetHairFinish(*mat, parameters);
             mat->Colors["_Color"] = {1, 1, 1, 1};
@@ -2279,6 +2311,10 @@ namespace hs2::independent
         }
         else if (!decorated)
         {
+            // 只用于共用头围的配饰拟合。镂空头饰仍按原材质裁切，不能统一改为半透明。
+            if (role == "accessory" && (entry.Category == 351 || entry.Category == 352) &&
+                opacity == OpacityRange::Cutout && mat->Floats.contains("_Mode") && mat->Floats.at("_Mode") == 0)
+                mat->Floats["IndependentOpenwork"] = 1;
             auto field = role == "clothes" ? "baseColor" : "color";
             auto maskName = DyeMaskName(entry, mat->Name, tex->Name);
             // 一个预制件内的不同衣片可能各自携带材质，条目里的主遮罩只适合配对的底图。
@@ -2483,7 +2519,7 @@ namespace hs2::independent
         if (result.Normal && result.Finish && (role == "clothes" || role == "accessory") &&
             HasEncodedNormalY(*result.Normal))
             result.Material->Floats["IndependentEncodedNormalY"] = 1;
-        if (role == "accessory" && result.Material->Floats.contains("IndependentHair") &&
+        if (role == "accessory" && hair && result.Material->Floats.contains("IndependentHair") &&
             !result.Material->Floats.contains("IndependentStrandFallback"))
             DecodeStrandIds(*result.Texture, *result.Material, token);
         if (result.Material->Floats.contains("IndependentMainOverride"))

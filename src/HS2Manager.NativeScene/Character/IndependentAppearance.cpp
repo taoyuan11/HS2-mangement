@@ -1307,6 +1307,11 @@ namespace hs2::independent
                                          (.34f + .66f * lower) * rim * irisOpacity;
                             irisPower += .274f * saturation * Square(ink) * core;
                         }
+                        // 亮色虹膜的下缘聚光仍按各通道染料求值，不给瞳孔和巩膜着色。
+                        float chroma = std::max({iris.x, iris.y, iris.z}) - std::min({iris.x, iris.y, iris.z});
+                        float vivid = EyeRamp((chroma - .32f) * 2.3f) * EyeRamp((i - .39f) * 2.f);
+                        irisPower += .59f * vivid * Square(i) * (.34f + .66f * lower) * rim * edge * irisOpacity *
+                                     (1 - center * opacity) * (.68f + .32f * emission);
                         float surface = std::lerp(whitePower, irisPower, lens);
                         transmitted = surface;
                         if (glintMap)

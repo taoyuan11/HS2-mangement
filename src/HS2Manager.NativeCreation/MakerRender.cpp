@@ -8,6 +8,7 @@
 #include "Library/StandaloneLibrary.h"
 #include "Library/CardPackages.h"
 #include "Pipeline/IndependentFrame.h"
+#include "Materials/IndependentMaterial.h"
 #include "Runtime/CharacterRuntime.h"
 #include "Preview/TemporaryPreviewSession.h"
 #include <iostream>
@@ -182,6 +183,15 @@ namespace
             add("emissive", r->EmissiveMap);
             add("reflection", r->ReflectionCube);
             add("refraction", r->RefractionCube);
+            const auto state = independent::ResolveMaterial(
+                *r, {bool(r->NormalMap), bool(r->SurfaceMap), bool(r->FinishMap), bool(r->ReflectionCube),
+                     bool(r->RefractionCube), bool(r->EmissiveMap) && !r->GlowLayer}, scene.Bones.contains("cf_J_Head"));
+            auto vector = [](Vector4 v) { return Json::array({v.x, v.y, v.z, v.w}); };
+            record["resolved"] = {{"category", state.Category}, {"style", state.Style},
+                                  {"translucent", state.Translucent}, {"glow", state.Glow},
+                                  {"weave", vector(state.Weave)}, {"fabricTint", vector(state.FabricTint)},
+                                  {"finish", vector(state.FinishParams)}, {"emissiveColor", vector(state.EmissiveColor)},
+                                  {"strandHighlight", state.StrandHighlight}, {"strandRidges", state.StrandRidges}};
             rows.push_back(std::move(record));
         }
         return rows;
@@ -286,9 +296,50 @@ namespace
         return values;
     }
 
+    // 只在开发验证清单中运行。测量可见蒙皮端点，隐藏鞋履后先检查暂停帧，再换动作。
+    Json CheckFraming(NativeCharacterScene &scene, NativeCharacterRuntime &player, int width, int height)
+    {
+        Json samples = Json::array();
+        auto sample = [&](const char *step, bool wearing)
+        {
+            auto views = AutoViews(scene, width, height);
+            auto full = MeasureDrawnBounds(scene);
+            auto face = MeasureDrawnBounds(scene, true);
+            float rise = scene.Root->LocalPosition().y;
+            float expected = wearing ? scene.Definition->Heels.Height : 0.f;
+            if (std::abs(rise - expected) > .00001f)
+                throw std::runtime_error("鞋履切换后根高度异常");
+            auto front = views.at(0), close = views.at(3);
+            float distance = Vector(close.at("Position")).z - face.Center.z;
+            // 与预览滚轮一次放大的距离倍率相同。缩放不改变相机中心。
+            auto zoom = close;
+            auto position = face.Center;
+            position.z += distance * std::exp(-.12f);
+            zoom["Position"] = Point(position);
+            samples.push_back({{"step", step}, {"root", rise}, {"low", full.Center.y - full.Extents.y},
+                               {"high", full.Center.y + full.Extents.y}, {"front", front},
+                               {"face", close}, {"zoom", zoom}});
+        };
+        sample("open", true);
+        player.Visibility({1, true});
+        sample("pausedOff", false);
+        player.Motion({"builtin", "look"});
+        player.Update(1.08f);
+        sample("lookOff", false);
+        player.Visibility({0, true});
+        sample("pausedOn", true);
+        player.Motion({"builtin", "wave"});
+        player.Update(.74f);
+        sample("wave", true);
+        player.Motion({"builtin", "idle"});
+        player.Update(0);
+        sample("reset", true);
+        return samples;
+    }
+
     void RenderCard(Devices &devices, const fs::path &library, const fs::path &runtime, const fs::path &output,
                     const std::wstring &option, const CardRecord &card, PreviewResources resources,
-                    bool saveParts = false, bool exercise = false, Json *timing = nullptr)
+                    bool saveParts = false, bool exercise = false, Json *timing = nullptr, bool framing = false)
     {
         const bool supplied = fs::path(option).extension() == L".json";
         auto input = Path(card.Path), data = runtime / "Data";
@@ -361,6 +412,8 @@ namespace
         {
             auto report = GeometryReport(scene);
             report["cardHash"] = hash;
+            report["rootHeight"] = scene.Root->LocalPosition().y;
+            report["manifestHeight"] = d.Heels.HasRoot;
             report["builtin"] = d.Standalone;
             report["diagnostics"] = scene.Diagnostics;
             report["resources"] = prepared.Resources;
@@ -457,7 +510,21 @@ namespace
                                                          {
                                                              return r->Part == p && r->Visible();
                                                          })}});
+        // 同名材质可能跨服装、配饰和多个槽。记录编辑的原始目标和接收状态，
+        // 不将一次接收计成多个网格，也不把接收当成最终画面可见。
+        auto edits = Json::array();
+        for (size_t i = 0; i < d.MaterialEdits.size(); ++i)
+        {
+            const auto &e = d.MaterialEdits[i];
+            edits.push_back({{"objectType", e.ObjectType}, {"slot", e.Slot}, {"material", e.Name},
+                             {"property", e.Property}, {"kind", e.Kind}, {"number", e.Number},
+                             {"values", e.Values}, {"offset", e.Offset}, {"scale", e.Scale},
+                             {"hasTexture", e.Texture.has_value()}, {"accepted", d.UsedMaterialEdits.contains(i)}});
+        }
         WriteJson(output / "scope.json", {{"cameraSource", supplied ? "fixture" : "geometry"},
+                                          {"rootHeight", scene.Root->LocalPosition().y},
+                                          {"manifestHeight", d.Heels.HasRoot},
+                                          {"materialEdits", edits},
                                           {"builtin", d.Standalone},
                                           {"partMasks", saveParts},
                                           {"parts", parts},
@@ -469,6 +536,8 @@ namespace
                                           {"renderers", scene.Renderers.size()}});
         if (timing)
             (*timing)["loaded"] = AllocationSnapshot(&graphics);
+        if (framing)
+            WriteJson(output / "framing.json", CheckFraming(scene, player, width, height));
         if (exercise)
             WriteJson(output / "motion.json", checks::MotionReport(scene, player));
     }
@@ -528,7 +597,7 @@ namespace
             std::cout << cards.size() + 1 << "/" << cases.size() << " " << hash << std::endl;
             auto option = automatic ? std::to_wstring(config.value("height", 720)) : fixture.wstring();
             RenderCard(devices, library, runtime, output / hash, option, item.Card, item.Resources,
-                       config.value("parts", false), config.value("exercise", false), &timing);
+                       config.value("parts", false), config.value("exercise", false), &timing, config.value("framing", false));
             cards.push_back({{"directory", hash}, {"hash", hash}, {"mods", item.Resources->Index.Files.size()},
                              {"warnings", session->Warnings}});
             session.reset();

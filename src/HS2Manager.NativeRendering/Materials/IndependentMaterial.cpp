@@ -1,5 +1,6 @@
 #include "Materials/IndependentMaterial.h"
 #include "Character/CharacterDefinition.h"
+#include "Character/IndependentTransmission.h"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -240,17 +241,19 @@ namespace hs2::independent
                 item.SkinResponse.w = f.at("IndependentDecalSpecular");
             if (f.contains("IndependentGloss"))
                 item.Gloss = f.at("IndependentGloss");
-            if (f.contains("IndependentHair"))
+            if (f.contains("IndependentHair") && !item.Ornament)
             {
                 auto value = [&](const char *key, float fallback = 0.f)
                 {
                     auto it = f.find(key);
                     return it != f.end() && std::isfinite(it->second) ? std::clamp(it->second, 0.f, 1.f) : fallback;
                 };
-                if (auto shine = f.find("_HighLight");
-                    r->Role == "hair" && shine != f.end() && std::isfinite(shine->second))
-                    item.StrandHighlight = std::clamp(shine->second, 0.f, 64.f);
+                // 重建遮罩的配饰发束也有发丝高光。其它配饰的同名属性不改变着色分支。
                 item.StrandRidges = value("IndependentStrandRidges") > 0;
+                if (auto shine = f.find("_HighLight");
+                    (r->Role == "hair" || (r->Role == "accessory" && item.StrandRidges)) &&
+                    shine != f.end() && std::isfinite(shine->second))
+                    item.StrandHighlight = std::clamp(shine->second, 0.f, 64.f);
                 auto &flags = r->Materials.front()->Keywords;
                 if (value("_SHADERTYPE_HAIRBAYER") > .5f ||
                     std::find(flags.begin(), flags.end(), "_SHADERTYPE_HAIRBAYER") != flags.end())
@@ -413,10 +416,19 @@ namespace hs2::independent
             {
                 bool ribbon = r->Role == "accessory" && maps.Normal && f.at("_BlendDST") == 11 &&
                               f.at("_Translucency") == 1 && !f.contains("_AlphaEx");
-                bool embroidery = r->Role == "clothes" && f.at("_BlendDST") == 10 && f.at("_Translucency") > 0 &&
-                                  f.at("_Cutoff") < .2f && f.contains("_AlphaEx") && f.at("_AlphaEx") < 0;
-                if (ribbon || embroidery)
+                if (ribbon)
                     item.FabricMode = 35;
+            }
+            if (r->Role == "clothes" && !maps.Surface && maps.Finish && TransmittingSatin(*r->Materials.front()))
+            {
+                auto scalar = [&](const char *key, float fallback, float maximum)
+                {
+                    auto it = f.find(key);
+                    return it != f.end() && std::isfinite(it->second) ? std::clamp(it->second, 0.f, maximum) : fallback;
+                };
+                item.FabricMode = 35;
+                item.FabricTint = {scalar("_TransAmbient", 0, 1), scalar("_TransScattering", 16, 128),
+                                   scalar("IndependentCutoff", 0, 1), 0};
             }
             if (r->Role == "clothes" && item.Translucent && f.contains("IndependentFabricBlend") && !item.FabricMode)
                 item.FabricMode = f.contains("_BlendSCR") ? 42.f : 43.f;

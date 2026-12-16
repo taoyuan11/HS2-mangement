@@ -72,6 +72,22 @@ namespace hs2
         std::string Error;
     };
 
+    struct AccessoryChoice
+    {
+        int Category = -1, Id = -1;
+        std::string Guid;
+        bool operator==(const AccessoryChoice &) const = default;
+    };
+
+    // 资料库中的独立替代偏好。停用校正时保留上次输入，便于比较和恢复。
+    struct OutfitPreferences
+    {
+        int Style = 0, Shoes = 0; // 0 自动，正数为独立版型序号
+        bool CorrectHeight = false;
+        float Height = 0;
+        bool operator==(const OutfitPreferences &) const = default;
+    };
+
     struct ModIndex
     {
         std::string GamePath, UpdatedUtc;
@@ -83,6 +99,8 @@ namespace hs2
         // 只读单卡上下文，不进入共享索引或扫描缓存。
         std::map<std::string, fs::path> CardBundles;
         std::string HairSubstitute;
+        OutfitPreferences Outfit;
+        std::map<int, AccessoryChoice> AccessoryChoices;
         std::map<fs::path, size_t> Priorities;
         size_t Priority(const fs::path &path) const
         {

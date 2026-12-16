@@ -1146,10 +1146,21 @@
                                     Content="替代发型"
                                     Style="{StaticResource QuietButton}"
                                     IsEnabled="{Binding CanControlPreview}"/>
+                            <Button x:Name="AssignAccessory"
+                                    Content="指定配饰"
+                                    ToolTipService.ToolTip="为缺少标识的槽位指定本卡素材，或撤销指定。"
+                                    Style="{StaticResource QuietButton}"
+                                    IsEnabled="{Binding CanControlPreview}"/>
                         </StackPanel>
+                        <Button x:Name="FallbackOutfit"
+                                Content="替代服装与鞋跟校正"
+                                Style="{StaticResource QuietButton}"
+                                HorizontalAlignment="Stretch"
+                                Margin="0,0,0,4"
+                                IsEnabled="{Binding CanControlPreview}"/>
                         <Button x:Name="ImportPreviewCard"
                                 Content="将此卡与当前素材导入资料库"
-                                ToolTipService.ToolTip="复制当前人物卡、配套 MOD、补充素材和替代发型选择，保留原文件。"
+                                ToolTipService.ToolTip="复制当前人物卡、配套 MOD、补充素材和替代外观选择，保留原文件。"
                                 Style="{StaticResource QuietButton}"
                                 Margin="0,2,0,6"
                                 HorizontalAlignment="Stretch"

@@ -34,7 +34,7 @@ namespace hs2::independent
 
     public:
         void Bind(const NativeCharacterScene &scene);
-        void Resolve();
+        void Resolve(bool liftingArm = false);
 
         size_t Samples() const
         {

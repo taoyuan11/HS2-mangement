@@ -558,7 +558,8 @@ namespace hs2
                         if (ref.State == ResourceState::IncompleteMaterial || ref.Role == "texture")
                             materialsComplete = false;
                     }
-                    else if (ref.Display == ResourceDisplay::Substitute || !ref.FallbackTextures.empty())
+                    else if (ref.Display == ResourceDisplay::Substitute || ref.Display == ResourceDisplay::Manual ||
+                             ref.Display == ResourceDisplay::Named || !ref.FallbackTextures.empty())
                         warnings.insert(label);
                 }
             }

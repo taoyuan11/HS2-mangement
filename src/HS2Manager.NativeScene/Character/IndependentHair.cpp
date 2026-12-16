@@ -248,7 +248,9 @@ namespace hs2::independent
                             // 扎起的发根在耳上绕开耳廓。靠近颈后的部分下移，保持枕骨处的遮盖。
                             float side = Smooth((std::abs(a) - .64f) * 1.31f);
                             float nape = Smooth((std::abs(a) - 1.69f) * 1.42f);
-                            end += side * (.19f * nape - .156f);
+                            // 沿耳廓做连续的凹弧，避免耳后发际形成水平切边。
+                            float ear = std::exp(-11.f * (std::abs(a) - 1.38f) * (std::abs(a) - 1.38f));
+                            end += side * (.195f * nape - .114f + .008f * std::sin(17.f * a)) - .063f * ear;
                         }
                         float t = std::lerp(.001f, end, v);
                         Vector3 n{std::sin(a) * std::sin(t), std::cos(t), std::cos(a) * std::sin(t)};
@@ -416,7 +418,7 @@ namespace hs2::independent
         };
 
         // 单束短发在颈后收窄。把下层鬓发和上层短发分别沿头围铺开，避免整圈垂到肩上。
-        void SweptBob(HairMesh &hair, int attachment, const Parameter &bundle)
+        void SweptBob(HairMesh &hair, int attachment, const Parameter &bundle, float fullness)
         {
             auto &move = bundle.Get("moveRate");
             auto &rotation = bundle.Get("rotRate");
@@ -425,7 +427,7 @@ namespace hs2::independent
             float drop = .27f * Slider(move, 1);
             float reach = .17f * Slider(move, 2) + .20f * Slider(rotation, 0);
             // 在头围坐标中调整曲线而非拉伸已生成的顶点，保留发束截面及其切线。
-            auto frame = [](Vector3 p)
+            auto frame = [fullness](Vector3 p)
             {
                 float side = Smooth((std::abs(p.x) - .49f) / .47f);
                 float center = 1 - Smooth((std::abs(p.x) - .30f) / .32f);
@@ -436,11 +438,19 @@ namespace hs2::independent
                 float cheek = side * front * Smooth((p.y + .82f) / .37f) * (1 - crown);
                 float bang = center * front * (1 - crown);
                 float nape = behind * (1 - crown);
-                p.x *= 1.021f + .11f * bang - .153f * end * (1 - behind) + .108f * nape +
-                       .081f * (1 - front - behind) * (1 - end);
-                p.x += .027f * bang - .062f * cheek * std::copysign(1.f, p.x);
+                p.x *= 1.003f + .11f * bang - .161f * end * (1 - behind) + .108f * nape +
+                       .041f * (1 - front - behind) * (1 - end);
+                // 刘海中束留在鼻梁上方，靠近瞳孔的分束朝鬓角弯折。
+                float eye = Smooth((std::abs(p.x) - .18f) / .22f) * (1 - Smooth((std::abs(p.x) - .56f) / .24f));
+                float opening = eye * front * (1 - Smooth((p.y - .1f) / .47f));
+                float sweep = .085f + .093f * fullness;
+                p.x += (.045f + .106f * fullness) * bang +
+                       (sweep * opening - .052f * cheek) * std::copysign(1.f, p.x);
+                p.y += (.124f + .046f * fullness) * opening + .043f * bang;
+                p.y += .012f * crown * front * (1.f - side);
+                p.z -= .045f * opening;
                 p.y += .027f * p.y - .011f - .052f * bang - .082f * cheek + .15f * end * (1 - behind) - .049f * nape;
-                p.z -= .041f * bang + .035f * cheek + .067f * end * (1 - behind) + .061f * nape;
+                p.z -= .041f * bang + .044f * cheek + .067f * end * (1 - behind) + .061f * nape;
                 return p;
             };
             auto lock = [&](auto path, Vector3 normal, float width, float thickness, float phase,
@@ -527,7 +537,7 @@ namespace hs2::independent
                 for (int i = 0; i < 7; ++i)
                 {
                     float t = i / 6.f, q = std::cos(2.36f * i + side);
-                    float x = side * (.639f + .424f * t);
+                    float x = side * (.526f + .529f * t);
                     float z = .868f - .33f * t + .048f * q;
                     float end = -.111f - .111f * t + .035f * q;
                     lock(std::array{Vector3{.036f * side, 1.095f, .44f},
@@ -535,8 +545,8 @@ namespace hs2::independent
                                          Vector3{x * .843f, .897f, .779f - .125f * t},
                                          Vector3{x, .514f, z + .118f}, Vector3{x * 1.111f, .181f, z + .03f},
                                          Vector3{x * .96f, .065f + end * .36f, z - .036f},
-                                         Vector3{x * (.659f + .098f * q), end, z - .014f}},
-                              {side * .68f, 0, 1}, .156f - .049f * t, .053f, i * .287f, -1, true, .213f);
+                                         Vector3{x * (.81f + .068f * q), end, z - .014f}},
+                              {side * .68f, 0, 1}, .147f - .039f * t, .047f, i * .287f, -1, true, .213f);
                 }
             }
 
@@ -559,10 +569,10 @@ namespace hs2::independent
             for (int i = 0; i <= 10; ++i)
             {
                 float t = i * .1f, q = std::sin(2.1f * i);
-                float x = .068f + .302f * t;
+                float x = .068f + .371f * t;
                 float end = .008f - .215f * Smooth((t - .35f) * 2.59f) + .024f * q;
                 float z = 1.068f + .027f * q + .023f * t;
-                float tip = -.014f + .018f * q + .094f * t * t * t;
+                float tip = -.072f + .038f * q + .122f * t * t * t;
                 lock(std::array{Vector3{-.036f, 1.08f, .39f}, Vector3{x * .67f, 1.189f + .022f * q, .62f},
                                      Vector3{x, .904f, .834f}, Vector3{x * .862f, .614f, z},
                                      Vector3{x * .61f, .356f, z + .023f},
@@ -632,10 +642,10 @@ namespace hs2::independent
                 {
                     length = .794f - .392f * u - .311f * fullness + .074f * std::sin(phase) - move.Y +
                              (.14f * sign - .024f) * Smooth((.55f - u) * 2.3f);
-                    width = 1.217f + .089f * fullness - .035f * u + bulge;
-                    tip = .814f + .047f * fullness + bulge;
-                    crown = (.091f + .039f * sign) * (1 - .55f * u);
-                    volume = .158f;
+                    width = 1.174f + .073f * fullness - .046f * u + bulge;
+                    tip = .811f + .039f * fullness + .73f * bulge;
+                    crown = (.064f + .025f * sign) * (1 - .55f * u);
+                    volume = .111f;
                 }
                 hair.Lock(std::array{Vector3{.054f * x, 1.119f, .25f * z},
                                      Vector3{(.46f + .53f * volume) * x, 1.121f + crown + lift, .59f * z},
@@ -647,7 +657,7 @@ namespace hs2::independent
                                      Vector3{(1.016f + .059f * fullness + .251f * volume) * x + .46f * sweep + move.X,
                                              -.79f * length, (1.009f - .72f * volume) * z + .34f * move.Pitch + move.Z},
                                      Vector3{tip * x + sweep + move.X, -length, .77f * z + move.Pitch + move.Z}},
-                          {x, 0, z}, fine ? .023f : .186f, fine ? .011f : .065f, phase, attachment, false,
+                          {x, 0, z}, fine ? .02f : .158f, fine ? .01f : .048f, phase, attachment, false,
                           fringe && !fine ? .12f : 0.f, 0.f, fringe ? 1.f : .921f);
             }
         }
@@ -740,7 +750,7 @@ namespace hs2::independent
                 float flare = .031f * std::cos(phase);
                 float temple = 1 - Smooth(u * 2.41f);
                 float nape = Smooth((u - .255f) * 2.34f);
-                float edge = .21f + .034f * temple - .483f * nape;
+                float edge = .206f + .061f * temple - .477f * nape + .011f * std::sin(phase);
                 float sweep = sign * (.62f + .26f * temple) + .23f * root.X;
                 float width = 1.154f + .87f * flare;
                 hair.Lock(std::array{Vector3{.641f * x, edge + .116f, .64f * z},
@@ -978,22 +988,28 @@ namespace hs2::independent
                     // 额前的发丝围绕分缝向两侧梳开，外层弧线略高，避免所有发根在一处汇成尖顶。
                     float crown = bob ? .162f + .044f * sign : .07f;
                     // 同侧主束在根部分散，向分缝内收的细束保留较低弧线，避免发顶出现台阶。
-                    crown *= .48f + .52f * Smooth(u * 3.27f);
+                    crown *= bob ? .34f + .38f * Smooth(u * 3.27f) : .48f + .52f * Smooth(u * 3.27f);
                     float comb = std::sin(15.f * u + sign);
                     float power = 1 - Smooth((u - .14f) * 1.39f);
                     float openness = (.283f + .717f * power) * (.89f - .105f * comb);
                     if (bob)
                         openness = std::min(1.f, openness * (1.116f + .16f * sign));
-                    float arc = sweep + .097f * std::sin(3.8f * u + sign);
+                    // 发束靠近眉眼时沿分缝分开。两侧由各自的根偏移、转角和蓬松度控制，
+                    // 中线与鬓角保持长发尖，减少一整片刘海横盖在眼睛上。
+                    float eye = Smooth((u - .055f) * 6.f) * Smooth((.87f - u) * 4.1f);
+                    float lift = eye * (bob ? .126f + .052f * fullness : .093f);
+                    float arc = sweep + .097f * std::sin(3.8f * u + sign) + sign * eye * .24f;
+                    crown *= .73f;
+                    part += sign * .032f * u;
                     part += bob ? -.006f : .056f;
                     float rise = std::sin(Pi * u);
                     float center = bob ? .189f + .048f * fullness + .03f * sign : .181f - .004f * sign;
                     bool outer = fine && (i % 3 == 1);
-                    float tip = center + (bob ? .043f : .067f) * rise + root.Y +
+                    float tip = center + lift + (bob ? .043f : .067f) * rise + root.Y +
                                 (fine ? .053f : .029f) * wave - (outer ? .064f : .0f);
                     float turn = (bob ? -.072f : .026f) * (1 - u) + (.046f * sign + .031f * comb) * power;
                     float fringeX = x + arc * (1 - u) + turn + root.X + root.Swing;
-                    float density = bob ? .112f + .016f * fullness : .102f;
+                    float density = (bob ? .112f + .016f * fullness : .102f) * (1 - .16f * eye);
                     z += (outer ? .052f : .005f) - (bob ? .064f : .009f);
                     hair.Lock(std::array{Vector3{part, 1.02f, .16f},
                                          Vector3{part + .37f * x, 1.148f + crown + drift, .48f - .13f * u},
@@ -2150,7 +2166,7 @@ namespace hs2::independent
         {
             if (fringe)
             {
-                SweptBob(hair, attachment, adjustment);
+                SweptBob(hair, attachment, adjustment, fullness);
                 hair.Publish(renderer, rig, parameters, "layered_hair");
                 return;
             }

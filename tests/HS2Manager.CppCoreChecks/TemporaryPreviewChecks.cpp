@@ -282,6 +282,57 @@ namespace
         scoped = ReadCardPackage(library, card);
         Check(scoped && InspectModReferences(card, *scoped).at(0).ResolvedGuid == "pack.c" &&
                   HashFile(source) == card.Hash, "supplement did not persist independently of original card");
+        // 第二项没有保存名称，不能依靠第一项的同类别配饰猜测对应关系。
+        auto other = card;
+        other.Id = NewId();
+        other.Path = Utf8(folder / "other.png");
+        WriteAtomic(Path(other.Path), ReadFile(source));
+        StoreCardPackage(library, other, *scoped, {});
+        OutfitPreferences outfit{3, 2, true, .85f};
+        SaveOutfitPreferences(library, card, outfit);
+        Check(ReadCardPackage(library, card)->Outfit == outfit &&
+                  ReadOutfitPreferences(library, other) == OutfitPreferences{}, "same-hash outfit leakage");
+        outfit.CorrectHeight = false;
+        SaveOutfitPreferences(library, card, outfit);
+        Check(ReadOutfitPreferences(library, card) == outfit, "lost disabled shoe correction");
+        outfit.CorrectHeight = true;
+        SaveOutfitPreferences(library, card, outfit);
+        Reject([&] { SaveOutfitPreferences(library, card, {0, 0, true, 3.1f}); }, "out-of-range height");
+        Reject([&] { SaveOutfitPreferences(library, card, {0, -1}); }, "invalid shoe style");
+        Check(ReadOutfitPreferences(library, card) == outfit, "failed preference edit lost existing settings");
+        SaveAccessoryChoice(library, card, 2, AccessoryChoice{351, 7, "pack.c"});
+        SaveOutfitPreferences(library, card, {});
+        Check(ReadOutfitPreferences(library, card) == OutfitPreferences{}, "outfit reset failed");
+        auto reopened = ReadCardPackage(library, card).value();
+        auto chosen = InspectModReferences(card, reopened).at(1);
+        Check(chosen.ResolvedGuid == "pack.c" && chosen.ResolvedId == 7 && chosen.Original.Guid.empty() &&
+                  chosen.Original.Slot == 99999999 && chosen.Slot == 2 && reopened.AccessoryChoices.size() == 1 &&
+                  ReadCardPackage(library, other)->AccessoryChoices.empty(),
+              "manual accessory choice lost on reload or leaked to a same-hash sibling");
+        auto named = InspectModReferences(card, reopened).at(0);
+        Check(chosen.Origin == ResourceOrigin::Manual && chosen.SavedName.empty() &&
+                  Json(chosen).at("origin") == "manual" && chosen.Detail().find("手动指定") != std::string::npos &&
+                  named.Origin == ResourceOrigin::SavedName && Json(named).at("origin") == "savedName",
+              "manual and named accessory origins confused");
+        auto manualExport = CardExportDependencies(library, reopened).Collect(card, CardExportLevel::WithMods);
+        Check(std::any_of(manualExport.Warnings.begin(), manualExport.Warnings.end(), [](const auto &message) {
+                  return message.find("配饰 3 · 手动指定 pack.c / 7") != std::string::npos &&
+                         message.find("不写入") != std::string::npos;
+              }), "missing manual PNG export disclosure");
+        Reject([&] { SaveAccessoryChoice(library, card, 2, AccessoryChoice{358, 7, "pack.c"}); },
+               "manual accessory choice changed category");
+        Reject([&] { SaveAccessoryChoice(library, card, 2, AccessoryChoice{351, 7, "pack.a"}); },
+               "shared-only accessory became a private replacement");
+        reopened.AccessoryChoices[0] = {351, 7, "removed"};
+        auto invalid = InspectModReferences(card, reopened).at(0);
+        Check(invalid.State == ResourceState::Unmatched && invalid.Origin == ResourceOrigin::Manual &&
+                  invalid.ResolvedId == -1 && invalid.ResolvedGuid.empty(),
+              "missing manual target silently switched to same-name accessory");
+        SaveAccessoryChoice(library, card, 2, std::nullopt);
+        auto restored = ReadCardPackage(library, card).value();
+        Check(restored.AccessoryChoices.empty() && InspectModReferences(card, restored).at(1).State == ResourceState::Unmatched &&
+                  HashFile(source) == card.Hash && HashFile(Path(other.Path)) == card.Hash,
+              "manual accessory undo changed a card or left a stale preference");
     }
 
     void ArchiveChecks(const fs::path &root, const fs::path &decoder, const fs::path &fixtures)
@@ -1186,6 +1237,152 @@ namespace
         TemporaryPreviewStorage::CleanAbandoned(data);
         Check(!fs::exists(orphan) && fs::exists(foreign), "startup only cleans stale owned sessions");
     }
+
+    // 每阶段用独立进程打开同一份测试副本。故意提供异名清单项，不能靠名字自动匹配。
+    // 仅供显式选定的独立测试库复测。计划由 --supplement 产生，原始包与对照数据只读。
+    void CheckLocalChoices(const fs::path &root, const fs::path &file)
+    {
+        const auto library = fs::canonical(root);
+        const auto plan = Json::parse(ReadFile(file));
+        Check(fs::exists(library / ".choice-test"), "missing disposable library marker");
+        for (const auto &row : plan.at("cases"))
+        {
+            auto png = fs::canonical(Path(row.at("card").get<std::string>()));
+            const auto relative = png.lexically_relative(library / "UserData/chara");
+            Check(!relative.empty() && !relative.generic_string().starts_with(".."), "expected an imported copy");
+            auto card = CardParser().Parse(png);
+            card.Hash = HashFile(png);
+            if (row.contains("outfit"))
+            {
+                const auto &value = row.at("outfit");
+                OutfitPreferences pref{value.at(0), value.at(1), value.at(2), value.at(3)};
+                SaveOutfitPreferences(library, card, pref);
+                Check(ReadOutfitPreferences(library, card) == pref, "outfit did not round-trip");
+            }
+            if (row.contains("choices"))
+            {
+                auto action = plan.at("action").get<std::string>();
+                Check(action == "apply" || action == "reopen" || action == "clear", "unknown test action");
+                auto other = card;
+                other.Id = NewId();
+                other.Path = Utf8(png.parent_path() / Path("sibling-" + card.Hash + ".png"));
+                if (action == "apply")
+                {
+                    fs::copy_file(png, Path(other.Path));
+                    StoreCardPackage(library, other, ReadCardPackage(library, card).value(), {});
+                }
+                for (const auto &entry : row.at("choices"))
+                {
+                    const int slot = entry.at("slot");
+                    const AccessoryChoice choice{entry.at("category"), entry.at("id"), entry.at("guid")};
+                    if (action == "apply")
+                        SaveAccessoryChoice(library, card, slot, choice);
+                    if (action == "clear")
+                        SaveAccessoryChoice(library, card, slot, std::nullopt);
+                    auto index = ReadCardPackage(library, card).value();
+                    if (action != "clear")
+                    {
+                        Check(index.AccessoryChoices.at(slot) == choice, "missing persisted target");
+                        // 模拟移除所选包。即使另一包同名，也不能静默改成按名匹配。
+                        std::erase_if(index.Files, [&](const auto &item) { return item.Guid == choice.Guid; });
+                        auto records = InspectModReferences(card, index);
+                        Check(std::any_of(records.begin(), records.end(), [&](const auto &item)
+                        {
+                            return item.Role == "accessory" && item.Slot == slot &&
+                                   item.Origin == ResourceOrigin::Manual && item.State == ResourceState::Unmatched &&
+                                   item.ResolvedId == -1;
+                        }), "missing manual source accepted");
+                    }
+                    else
+                        Check(!index.AccessoryChoices.contains(slot), "undo failed");
+                }
+                Check(HashFile(Path(other.Path)) == card.Hash && ReadCardPackage(library, other)->AccessoryChoices.empty(),
+                      "sibling was modified");
+                if (action == "reopen")
+                {
+                    auto index = ReadCardPackage(library, card).value();
+                    auto result = CardExportDependencies(library, index).Collect(card, CardExportLevel::WithMods);
+                    for (const auto &entry : row.at("choices"))
+                    {
+                        auto label = "配饰 " + std::to_string(entry.at("slot").get<int>() + 1) + " · 手动指定 ";
+                        auto warning = std::find_if(result.Warnings.begin(), result.Warnings.end(),
+                                                  [&](const auto &message) { return message.starts_with(label); });
+                        Check(warning != result.Warnings.end(), "missing export warning");
+                        std::cout << *warning << std::endl;
+                    }
+                }
+            }
+            Check(HashFile(png) == card.Hash, "PNG changed");
+            std::cout << card.Hash << " verified" << std::endl;
+        }
+    }
+
+    void CheckAccessoryRestart(const fs::path &folder, const fs::path &input, std::wstring_view phase)
+    {
+        const auto library = folder / "Library";
+        const auto file = folder / "test.png";
+        bool assign = phase == L"assign", undo = phase == L"undo";
+        Check(assign || undo || phase == L"verify" || phase == L"reset", "invalid phase");
+        if (assign)
+        {
+            Check(fs::create_directory(folder), "test output already exists");
+            fs::copy_file(input, file);
+            WriteJson(library / ".hs2-library.json", {{"version", 1}});
+        }
+        Check(HashFile(file) == HashFile(input), "source changed on restart");
+        auto card = CardParser().Parse(file);
+        card.Hash = HashFile(file);
+        Check(card.Status == CardStatus::Valid && !card.AccessoryHints.empty(), "no accessory placeholders");
+        const std::string guid = "test.explicit.accessory";
+        if (assign)
+        {
+            auto pack = folder / "choice.zipmod";
+            std::vector<std::pair<std::string, Bytes>> entries{
+                {"manifest.xml", Data("<manifest schema-ver='1'><guid>" + guid +
+                                      "</guid><version>1</version><game>HS2</game></manifest>")}};
+            std::set<int> categories;
+            for (const auto &hint : card.AccessoryHints)
+                if (categories.insert(hint.Category).second)
+                {
+                    auto category = std::to_string(hint.Category);
+                    entries.emplace_back("abdata/list/characustom/" + category + ".csv",
+                        Data(category + ",1\nID,Name,MainAB,MainData\n7,Manual test,fixture/manual.unity3d,manual\n"));
+                }
+            WriteAtomic(pack, Zip(entries));
+            SupplementCardPackage(library, card, std::vector<fs::path>{pack});
+        }
+        auto inspect = [&](bool expected)
+        {
+            auto package = ReadCardPackage(library, card).value();
+            auto records = InspectModReferences(card, package);
+            Check(package.AccessoryChoices.size() == (expected ? card.AccessoryHints.size() : 0), "wrong binding count");
+            for (const auto &hint : card.AccessoryHints)
+            {
+                auto item = std::find_if(records.begin(), records.end(), [&](const ResourceResolution &r)
+                {
+                    return r.Role == "accessory" && r.Slot == hint.Slot && r.Original.Guid.empty() &&
+                           r.Original.Slot == 99999999 && r.Original.Category == hint.Category;
+                });
+                Check(item != records.end() && (expected
+                          ? item->ResolvedGuid == guid && item->ResolvedId == 7 && item->State == ResourceState::MissingBundle
+                          : item->State == ResourceState::Unmatched), "manual choice did not survive a restart");
+            }
+        };
+        inspect(undo || phase == L"verify");
+        if (assign || undo)
+        {
+            for (const auto &hint : card.AccessoryHints)
+            {
+                std::optional<AccessoryChoice> target;
+                if (assign)
+                    target = AccessoryChoice{hint.Category, 7, guid};
+                SaveAccessoryChoice(library, card, hint.Slot, target);
+            }
+            inspect(assign);
+        }
+        Check(HashFile(file) == card.Hash && HashFile(input) == card.Hash, "accessory choice changed a PNG");
+        std::cout << "Verified slots: " << card.AccessoryHints.size() << '\n';
+    }
 }
 
 int wmain(int argc, wchar_t **argv)
@@ -1195,11 +1392,18 @@ int wmain(int argc, wchar_t **argv)
     auto apartment = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     try
     {
-        if (argc != 5)
-            throw std::runtime_error("Usage: temporary_preview_checks decoder fixtures cover classdata.tpk");
-        fs::create_directory(root);
-        ArchiveChecks(root, argv[1], argv[2]);
-        SessionChecks(root, argv[1], argv[3], argv[4]);
+        if (argc == 4 && std::wstring_view(argv[1]) == L"--local-choices")
+            CheckLocalChoices(argv[2], argv[3]);
+        else if (argc == 5 && std::wstring_view(argv[1]) == L"--choices")
+            CheckAccessoryRestart(argv[2], argv[3], argv[4]);
+        else
+        {
+            if (argc != 5)
+                throw std::runtime_error("Usage: temporary_preview_checks decoder fixtures cover classdata.tpk");
+            fs::create_directory(root);
+            ArchiveChecks(root, argv[1], argv[2]);
+            SessionChecks(root, argv[1], argv[3], argv[4]);
+        }
         std::cout << "PASS temporary preview: " << checks << " checks\n";
     }
     catch (std::exception const &e)

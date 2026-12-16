@@ -288,6 +288,34 @@ namespace
                       m[8] == 0 && g[8] == 255 && o[8] == 0 && m[12] == 51 && g[12] == 92 && o[12] == 153,
                   "MetallicRoughMap R/G/B order, scalar weights or tearing leaked into PBR");
         }
+        {
+            NativeSceneRenderer strand;
+            strand.Role = "accessory";
+            strand.Diffuse = r.Diffuse;
+            auto material = std::make_shared<GpuMaterialData>();
+            strand.Materials.push_back(material);
+            material->Floats = {{"_HighLight", 1.92f}, {"IndependentStrandRidges", 1.f}};
+            auto state = independent::ResolveMaterial(strand, {}, true);
+            Check(state.Category == 0 && !state.StrandRidges && state.StrandHighlight == 0,
+                  "ordinary accessory entered the strand pass");
+            material->Floats["IndependentOpenwork"] = 1;
+            state = independent::ResolveMaterial(strand, {}, true);
+            Check(state.Category == 0 && !state.Translucent && !state.StrandRidges,
+                  "cutout accessory entered transparent or strand shading");
+            material->Floats["IndependentCutoff"] = .37f;
+            state = independent::ResolveMaterial(strand, {}, true);
+            Check(!state.Translucent && state.FinishParams.y == .37f, "manual alpha cutoff was ignored");
+            material->Floats.erase("IndependentOpenwork");
+            material->Floats.erase("IndependentCutoff");
+            material->Floats["IndependentHair"] = 1;
+            state = independent::ResolveMaterial(strand, {}, true);
+            Check(state.Category == 1 && state.StrandRidges && state.StrandHighlight == 1.92f,
+                  "reconstructed accessory strand lost its highlight");
+            material->Floats["IndependentOrnament"] = 1;
+            state = independent::ResolveMaterial(strand, {}, true);
+            Check(state.Category == 0 && !state.StrandRidges && state.StrandHighlight == 0,
+                  "hair ornament inherited fiber highlights");
+        }
         NativeSceneRenderer foil;
         foil.Role = "accessory";
         foil.Part = std::make_shared<CharacterPart>();

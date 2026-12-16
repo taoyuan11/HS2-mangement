@@ -1,11 +1,16 @@
 ﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Executable,
-    [Parameter(Mandatory = $true)][string]$FixtureTool
+    [Parameter(Mandatory = $true)][string]$FixtureTool,
+    [string]$EvidenceDirectory
 )
 $ErrorActionPreference = 'Stop'
 $sourceExe = (Resolve-Path -LiteralPath $Executable).Path
 $fixture = (Resolve-Path -LiteralPath $FixtureTool).Path
+if ($EvidenceDirectory) {
+    $EvidenceDirectory = [IO.Path]::GetFullPath($EvidenceDirectory)
+    New-Item -ItemType Directory -Path $EvidenceDirectory -ErrorAction Stop | Out-Null
+}
 $data = Join-Path $env:LOCALAPPDATA ('HS2Manager/Tests/cpp-winui/' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $data -Force | Out-Null
 $package = Join-Path $data 'Package'
@@ -115,6 +120,22 @@ function Test-WindowStartup([string]$DataDirectory, [string]$Label, [switch]$For
         for ($cardIndex = 0; $cardIndex -lt $OpenCards.Length; ++$cardIndex) {
             if ($cardIndex) { Send-PreviewRequest $DataDirectory $OpenCards[$cardIndex] }
             Wait-PreviewReady $owned ([IO.Path]::GetFileName($OpenCards[$cardIndex]))
+            if ($EvidenceDirectory) {
+                [pscustomobject]@{Stage=$Label; Process=$ownedId; File=$OpenCards[$cardIndex]
+                    SHA256=(Get-FileHash -LiteralPath $OpenCards[$cardIndex]).Hash} |
+                    Export-Csv -LiteralPath (Join-Path $EvidenceDirectory 'preview-inputs.csv') -Append -Encoding UTF8
+            }
+        }
+        if ($EvidenceDirectory) {
+            $owned.Refresh()
+            $modules = @($owned.Modules)
+            $modules | ForEach-Object {
+                [pscustomobject]@{Stage=$Label; Process=$ownedId; Started=$created.ToString('o'); File=$_.FileName}
+            } | Export-Csv -LiteralPath (Join-Path $EvidenceDirectory 'modules.csv') -Append -Encoding UTF8
+            if ($modules | Where-Object { $_.FileName -match '[\\/](BepInEx|abdata|HoneySelect2_Data)[\\/]' -or
+                $_.ModuleName -match '^(UnityPlayer|GameAssembly|Assembly-CSharp|BepInEx|mono-2\.0).*\.dll$' }) {
+                throw '检测到游戏或插件运行库。'
+            }
         }
         if ($ForceExit) {
             Stop-VerifiedSmokeWindow $owned $ownedId $created $exe
@@ -169,6 +190,19 @@ try {
     }
     Test-WindowStartup $data 'forced termination' -ForceExit
     Test-WindowStartup $data 'restart after forced termination'
+    if ($EvidenceDirectory) {
+        $edit = Join-Path $data 'StandaloneEdit'
+        & $fixture --edit-copy $edit $first
+        if ($LASTEXITCODE) { throw 'Import and edit failed.' }
+        $log = Join-Path $edit 'roundtrip.json'
+        $files = Get-Content -LiteralPath $log -Raw -Encoding UTF8 | ConvertFrom-Json
+        Copy-Item -LiteralPath $log -Destination $EvidenceDirectory
+        Test-WindowStartup (Join-Path $edit 'Data') 'edited library' -OpenCards @($files.imported,$files.edited) -SettleMilliseconds 0
+        Test-WindowStartup (Join-Path $edit 'Data') 'reopen edited preview' -OpenCards @($files.edited) -SettleMilliseconds 0
+        & $fixture --reopen-copy $edit
+        if ($LASTEXITCODE) { throw 'Edited library did not survive restart.' }
+        if (Compare-Object $before (Get-FileHash -LiteralPath $inputs).Hash) { throw 'Source image changed.' }
+    }
     $fixtureRoot = Join-Path $data 'Fixture'
     & $fixture $fixtureRoot (Join-Path (Split-Path -Parent $exe) 'Assets/Brand/hs2-manager.png')
     if ($LASTEXITCODE -ne 0) {
@@ -204,3 +238,13 @@ finally {
     }
 }
 Write-Output 'PASS deleted the complete executable/runtime directory after all WinUI exit checks'
+if ($EvidenceDirectory) {
+    $testRoot = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'HS2Manager/Tests/cpp-winui'))
+    $ownedRoot = (Get-Item -LiteralPath $data).FullName
+    if ([IO.Path]::GetDirectoryName($ownedRoot) -ne $testRoot -or
+        [IO.Path]::GetFileName($ownedRoot) -notmatch '^[a-f0-9]{32}$' -or
+        (Get-Item -LiteralPath $ownedRoot).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw 'Invalid smoke test directory'
+    }
+    Remove-Item -LiteralPath $ownedRoot -Recurse -Force
+}

@@ -102,7 +102,8 @@ namespace hs2::independent
     }
 
     void BuildDress(NativeSceneRenderer &renderer, const Rig &rig, const Parameter &clothes,
-                    std::span<const uint8_t> pattern, bool bodice, std::shared_ptr<const GpuTextureData> jersey)
+                    std::span<const uint8_t> pattern, bool bodice, std::shared_ptr<const GpuTextureData> jersey,
+                    float opening)
     {
         auto &s = rig.Rest;
         float hem = s[0].y - 1.38f;
@@ -132,14 +133,16 @@ namespace hs2::independent
             hem = std::clamp(bust - .97f, waist - .35f, waist + 1.02f);
             collar = s[3].y + .02f;
             rows[6].Front = 1.12f;
-            rows[7].Front = 1.51f;
-            rows[8].Front = 1.79f;
+            rows[7].Front = 1.43f;
+            rows[8].Front = 1.65f;
             rows[8].Width = 1.41f;
-            rows[9].Front = 1.61f;
+            rows[9].Front = 1.49f;
             rows[9].Width = 1.43f;
-            rows[10].Opening = .74f;
-            rows[11].Opening = .54f;
-            rows[12].Opening = .60f;
+            // 肩带与领口相连，保留袖笼。上缘贴近肩头，避免形成细颈的梯形前片。
+            rows[10].Opening = .88f;
+            rows[11].Opening = .82f;
+            rows[12].Opening = .86f;
+            rows[12].Width = 1.18f;
         }
         constexpr int rings = 100, sides = 64;
         std::vector<Vertex> vertices;
@@ -191,17 +194,25 @@ namespace hs2::independent
                     float drop = std::max(0.f, .68f - v);
                     vert.Position = {(width + fold + rib - .084f * slit) * x, y + slit,
                                      std::lerp(back, front, .5f * (z + 1)) + .81f * chest + z * (fold + drop * rib)};
+                    // 露颈的替代衣片在肩部展开成弧领，过渡止于胸线之上。
+                    float rim = opening * std::pow(v, 6.f);
+                    vert.Position.x *= 1 + .43f * rim;
+                    vert.Position.y -= rim * (.32f + .28f * std::max(z, 0.f));
                     vert.UV = {u, 1 - v - slit / (collar - hem)};
                     if (jersey)
                     {
                         // 嵌入式运动上衣图集的前后衣片分列。中部的印花跟随胸前平面，不拉伸到袖笼外侧。
                         float across = 2.f * j / sides - 1;
-                        float span = std::lerp(.223f, .132f, std::clamp((v - .25f) * 2.16f, 0.f, 1.f));
+                        float span = std::lerp(.218f, .148f, std::clamp((v - .25f) * 2.16f, 0.f, 1.f));
                         vert.UV = {panel ? .756f - .138f * across : .261f - span * across,
                                    .361f - .331f * std::pow(v, 1.40f)};
                         vert.Position.y += (.054f + .038f * v) * std::max(.0f, z) -
                                            .36f * std::pow(std::max(0.f, z), 8.f) * std::pow(v, 5.f);
-                        vert.Position.x *= .992f + .10f * v * v;
+                        // 收窄袖笼，胸前下摆按弧度轻微上提，给叠穿内层留出空间。
+                        vert.Position.x *= .96f + .035f * v * v;
+                        float inset = std::exp(-10.f * x * x) * std::max(z, 0.f);
+                        vert.Position.y += (.25f + .10f * inset) * (1 - v) * (1 - v);
+                        vert.Position.z -= .15f * inset * std::sin(v * std::numbers::pi_v<float>);
                     }
 
                     auto blend = [&](int p, int q, float k)

@@ -17,6 +17,9 @@ namespace hs2::independent
         bool SeparateLocks = false;
         Vector3 Ribbon{};
         float HemBias = 0;
+        // 只用于替代网格。无可靠轮廓时保留原始版型。
+        float NeckOpening = 0, SkirtScale = 1, Width = 1, SleeveLength = 1;
+        bool TallBoots = false, ShortSleeves = false;
     };
 
     CostumeHints ReadCostumeHints(std::span<const uint8_t> portrait);

@@ -91,6 +91,56 @@ int wmain(int argc, wchar_t **argv)
 {
     try
     {
+        if (argc == 4 && std::wstring_view(argv[1]) == L"--edit-copy")
+        {
+            auto root = fs::absolute(argv[2]);
+            auto library = root / "Library", data = root / "Data";
+            if (!fs::create_directory(root))
+                throw std::runtime_error("Edit test requires a new directory");
+            WriteJson(library / ".hs2-library.json", {{"format", "hs2manager-library"}, {"version", 1}});
+            AppSettings settings;
+            settings.Standalone = true;
+            settings.GamePath = Utf8(library);
+            settings.AutoCheckUpdates = false;
+            settings.Save(data);
+            CardRepository repo(data);
+            auto source = fs::absolute(argv[3]);
+            auto original = HashFile(source);
+            auto result = CardFileService(repo, library).Import({source}, library);
+            if (result.size() != 1 || !result.front().Success)
+                throw std::runtime_error("Standalone import failed");
+            auto file = Path(result.front().Destination);
+            auto card = repo.FindByPath(file).value();
+            auto doc = CharacterDocument::Open(file);
+            const char *field = "face.shapeValueFace[0]";
+            auto changed = doc.WithValue(field, .8125f);
+            if (changed.ContentEquals(doc))
+                changed = doc.WithValue(field, .3125f);
+            auto saved = CardEditService(repo, library).Save(changed, card, false);
+            if (saved.Card.Id == card.Id || HashFile(source) != original || HashFile(file) != original ||
+                HashFile(Path(saved.Card.Path)) == original || !saved.Document.Node(field).ContentEquals(changed.Node(field)))
+                throw std::runtime_error("Save as changed the original or lost edits");
+            WriteJson(root / "roundtrip.json", {{"source", Utf8(source)}, {"original", original},
+                      {"imported", card.Path}, {"edited", saved.Card.Path}, {"saved", HashFile(Path(saved.Card.Path))}});
+            std::cout << "PASS imported, edited face slider and saved a new PNG\n";
+            return 0;
+        }
+        if (argc == 3 && std::wstring_view(argv[1]) == L"--reopen-copy")
+        {
+            auto root = fs::absolute(argv[2]);
+            auto files = Json::parse(ReadFile(root / "roundtrip.json"));
+            CardRepository repo(root / "Data");
+            auto imported = Path(files.at("imported").get<std::string>());
+            auto edited = Path(files.at("edited").get<std::string>());
+            if (!repo.FindByPath(imported) || !repo.FindByPath(edited) ||
+                HashFile(imported) != files.at("original").get<std::string>() ||
+                HashFile(edited) != files.at("saved").get<std::string>() ||
+                CharacterDocument::Open(imported).Node("face.shapeValueFace[0]").ScalarValue ==
+                    CharacterDocument::Open(edited).Node("face.shapeValueFace[0]").ScalarValue)
+                throw std::runtime_error("Saved face slider failed after restart");
+            std::cout << "PASS both library cards and edited slider survived restart\n";
+            return 0;
+        }
         if (argc == 3 && std::wstring_view(argv[1]) == L"--verify")
         {
             CardRepository repository(argv[2]);

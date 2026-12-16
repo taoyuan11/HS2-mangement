@@ -6,8 +6,10 @@
 #include "Application/NativeWindow.h"
 #include "Library/StandaloneLibrary.h"
 #include "Library/CardPackages.h"
+#include "Mods/ModAssets.h"
 #include "Character/IndependentAssets.h"
 #include "Infrastructure/UiEvents.h"
+#include <winrt/Microsoft.UI.Xaml.Automation.h>
 #include <ShlObj.h>
 #include <Shobjidl.h>
 #include <fstream>
@@ -157,6 +159,96 @@ namespace hs2::ui
         }
     }
 
+    struct NativeWindow::AccessoryOptions
+    {
+        std::map<int, std::vector<std::pair<AccessoryChoice, std::string>>> Rows;
+        std::map<int, AccessoryChoice> Previous;
+        bool Ready = false;
+    };
+
+    fire_and_forget NativeWindow::ChooseAccessory(CardRecord card, std::shared_ptr<AccessoryOptions> options)
+    {
+        auto lifetime = shared_from_this();
+        if (!options->Ready || !preview_ || preview_->Card().Id != card.Id || dialogOpen_ || closing_)
+            co_return;
+        try
+        {
+            StackPanel panel;
+            panel.Spacing(12);
+            TextBlock note;
+            note.TextWrapping(TextWrapping::Wrap);
+            note.Text(L"只列出此卡配套包中同类别的配饰。没有合适的选项时，请先补充素材。选择仅保存在本卡的资料库记录中。原 PNG 没有此槽的 GUID 映射，导出 PNG 不写入此选择。");
+            panel.Children().Append(note);
+            ComboBox slots, assets;
+            Automation::AutomationProperties::SetName(slots, L"配饰槽位");
+            Automation::AutomationProperties::SetName(assets, L"配饰来源");
+            slots.HorizontalAlignment(HorizontalAlignment::Stretch);
+            assets.HorizontalAlignment(HorizontalAlignment::Stretch);
+            for (const auto &hint : card.AccessoryHints)
+            {
+                auto text = "槽位 " + std::to_string(hint.Slot + 1) + " · " +
+                            (hint.Name.empty() ? "未命名" : hint.Name) + " · 类别 " + std::to_string(hint.Category);
+                slots.Items().Append(box_value(to_hstring(text)));
+            }
+            slots.SelectionChanged([options, assets, hints = card.AccessoryHints](const auto &sender, const auto &)
+            {
+                auto i = sender.template as<ComboBox>().SelectedIndex();
+                if (i < 0)
+                    return;
+                const auto &hint = hints.at(i);
+                assets.Items().Clear();
+                assets.Items().Append(box_value(L"自动匹配（撤销手动指定）"));
+                auto last = options->Previous.find(hint.Slot);
+                int selected = last == options->Previous.end() ? 0 : -1;
+                for (const auto &[target, label] : options->Rows.at(hint.Category))
+                {
+                    assets.Items().Append(box_value(to_hstring(label)));
+                    if (last != options->Previous.end() && last->second == target)
+                        selected = int(assets.Items().Size()) - 1;
+                }
+                assets.PlaceholderText(L"原指定素材不可用，请重选或撤销");
+                assets.SelectedIndex(selected);
+            });
+            panel.Children().Append(slots);
+            panel.Children().Append(assets);
+            slots.SelectedIndex(0);
+            ContentDialog dialog;
+            dialog.XamlRoot(root_.XamlRoot());
+            dialog.RequestedTheme(root_.RequestedTheme());
+            dialog.Title(box_value(L"指定配饰"));
+            dialog.Content(panel);
+            dialog.PrimaryButtonText(L"保存");
+            dialog.CloseButtonText(L"取消");
+            dialogOpen_ = true;
+            auto answer = co_await dialog.ShowAsync();
+            dialogOpen_ = false;
+            if (answer != ContentDialogResult::Primary || closing_ || busy_ || !preview_ ||
+                preview_->Card().Id != card.Id || slots.SelectedIndex() < 0 || assets.SelectedIndex() < 0)
+                co_return;
+            auto hint = card.AccessoryHints.at(slots.SelectedIndex());
+            std::optional<AccessoryChoice> target;
+            if (int n = assets.SelectedIndex())
+                target = options->Rows.at(hint.Category).at(n - 1).first;
+            Work("保存配饰选择", [this, card, slot = hint.Slot, target, library = Path(settings_.GamePath)](auto stop, auto)
+            {
+                auto current = repository_->FindById(card.Id);
+                if (!current || !SamePath(Path(current->Path), Path(card.Path)) || current->Hash != card.Hash)
+                    throw std::runtime_error("人物卡已变更，请重新选择。");
+                SaveAccessoryChoice(library, card, slot, target, stop);
+                return target ? std::string("已为此卡指定配饰。") : std::string("已恢复自动匹配。");
+            }, [this, id = card.Id]
+            {
+                if (preview_ && !temporaryPreview_ && preview_->Card().Id == id)
+                    preview_->Load(preview_->Card(), root_, false, {}, {}, true);
+            });
+        }
+        catch (...)
+        {
+            dialogOpen_ = false;
+            Report(to_string(to_message()));
+        }
+    }
+
     fire_and_forget NativeWindow::Action(std::wstring name, Object sender)
     {
         auto lifetime = shared_from_this();
@@ -222,7 +314,43 @@ namespace hs2::ui
                     }
                 co_return;
             }
-            if (name == L"CardSupplements_Click" || name == L"FallbackHair_Click")
+            if (name == L"AssignAccessory_Click")
+            {
+                if (!preview_ || busy_ || editor_ || dialogOpen_)
+                    co_return;
+                auto card = preview_->Card();
+                if (temporaryPreview_ || card.AccessoryHints.empty())
+                {
+                    Report(temporaryPreview_ ? "请先将临时预览卡与素材导入资料库，再为该卡指定配饰。"
+                                             : "此卡没有缺少 GUID 的配饰占位槽。");
+                    co_return;
+                }
+                auto options = std::make_shared<AccessoryOptions>();
+                Work("读取本卡配饰", [options, card, library = Path(settings_.GamePath)](auto stop, auto)
+                {
+                    auto index = ReadCardPackage(library, card, stop);
+                    if (!index)
+                        throw std::runtime_error("请先为此卡补充含配饰的 MOD。");
+                    options->Previous = index->AccessoryChoices;
+                    for (const auto &hint : card.AccessoryHints)
+                        options->Rows.try_emplace(hint.Category);
+                    for (const auto &mod : NativeModSelection::Select(index->Files))
+                    {
+                        if (!index->Priority(Path(mod.Path)) || mod.Guid.empty())
+                            continue;
+                        std::set<std::pair<int, int>> seen;
+                        for (const auto &row : ReadModAssetRows(mod, stop))
+                            if (options->Rows.contains(row.Category) && row.Slot >= 0 && row.Slot != 99999999 &&
+                                seen.emplace(row.Category, row.Slot).second)
+                                options->Rows.at(row.Category).push_back({{row.Category, row.Slot, mod.Guid},
+                                    row.Get("Name") + " · " + mod.Guid + " / " + std::to_string(row.Slot)});
+                    }
+                    options->Ready = true;
+                    return std::string("已读取本卡的配饰清单。");
+                }, [this, card, options] { ChooseAccessory(card, options); });
+                co_return;
+            }
+            if (name == L"CardSupplements_Click" || name == L"FallbackHair_Click" || name == L"FallbackOutfit_Click")
             {
                 if (busy_ || editor_ || dialogOpen_)
                     co_return;
@@ -237,56 +365,130 @@ namespace hs2::ui
                 auto temporary = temporaryPreview_;
                 std::optional<std::string> hair;
                 std::vector<fs::path> paths;
-                if (name == L"FallbackHair_Click")
+                std::optional<OutfitPreferences> outfit;
+                if (name == L"FallbackHair_Click" || name == L"FallbackOutfit_Click")
                 {
-                    ComboBox choices;
-                    choices.HorizontalAlignment(HorizontalAlignment::Stretch);
-                    choices.Items().Append(box_value(L"按卡片自动匹配"));
-                    std::string previous;
-                    if (temporary)
+                    if (name == L"FallbackOutfit_Click")
                     {
-                        for (auto &item : temporary->Cards)
-                            if (item.Card.Id == card.Id)
-                                previous = item.Resources->Index.HairSubstitute;
+                        OutfitPreferences previous;
+                        if (temporary)
+                        {
+                            for (const auto &item : temporary->Cards)
+                                if (item.Card.Id == card.Id)
+                                    previous = item.Resources->Index.Outfit;
+                        }
+                        else
+                            previous = ReadOutfitPreferences(library, card);
+                        StackPanel panel;
+                        panel.Spacing(10);
+                        TextBlock note;
+                        note.TextWrapping(TextWrapping::Wrap);
+                        note.Text(temporary ? L"仅用于本次预览，入库时保留。可用的随卡原件优先。"
+                                            : L"选择仅保存在此卡的资料库记录中，原 PNG 不变。可用的随卡原件优先。");
+                        panel.Children().Append(note);
+                        auto select = [&](const wchar_t *title, int selected, std::initializer_list<const wchar_t *> items)
+                        {
+                            ComboBox box;
+                            box.Header(box_value(hstring(title)));
+                            Automation::AutomationProperties::SetName(box, title);
+                            box.HorizontalAlignment(HorizontalAlignment::Stretch);
+                            for (auto text : items)
+                                box.Items().Append(box_value(hstring(text)));
+                            box.SelectedIndex(selected);
+                            panel.Children().Append(box);
+                            return box;
+                        };
+                        auto clothes = select(L"替代服装", previous.Style, {L"自动", L"日常款", L"休闲款", L"正装", L"运动款"});
+                        auto shoes = select(L"替代鞋型", previous.Shoes, {L"自动", L"皮鞋", L"运动鞋", L"高帮鞋", L"长靴"});
+                        CheckBox enabled;
+                        enabled.Content(box_value(L"缺少鞋模和清单高度时使用手动校正"));
+                        enabled.IsChecked(previous.CorrectHeight);
+                        panel.Children().Append(enabled);
+                        NumberBox height;
+                        height.Header(box_value(L"鞋跟高度（0–3 场景单位，取消勾选保留数值）"));
+                        height.Minimum(0);
+                        height.Maximum(3);
+                        height.SmallChange(.05);
+                        height.SpinButtonPlacementMode(NumberBoxSpinButtonPlacementMode::Inline);
+                        height.Value(previous.Height);
+                        panel.Children().Append(height);
+                        TextBlock rule;
+                        rule.TextWrapping(TextWrapping::Wrap);
+                        rule.Text(L"有效清单高度（含零）优先，其次沿用原鞋位置。校正只作用于替代鞋，有抬升时使用适配鞋底的靴型。");
+                        panel.Children().Append(rule);
+                        ContentDialog dialog;
+                        dialog.XamlRoot(root_.XamlRoot());
+                        dialog.RequestedTheme(root_.RequestedTheme());
+                        dialog.Title(box_value(L"替代服装与鞋跟校正"));
+                        dialog.Content(panel);
+                        dialog.PrimaryButtonText(L"应用");
+                        dialog.SecondaryButtonText(L"重置全部");
+                        dialog.CloseButtonText(L"取消");
+                        dialogOpen_ = true;
+                        auto answer = co_await dialog.ShowAsync();
+                        dialogOpen_ = false;
+                        if (answer == ContentDialogResult::None || closing_)
+                            co_return;
+                        outfit.emplace();
+                        if (answer == ContentDialogResult::Primary)
+                        {
+                            if (!std::isfinite(height.Value()))
+                                throw std::runtime_error("请输入有效鞋跟高度。");
+                            *outfit = {clothes.SelectedIndex(), shoes.SelectedIndex(), enabled.IsChecked().Value(),
+                                       float(height.Value())};
+                        }
                     }
                     else
-                        previous = ReadHairSubstitute(library, card);
-                    int selected = 0;
-                    std::vector<std::string> identifiers{""};
-                    auto addStyles = [&](const auto &styles)
                     {
-                        for (const auto &style : styles)
+                        ComboBox choices;
+                        choices.HorizontalAlignment(HorizontalAlignment::Stretch);
+                        choices.Items().Append(box_value(L"按卡片自动匹配"));
+                        std::string previous;
+                        if (temporary)
                         {
-                            identifiers.emplace_back(style.Mesh);
-                            choices.Items().Append(box_value(to_hstring(style.Name)));
-                            if (previous == style.Mesh)
-                                selected = int(identifiers.size()) - 1;
+                            for (auto &item : temporary->Cards)
+                                if (item.Card.Id == card.Id)
+                                    previous = item.Resources->Index.HairSubstitute;
                         }
-                    };
-                    addStyles(independent::Hair);
-                    addStyles(independent::ProceduralHair);
-                    choices.SelectedIndex(selected);
-                    StackPanel panel;
-                    panel.Spacing(12);
-                    TextBlock message;
-                    message.TextWrapping(TextWrapping::Wrap);
-                    message.Text(temporary ? L"仅对此次临时预览有效，原配后发可用时优先使用原配模型。"
-                                           : L"保存在此卡的独立库记录中，不改动 PNG。原配后发可用时优先使用原配模型。");
-                    panel.Children().Append(message);
-                    panel.Children().Append(choices);
-                    ContentDialog dialog;
-                    dialog.XamlRoot(root_.XamlRoot());
-                    dialog.RequestedTheme(root_.RequestedTheme());
-                    dialog.Title(box_value(L"选择替代发型"));
-                    dialog.Content(panel);
-                    dialog.PrimaryButtonText(L"应用");
-                    dialog.CloseButtonText(L"取消");
-                    dialogOpen_ = true;
-                    auto answer = co_await dialog.ShowAsync();
-                    dialogOpen_ = false;
-                    if (answer != ContentDialogResult::Primary || closing_ || choices.SelectedIndex() < 0)
-                        co_return;
-                    hair = identifiers.at(choices.SelectedIndex());
+                        else
+                            previous = ReadHairSubstitute(library, card);
+                        int selected = 0;
+                        std::vector<std::string> identifiers{""};
+                        auto addStyles = [&](const auto &styles)
+                        {
+                            for (const auto &style : styles)
+                            {
+                                identifiers.emplace_back(style.Mesh);
+                                choices.Items().Append(box_value(to_hstring(style.Name)));
+                                if (previous == style.Mesh)
+                                    selected = int(identifiers.size()) - 1;
+                            }
+                        };
+                        addStyles(independent::Hair);
+                        addStyles(independent::ProceduralHair);
+                        choices.SelectedIndex(selected);
+                        StackPanel panel;
+                        panel.Spacing(12);
+                        TextBlock message;
+                        message.TextWrapping(TextWrapping::Wrap);
+                        message.Text(temporary ? L"仅对此次临时预览有效，原配后发可用时优先使用原配模型。"
+                                               : L"保存在此卡的独立库记录中，不改动 PNG。原配后发可用时优先使用原配模型。");
+                        panel.Children().Append(message);
+                        panel.Children().Append(choices);
+                        ContentDialog dialog;
+                        dialog.XamlRoot(root_.XamlRoot());
+                        dialog.RequestedTheme(root_.RequestedTheme());
+                        dialog.Title(box_value(L"选择替代发型"));
+                        dialog.Content(panel);
+                        dialog.PrimaryButtonText(L"应用");
+                        dialog.CloseButtonText(L"取消");
+                        dialogOpen_ = true;
+                        auto answer = co_await dialog.ShowAsync();
+                        dialogOpen_ = false;
+                        if (answer != ContentDialogResult::Primary || closing_ || choices.SelectedIndex() < 0)
+                            co_return;
+                        hair = identifiers.at(choices.SelectedIndex());
+                    }
                     if (temporary)
                     {
                         if (temporary != temporaryPreview_ || !preview_ || preview_->Card().Id != card.Id)
@@ -296,7 +498,10 @@ namespace hs2::ui
                             {
                                 auto context = std::make_shared<PreviewResourceContext>(*item.Resources);
                                 context->Id = NewId();
-                                context->Index.HairSubstitute = *hair;
+                                if (hair)
+                                    context->Index.HairSubstitute = *hair;
+                                else
+                                    context->Index.Outfit = *outfit;
                                 item.Resources = context;
                                 preview_->Load(card, root_, false, {}, {}, true, context);
                                 model_->Text(L"PreviewFileName", Utf8(item.Relative));
@@ -361,8 +566,8 @@ namespace hs2::ui
                     }
                 }
                 auto changed = std::make_shared<bool>(false);
-                Work(hair ? "保存替代发型" : "校验并补充配套素材",
-                    [this, card, paths = std::move(paths), library, hair, changed](auto stop, auto progress)
+                Work(hair || outfit ? "保存替代外观" : "校验并补充配套素材",
+                    [this, card, paths = std::move(paths), library, hair, outfit, changed](auto stop, auto progress)
                     {
                         auto current = repository_->FindById(card.Id);
                         if (!current || !SamePath(Path(current->Path), Path(card.Path)))
@@ -372,7 +577,7 @@ namespace hs2::ui
                             context = TemporaryPreviewSession::CardResources(card, library, dataDirectory_, progress, stop);
                         auto base = context && context->PackageOnly ? &context->Index : nullptr;
                         size_t count = 0;
-                        if (hair)
+                        if (hair || outfit)
                         {
                             if (base)
                             {
@@ -380,7 +585,10 @@ namespace hs2::ui
                                 bound.Hash = HashFile(Path(card.Path), stop);
                                 StoreCardPackage(library, bound, *base, stop);
                             }
-                            SaveHairSubstitute(library, card, *hair, stop);
+                            if (hair)
+                                SaveHairSubstitute(library, card, *hair, stop);
+                            else
+                                SaveOutfitPreferences(library, card, *outfit, stop);
                         }
                         else
                         {
@@ -389,7 +597,7 @@ namespace hs2::ui
                             count = SupplementCardPackage(library, card, additions.Paths, base, stop);
                         }
                         *changed = true;
-                        return hair ? std::string("已更新此卡的替代发型。") :
+                        return hair || outfit ? std::string("已更新此卡的替代外观。") :
                                       "已为此卡补充 " + std::to_string(count) + " 个素材，原始人物卡未改动。";
                     }, [this, id = card.Id, changed]
                     {

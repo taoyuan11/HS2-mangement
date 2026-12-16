@@ -497,6 +497,8 @@ namespace hs2
         index.CardBundles = source.CardBundles;
         index.Priorities = source.Priorities;
         index.HairSubstitute = source.HairSubstitute;
+        index.Outfit = source.Outfit;
+        index.AccessoryChoices = source.AccessoryChoices;
         index.Warnings = source.Warnings;
         // 单张散卡只能携带它引用的共享素材，不能把整个共享目录固化到每一张卡。
         if (item.Resources->PackageOnly)

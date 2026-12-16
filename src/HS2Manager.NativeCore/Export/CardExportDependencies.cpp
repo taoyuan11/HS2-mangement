@@ -1049,7 +1049,9 @@ namespace hs2
                 const auto &mod = *it->second;
                 addMod(mod);
                 checkList(mod, {item.ResolvedGuid, item.ResolvedId, item.Original.Category, item.Original.Property});
-                warnings.insert(label + " · 按卡内名称匹配 " + item.SavedName + "，导出保留原始卡片引用。");
+                auto method = item.Origin == ResourceOrigin::Manual ? "手动指定 " : "按卡内名称匹配 " + item.SavedName + " · ";
+                warnings.insert(label + " · " + method + item.ResolvedGuid + " / " + std::to_string(item.ResolvedId) +
+                                "。原 PNG 没有此槽的 GUID 映射，导出 PNG 不写入此选择。");
             }
         }
         if (!card.Dependencies.empty())

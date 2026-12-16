@@ -826,7 +826,7 @@ namespace hs2
             };
             const bool still = motion == "mannequin";
             const auto &definition = *Scene->Definition;
-            // 配套鞋履的根高度来自该卡的 MOD 清单。切换显示时重新计算，不累计上一次的偏移。
+            // 使用装配时已确定来源的鞋履高度。切换显示时重新计算，不累计上一次的偏移。
             float rise = definition.Visibility.ClothesVisible(7) ? definition.Heels.Height : 0.f;
             float balance = still ? 0.f : .235f;
             Scene->Root->LocalPosition({balance, rise, -.32f});
@@ -928,7 +928,7 @@ namespace hs2
             for (const auto &spring : definition.Springs)
                 rotate(spring.Bone, EulerRotation(independent::SpringRotation(spring, motion, time)));
             if (!still)
-                Shoulders.Resolve();
+                Shoulders.Resolve(motion == "wave");
             PoseEyes(time);
             Time = time;
         }
@@ -1115,8 +1115,12 @@ namespace hs2
     {
         if (impl_->Scene->Definition->Standalone)
         {
+            bool shoesChanged = impl_->Scene->Definition->Visibility.ClothesVisible(7) != value.ClothesVisible(7);
             impl_->Scene->Definition->Visibility = value;
             ApplyCharacterVisibility(*impl_->Scene);
+            // 暂停播放时也要同步根高度和脚部混合形态，不等待下一帧动画。
+            if (shoesChanged)
+                impl_->PoseIndependent(std::max(0.f, impl_->Time));
             return;
         }
         impl_->Visibility(value);

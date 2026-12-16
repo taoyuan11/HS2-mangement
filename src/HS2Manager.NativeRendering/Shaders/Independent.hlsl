@@ -1023,6 +1023,11 @@ float ShellCutoff(float cut)
 float GarmentDensity(float4 tex, Fragment f)
 {
     float densityCloth = KnitOpacity(tex.a, f);
+    if (settings.y == 6 && settings.w == 35 && fabricTint.z > 0)
+    {
+        float width = clamp(fwidth(tex.a), .01, .18);
+        densityCloth *= smoothstep(fabricTint.z - width, fabricTint.z + width, tex.a);
+    }
     if (settings.y == 6 && settings.w == 42)
     {
         // 薄纱纹理中低密度的纱线仍有颜色，零密度孔洞保持透明。
@@ -1651,10 +1656,11 @@ float3 Satin(float3 c, float3 pigment, float3 n, float3 v, Fragment f, float vis
         return lerp(c * float3(.89, .81, .75), lit * (1 - .41 * grain), color);
     }
 
-    float3 thread = pow(fiber, 1.61) * tone;
+    // 漫反射保留纹理明度。高饱和染料在幂运算前限制峰值，避免压平绣线细节。
+    float3 thread = pow(min(fiber, 1.32), 1.61) * tone;
     float side = smoothstep(.11, .92, abs(v.x));
     float direct = lerp(.38, 1.47, pow(facing, 1.12)) * lerp(.47, 1, smoothstep(.05, .38, peak));
-    float3 base = thread * direct * 1.46 * lerp(.77, 1, abs(v.z));
+    float3 base = thread * direct * 1.29 * lerp(.77, 1, abs(v.z));
     float3 gloss = lerp(float3(1.02, .91, .85), thread / max(.16, peak), .61);
     float beam = pow(saturate(abs(dot(r, normalize(float3(.13, .24, 1))))), 89);
     float lamp = .41 * pow(facing, 48) + .34 * scatter + .54 * beam + .21 * band + .07;
@@ -1677,6 +1683,14 @@ float3 Satin(float3 c, float3 pigment, float3 n, float3 v, Fragment f, float vis
     lit *= 1 - .32 * detail;
     lit += silk * ((.21 * glint + .25 * beam) * ao + .22 * raised * facing * facing * peak);
     float inlay = saturate(2.17 * (1.39 * zone.r + .39 * smoothstep(.04, .36, luma) - 1.26));
+    // 薄纱的环境透光与迎光绣线分开计算。透射只作用在透光的薄层。
+    float through = saturate(weave.z * (1 - opacity));
+    float forward = pow(saturate(dot(-v, reflect(v,n))), max(.01, fabricTint.y));
+    // 透射给薄纱染色，密实的金属绣线遮挡背光。避免整片发亮而冲掉纹样。
+    float threadMask = saturate(max(inlay, raised * smoothstep(.09, .48, luma)));
+    lit += dye * through * (.26 * fabricTint.x + forward * weave.w) * ao * (1 - threadMask);
+    float trim = smoothstep(.24,.61,luma) * raised;
+    lit += lerp(sqrt(dye),1,.24) * trim * (.17 + .58 * key) * ao;
     lit += lerp(float3(1, .81, .65), dye, .19) * inlay *
            ((1.32 * key + .78 * detail) * lerp(.25, 1, opacity) + .85 * spec);
     lit *= lerp(.56, 1, smoothstep(.27, .98, opacity)) * lerp(.9, 1, visibility);
@@ -4549,7 +4563,13 @@ float4 PS(Fragment f, bool front : SV_IsFrontFace) : SV_TARGET
             float3 satin = c * contrast * lerp(.66, 1, outer);
             float3 filaments = embroidery * ao * settings.x * edge * (.43 + .57 * face);
             float catchLight = pow(saturate(6 * ridge),3) * frontLamp;
-            c = lerp(c, satin + filaments * (.068 + .53 * catchLight), .78);
+            // 绣线的金属遮罩与主图亮纹相交，反射沿坡度变化，不给整片底色加光。
+            float relief = smoothstep(.02, .29, ridge);
+            float stitch = smoothstep(.19, .73, metalLine + .26 * relief) *
+                           smoothstep(.08, .44, dot(baseCloth, float3(.24, .65, .11)));
+            float3 thread = lerp(gold, 1, .31) * stitch * ao * edge * (.07 + .41 * catchLight + .29 * shine);
+            satin *= lerp(1, 1.04, stitch);
+            c = lerp(c, satin + filaments * (.068 + .63 * catchLight) + .32 * thread * settings.x, .78);
         }
         else
         {
@@ -4716,6 +4736,36 @@ float4 PS(Fragment f, bool front : SV_IsFrontFace) : SV_TARGET
         // 仅提升掠射束和发环的各向异性，避免低频漫反射把细纹冲淡。
         float micro = exp2(clamp(7.5 * spread, -2.63, 2.22));
         c += key * micro * (.26 + .61 * hairSpecular.w) * settings.x;
+        // 横向遮罩的主发以 UV 解出的弯曲发轴为准。只在迎光纤维上形成窄高光，
+        // 背光发绺保留层间暗部，不借用配饰前发的重建纹理。
+        if (strandMap.x > 0 && strandMap.w == 0 && strandResponse.x > 0 && sampling.y > 0)
+        {
+            float orientation = abs(dot(axis, v));
+            float roll = FiberBand(dot(axis,h), 24);
+            float wrap = pow(saturate(dot(n,h)), 3);
+            float relief = saturate(.51 * roll + .35 * wrap + .14 * sheen);
+            float cavity = lerp(.34, 1, visibility) * saturate(1 - .66 * f.drape);
+            float strength = curve * ring * (1 - pale) * cavity * (.41 + .59 * side);
+            float3 luster = (.007 + .021 * color) * (relief * relief * relief + .042 * orientation);
+            float3 dye = saturate(c / max(.012, max(c.r, max(c.g, c.b))));
+            float3 reflected = luster * lerp(dye, 1, .47) * smoothstep(.38, .83, relief);
+            c = max(0, c * (1 - .028 * strength * (1 - wrap)) + reflected * strength * settings.x);
+        }
+        // 主发和恢复遮罩的发束可有很低的表面光泽，毛干外层仍保留较宽的反射。
+        // 平滑法线限定受光面，避免相邻三角形的 UV 导数不连续投出矩形亮片。
+        if (strandRelief.w > 0 || sampling.z > 0)
+        {
+            float roughCoat = 1 - smoothstep(.0,.32,hairSpecular.w);
+            float3 nh = normalize(normal + .35 * n);
+            float facingLight = saturate(dot(nh,h));
+            float sheenLight = pow(facingLight, 4) * (.89 + .11 * peak);
+            float coat = ring * curve * roughCoat * (1 - smoothstep(.036,.19,value));
+            float cavity = saturate(1 - f.drape);
+            float irradiance = (.66 + .34 * visibility) * (.68 + .32 * cavity);
+            float under = smoothstep(-.13,.63,-normal.z);
+            float3 tint = lerp(color, sqrt(saturate(albedo)), .39);
+            c += (.001 + .018 * tint) * coat * irradiance * sheenLight * lerp(.19,1,under) * settings.x;
+        }
         if (strandRelief.w > 0)
         {
             float lightFacing = saturate(dot(normal, h));

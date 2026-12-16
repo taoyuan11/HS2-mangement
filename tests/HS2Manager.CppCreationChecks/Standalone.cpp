@@ -4045,6 +4045,9 @@ namespace
                   Length(neck->Position() - base) < .00001f && Length(head->Position() - anchor) < .00001f,
               "hair support moved the skeleton, picked a bang, or missed the shoulder");
         lock->Position(initial);
+        support.Resolve();
+        Check(Length(lock->Position() - shifted) < .00001f, "restoring a pose accumulated a shoulder offset");
+        lock->Position(initial);
         scene.Root->LocalPosition({1, 2, -.7f});
         support.Resolve();
         Check(Length(lock->Position() - shifted - scene.Root->Position()) < .00001f,
@@ -4839,7 +4842,9 @@ namespace
             gloss.Number = .7f;
             auto absent = gloss;
             absent.Property = "_DetailGlossScale2";
-            textile.MaterialEdits = {map, uv, gloss, absent};
+            auto metal2 = absent;
+            metal2.Property = "_DetailMetallicScale2";
+            textile.MaterialEdits = {map, uv, gloss, absent, metal2};
             int loads = 0;
             auto fallback = std::make_shared<GpuTextureData>();
             fallback->Width = fallback->Height = 4;
@@ -4884,8 +4889,36 @@ namespace
                       result->Layers[0].Relief.z == 4 && result->Layers[0].Response.x == .8f &&
                       result->Layers[0].Response.y == .28f && result->Layers[1].Map == fallback &&
                       std::abs(result->Layers[1].Relief.w - 1.5708f) < .0001f &&
-                      textile.UsedMaterialEdits == std::set<size_t>{1, 2, 3},
+                      result->Layers[1].Response.x == .7f &&
+                      textile.UsedMaterialEdits == std::set<size_t>{1, 2, 3, 4},
                   "failed override suppressed original or dual packed details lost channel identity");
+            {
+                independent::Surface satin;
+                satin.Material = std::make_shared<GpuMaterialData>();
+                satin.Material->Name = jacket.Name;
+                satin.Finish = fallback;
+                auto &floats = satin.Material->Floats;
+                floats = {{"_Mode", 0.f}, {"_BlendSCR", 5.f}, {"_BlendDST", 10.f}, {"_DitherSwitch", 1.f},
+                          {"_Cutoff", .1f}, {"_AlphaEx", -1.f}, {"_Translucency", 0.f},
+                          {"_TransAmbient", .6f}, {"_TransScattering", 2.f}};
+                auto ambient = gloss, scatter = gloss;
+                ambient.Property = "_TransAmbient";
+                ambient.Number = 0;
+                scatter.Property = "_TransScattering";
+                scatter.Number = 50;
+                CharacterDefinition transmission;
+                transmission.MaterialEdits = {ambient, scatter};
+                independent::ApplyMaterialEdits(satin, transmission, "clothes", 3);
+                Check(transmission.UsedMaterialEdits.empty(), "opaque fabric claimed a transmission edit");
+                floats["_Translucency"] = 2;
+                independent::ApplyMaterialEdits(satin, transmission, "clothes", 4);
+                independent::ApplyMaterialEdits(satin, transmission, "accessory", 3);
+                Check(transmission.UsedMaterialEdits.empty(), "transmission edit leaked across objects or slots");
+                independent::ApplyMaterialEdits(satin, transmission, "clothes", 3);
+                Check(transmission.UsedMaterialEdits == std::set<size_t>{0, 1} &&
+                          floats.at("_TransAmbient") == 0 && floats.at("_TransScattering") == 50,
+                      "active fabric lost zero ambient or scattering");
+            }
             jacket.Textures.clear();
             jacket.Colors["_DetailTilingOffset"] = {5, 4, 0, .2f};
             jacket.Floats["_DetailBumpScale"] = 1.2f;

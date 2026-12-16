@@ -288,12 +288,13 @@ namespace hs2
                                                "missingModel", "incompleteMaterial", "unsupported", "unsupportedPlugin",
                                                "available", "loaded", "builtin", "unmatched", "decoded"};
         constexpr std::string_view Displays[] = {"pending", "original", "substitute", "notShown", "hidden", "covered",
-                                                "applied", "partial", "inactive", "preserved"};
+                                                "applied", "partial", "inactive", "preserved", "named", "manual"};
+        constexpr std::string_view Origins[] = {"unspecified", "reference", "savedName", "manual"};
         constexpr const char *StateText[] = {"尚未核实", "未找到 MOD", "缺少清单项", "缺少资源包",
                                              "缺少模型", "材质或贴图不完整", "暂不支持该格式", "扩展参数暂未适配",
                                              "资源包可用，待装配", "已加载", "独立基础素材", "未匹配模型", "已读取卡内参数"};
         constexpr const char *DisplayText[] = {"", "原始资源", "独立替代", "未显示", "手动隐藏", "按穿戴规则隐藏",
-                                               "已应用", "部分应用", "未启用", "按原卡保留"};
+                                               "已应用", "部分应用", "未启用", "按原卡保留", "按名匹配", "手动指定"};
         void AppendUnique(std::vector<std::string> &values, const std::string &name)
         {
             if (!name.empty() && name != "0" && std::find(values.begin(), values.end(), name) == values.end())
@@ -305,6 +306,8 @@ namespace hs2
     {
         ResourceResolution result;
         result.Original = ref;
+        if (!ref.Guid.empty())
+            result.Origin = ResourceOrigin::Reference;
         if (ref.Category >= 300 && ref.Category <= 303)
         {
             result.Role = "hair";
@@ -337,18 +340,31 @@ namespace hs2
         return result;
     }
 
-    AccessoryLookup::AccessoryLookup(const AccessoryHint &hint)
+    AccessoryLookup::AccessoryLookup(const AccessoryHint &hint, const ModIndex *index)
     {
         Record = ResourceResolution::For({"", 99999999, hint.Category,
             "outfit.accessory" + std::to_string(hint.Slot) + ".ChaFileAccessory.PartsInfo.id"});
         if (hint.Name.size() <= 1024 && hint.Name != "Empty")
             Record.SavedName = hint.Name;
+        if (index)
+        {
+            auto choice = index->AccessoryChoices.find(hint.Slot);
+            if (choice != index->AccessoryChoices.end() && choice->second.Category == hint.Category)
+            {
+                choice_ = choice->second;
+                Record.Origin = ResourceOrigin::Manual;
+                Record.Source = "MOD · 手动指定";
+            }
+        }
     }
 
     bool AccessoryLookup::Consider(int category, int id, std::string_view name, std::string_view guid, size_t rank)
     {
-        if (!rank || rank < rank_ || guid.empty() || id < 0 || category != Record.Original.Category ||
-            Record.SavedName.empty() || name != Record.SavedName)
+        if (!rank || rank < rank_ || guid.empty() || id < 0 || id == 99999999 || category != Record.Original.Category)
+            return false;
+        // 指定目标失效时保留诊断，不能悄悄回退到另一份同名素材。
+        if (choice_ ? (choice_->Id != id || choice_->Guid != guid)
+                    : (Record.SavedName.empty() || name != Record.SavedName))
             return false;
         if (rank == rank_)
         {
@@ -369,13 +385,21 @@ namespace hs2
         {
             Record.ResolvedGuid.clear();
             Record.ResolvedId = -1;
-            Record.Fail(ResourceState::Unmatched, Record.SavedName.empty()
+            Record.Fail(ResourceState::Unmatched, choice_
+                ? "此卡指定的配饰不可用，请补充对应的 MOD 或撤销指定。"
+                : Record.SavedName.empty()
                 ? "原卡只有占位编号，没有有效的配饰 GUID 或保存名称。"
                 : ambiguous_ ? "该层有多个同类同名配饰，无法唯一确定原件。"
                              : "原卡没有配饰 GUID，本角色包内找不到同类同名清单项。");
             return false;
         }
-        Record.Reason = "原卡没有 GUID，按角色包内的类别和保存名称唯一匹配。";
+        if (!choice_)
+        {
+            Record.Origin = ResourceOrigin::SavedName;
+            Record.Source = "MOD · 卡内名称";
+        }
+        Record.Reason = choice_ ? "原卡没有 GUID，已使用此卡手动指定的配饰。"
+                                : "原卡没有 GUID，按角色包内的类别和保存名称唯一匹配。";
         Record.State = ResourceState::Available;
         return true;
     }
@@ -450,6 +474,8 @@ namespace hs2
         case ResourceState::MissingModel:
             return "核对模型名和版本，补充角色原配模型，或选择替代素材。";
         case ResourceState::Unmatched:
+            if (Origin == ResourceOrigin::Manual)
+                return "在指定配饰中重选或撤销，或补回指定的 MOD。";
             if (Original.Slot == 99999999 && Original.Guid.empty())
                 return SavedName.empty() ? "请在编辑器中为该槽位重新选择配饰。"
                                          : "为此卡单独补充含该类别和名称的 MOD，或在编辑器中明确选择配饰。";
@@ -481,6 +507,8 @@ namespace hs2
         if (Original.Category >= 0)
             add("类别 / 编号  ", std::to_string(Original.Category) + " / " + std::to_string(Original.Slot));
         add("卡内保存名称  ", SavedName);
+        if (Origin == ResourceOrigin::Manual || Origin == ResourceOrigin::SavedName)
+            add("", "原 PNG 没有此槽的 GUID 映射。此匹配仅在资料库中生效。");
         if (Original.Guid != ResolvedGuid)
             add("解析 GUID  ", ResolvedGuid);
         if (ResolvedId >= 0 && Original.Slot != ResolvedId)
@@ -515,7 +543,7 @@ namespace hs2
     {
         json = {{"guid", r.Original.Guid}, {"category", r.Original.Category}, {"id", r.Original.Slot},
                 {"property", r.Original.Property}, {"role", r.Role}, {"slot", r.Slot},
-                {"savedName", r.SavedName}, {"resolvedId", r.ResolvedId},
+                {"origin", Origins[static_cast<size_t>(r.Origin)]}, {"savedName", r.SavedName}, {"resolvedId", r.ResolvedId},
                 {"resolvedGuid", r.ResolvedGuid}, {"mod", r.ModName}, {"version", r.Version}, {"archive", r.Archive},
                 {"bundle", r.Bundle}, {"model", r.Model}, {"provider", r.Provider}, {"source", r.Source},
                 {"textureBundle", r.TextureBundle}, {"textureProvider", r.TextureProvider},
@@ -730,7 +758,7 @@ namespace hs2
             std::vector<AccessoryLookup> lookups;
             std::vector<std::pair<const ModFileInfo *, const ModAssetRow *>> matches(card.AccessoryHints.size());
             for (const auto &hint : card.AccessoryHints)
-                lookups.emplace_back(hint);
+                lookups.emplace_back(hint, &index);
             bool unreadable = false;
             for (const auto &mod : selected)
             {

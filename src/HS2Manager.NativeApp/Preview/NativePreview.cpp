@@ -63,15 +63,8 @@ namespace hs2::ui
                     if (auto self = weak.lock())
                         if (self->epoch_ == epoch && self->generation_ == generation && self->panel_ && self->worker_)
                         {
-                            self->body_ = body;
-                            self->face_ = face;
-                            if (self->first_)
-                            {
-                                self->Frame();
-                                self->first_ = false;
-                            }
-                            else
-                                self->Camera();
+                            self->UpdateBounds(body, face);
+                            self->first_ = false;
                             self->worker_->ConfirmView(generation, self->camera_);
                         }
                 });
@@ -123,13 +116,17 @@ namespace hs2::ui
         };
         callbacks.Resources = [weak, queue, epoch](uint64_t generation, const std::vector<ResourceResolution> &resources)
         {
-            int originals = 0, substitutes = 0, missing = 0, hidden = 0, partial = 0;
+            int originals = 0, manual = 0, named = 0, substitutes = 0, missing = 0, hidden = 0, partial = 0;
             std::vector<std::string> issues, matches;
             for (auto &r : resources)
             {
                 const bool model = r.Role != "texture" && r.Role != "plugin";
                 if (model && r.Display == ResourceDisplay::Original)
                     ++originals;
+                if (model && r.Display == ResourceDisplay::Named)
+                    ++named;
+                if (model && r.Display == ResourceDisplay::Manual)
+                    ++manual;
                 if (model && r.Display == ResourceDisplay::Substitute)
                     ++substitutes;
                 if (r.State == ResourceState::UnsupportedPlugin || r.Display == ResourceDisplay::Partial)
@@ -143,7 +140,9 @@ namespace hs2::ui
                                   ? issues : matches;
                 group.push_back("\n" + (r.Original.Guid.empty() ? "" : r.Original.Guid + "\n") + r.Detail() + "\n");
             }
-            auto summary = "独立预览 · 原配模型 " + std::to_string(originals) + " · 替代 " +
+            auto summary = "独立预览 · 原配模型 " + std::to_string(originals) +
+                           " · 按名匹配 " + std::to_string(named) + " · 手动指定 " + std::to_string(manual) +
+                           " · 内置替代 " +
                            std::to_string(substitutes) + " · 素材缺失 " + std::to_string(missing) +
                            " · 未完全应用的扩展 " + std::to_string(partial) + " · 手动隐藏 " + std::to_string(hidden);
             auto text = JoinLines(issues) + JoinLines(matches);
@@ -206,6 +205,15 @@ namespace hs2::ui
                                 owner->Report(error.empty() ? "截图已保存：" + Utf8(path) : "截图未保存：" + error);
                 });
         };
+        callbacks.VisibilityBounds = [weak, queue, epoch](uint64_t generation, NativeRendererBounds body,
+                                                          NativeRendererBounds face)
+        {
+            queue.TryEnqueue([weak, epoch, generation, body, face]
+            {
+                if (auto self = weak.lock(); self && self->epoch_ == epoch && self->generation_ == generation)
+                    self->UpdateBounds(body, face);
+            });
+        };
         callbacks.MotionChanged = [weak, queue, epoch](uint64_t generation, int requested, int selected,
                                                        NativeRendererBounds body, NativeRendererBounds face,
                                                        std::string error)
@@ -216,8 +224,7 @@ namespace hs2::ui
                     if (auto self = weak.lock(); self && self->epoch_ == epoch && self->generation_ == generation)
                         if (auto owner = self->owner_.lock())
                         {
-                            self->body_ = body;
-                            self->face_ = face;
+                            self->UpdateBounds(body, face);
                             if (!error.empty() &&
                                 unbox_value_or<int>(owner->model_->Get(L"PreviewMotionIndex"), -1) == requested)
                             {
@@ -573,6 +580,19 @@ namespace hs2::ui
                          std::clamp(static_cast<int>(std::round(height * scale)), 1, 8192), static_cast<float>(scale)});
         if (frame_)
             Frame(frameFace_, yaw_);
+    }
+
+    void NativePreview::UpdateBounds(NativeRendererBounds body, NativeRendererBounds face)
+    {
+        // 自动取景跟随可见网格。缩放或平移后只跟随头部升降，保留用户选定的距离和构图。
+        if (!first_ && !frame_ && face_.Extents.y > 0)
+            center_.y += face.Center.y - face_.Center.y;
+        body_ = body;
+        face_ = face;
+        if (first_ || frame_)
+            Frame(frameFace_, yaw_);
+        else
+            Camera();
     }
 
     void NativePreview::Frame(bool face, double yaw)

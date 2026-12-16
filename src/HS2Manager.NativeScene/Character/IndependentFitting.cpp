@@ -3054,6 +3054,13 @@ namespace hs2::independent
                         point = map.Point(point);
                     }
             }
+        // 一套头发可能在同一配饰槽中用不同网格保存发片与金属框。
+        // 二者共用头围校正，框架仍保留配饰的着色、遮挡和运动方式。
+        std::unordered_set<int> fittedHairSlots;
+        for (const auto &r : scene.Renderers)
+            if (r->Role == "accessory" && !r->Materials.empty() && r->Materials.front() &&
+                r->Materials.front()->Floats.contains("IndependentStrandIds"))
+                fittedHairSlots.insert(r->Slot);
         std::unordered_set<GpuMeshData *> fitted;
         for (const auto &r : scene.Renderers)
         {
@@ -3062,7 +3069,9 @@ namespace hs2::independent
             const bool torso = body || r->Role == "clothes" || r->Role == "accessory";
             const bool face = body || r->Role == "face";
             const bool strands = contours.Active && !r->Materials.empty() && r->Materials.front() &&
-                                 (r->Role == "hair" || r->Materials.front()->Floats.contains("IndependentHair")) &&
+                                 (r->Role == "hair" || r->Materials.front()->Floats.contains("IndependentHair") ||
+                                  (r->Role == "accessory" && fittedHairSlots.contains(r->Slot) &&
+                                   r->Materials.front()->Floats.contains("IndependentOpenwork"))) &&
                                  !r->Materials.front()->Floats.contains("IndependentOrnament");
             if ((!torso && !face && !strands) || !r->Mesh || !fitted.insert(r->Mesh.get()).second)
                 continue;
@@ -3073,7 +3082,7 @@ namespace hs2::independent
             if (r->Role == "accessory" && hasMount && !r->Materials.empty())
             {
                 const auto &values = r->Materials.front()->Floats;
-                if (!values.contains("IndependentHair") || values.contains("IndependentOrnament"))
+                if (!strands && (!values.contains("IndependentHair") || values.contains("IndependentOrnament")))
                     for (size_t i = 0; i < r->Bones.size(); ++i)
                         if (r->Bones[i] && r->Bones[i]->Name == "N_Head")
                         {
