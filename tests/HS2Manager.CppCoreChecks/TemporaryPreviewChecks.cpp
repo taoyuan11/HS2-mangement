@@ -292,6 +292,14 @@ namespace
         SaveOutfitPreferences(library, card, outfit);
         Check(ReadCardPackage(library, card)->Outfit == outfit &&
                   ReadOutfitPreferences(library, other) == OutfitPreferences{}, "same-hash outfit leakage");
+        for (int style : {1, 2, 3, 0})
+        {
+            outfit.Bottom = style;
+            SaveOutfitPreferences(library, card, outfit);
+            Check(ReadCardPackage(library, card)->Outfit == outfit &&
+                      ReadOutfitPreferences(library, other) == OutfitPreferences{}, "bottom copy isolation or reset");
+        }
+        Reject([&] { SaveOutfitPreferences(library, card, {0, 0, false, 0, 4}); }, "invalid bottom style");
         outfit.CorrectHeight = false;
         SaveOutfitPreferences(library, card, outfit);
         Check(ReadOutfitPreferences(library, card) == outfit, "lost disabled shoe correction");
@@ -1256,6 +1264,8 @@ namespace
             {
                 const auto &value = row.at("outfit");
                 OutfitPreferences pref{value.at(0), value.at(1), value.at(2), value.at(3)};
+                if (value.size() == 5)
+                    pref.Bottom = value.at(4);
                 SaveOutfitPreferences(library, card, pref);
                 Check(ReadOutfitPreferences(library, card) == pref, "outfit did not round-trip");
             }

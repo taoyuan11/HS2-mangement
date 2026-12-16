@@ -34,7 +34,8 @@ namespace hs2::independent
             auto thread = Color(ItemAt(colors, 2).Get("baseColor"), {1.f, .9f, .65f, 1.f});
             if (cut && cut->DyeWeight > 0 && std::min({fabric.x, fabric.y, fabric.z}) > .78f)
             {
-                auto c = Lerp({fabric.x, fabric.y, fabric.z}, cut->Fabric, cut->DyeWeight);
+                // 仅替换中性底色，保留各通道的原始明暗差和独立丝线图案。
+                auto c = Product({fabric.x, fabric.y, fabric.z}, Lerp({1, 1, 1}, cut->Fabric, cut->DyeWeight));
                 fabric = {c.x, c.y, c.z, 1};
             }
             if (bodice && std::max({fabric.x, fabric.y, fabric.z}) < .063f)

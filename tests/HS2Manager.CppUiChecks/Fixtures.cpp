@@ -91,6 +91,30 @@ int wmain(int argc, wchar_t **argv)
 {
     try
     {
+        if (argc == 4 && std::wstring_view(argv[1]) == L"--import-picture")
+        {
+            auto root = fs::absolute(argv[2]);
+            auto source = fs::absolute(argv[3]);
+            auto config = AppSettings::Load(root / "Data");
+            auto library = root / "Library";
+            if (!config.Standalone || !SamePath(Path(config.GamePath), library) ||
+                CardParser().Parse(source).Status != CardStatus::ImageOnly)
+                throw std::runtime_error("Requires a plain PNG and a standalone test library");
+            auto original = HashFile(source);
+            CardRepository repo(root / "Data");
+            auto imported = CardFileService(repo, library).Import({source}, library, {}, {}, {}, true);
+            if (imported.size() != 1 || !imported[0].Success || imported[0].CompanionCount)
+                throw std::runtime_error("Picture import failed");
+            auto path = Path(imported[0].Destination);
+            CardLibraryService(repo).Scan(config.ScanRoots());
+            auto photo = repo.FindByPath(path).value();
+            if (photo.Status != CardStatus::ImageOnly || photo.Sex != -1 || original != HashFile(source) ||
+                HashFile(path) != original || photo.Availability != FileAvailability::Available ||
+                !Within(path, library / "UserData/chara/pictures"))
+                throw std::runtime_error("Picture became a character or changed on rescan");
+            std::cout << "PASS image only, no companions, hash and rescan\n";
+            return 0;
+        }
         if (argc == 4 && std::wstring_view(argv[1]) == L"--edit-copy")
         {
             auto root = fs::absolute(argv[2]);

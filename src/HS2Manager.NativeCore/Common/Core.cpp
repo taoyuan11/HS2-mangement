@@ -516,7 +516,10 @@ namespace hs2
         {
             result.push_back(Path(GamePath) / "UserData/chara/female");
             if (Standalone)
+            {
                 result.push_back(Path(GamePath) / "UserData/chara/male");
+                result.push_back(Path(GamePath) / "UserData/chara/pictures");
+            }
         }
         for (auto &root : ExtraRoots)
         {

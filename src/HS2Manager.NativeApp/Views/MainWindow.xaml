@@ -143,7 +143,7 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <FontIcon Glyph="" Style="{StaticResource ActionIcon}"/>
-                                <TextBlock Grid.Column="1" Text="全部人物卡" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="1" Text="人物卡与图片" VerticalAlignment="Center"/>
                                 <TextBlock
                                     Grid.Column="2"
                                     Text="{Binding TotalCount}"
@@ -362,7 +362,7 @@
                                 x:Name="ActionMainWindow6">
                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                     <FontIcon Glyph="" Style="{StaticResource ActionIcon}"/>
-                                    <TextBlock Text="导入人物卡" VerticalAlignment="Center"/>
+                                    <TextBlock Text="导入 PNG" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </Button>
                         </StackPanel>

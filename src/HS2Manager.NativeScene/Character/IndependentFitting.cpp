@@ -1,4 +1,5 @@
 #include "Character/IndependentFitting.h"
+#include "Character/IndependentCostume.h"
 #include "Character/IndependentHands.h"
 #include "Common/Core.h"
 #include "Character/IndependentAppearance.h"
@@ -33,7 +34,8 @@ namespace hs2::independent
                    (r.Part->Prefab.Bundle != "builtin" || r.Part->Prefab.Asset == "mandarin" ||
                     r.Part->Prefab.Asset == "sports_jersey" || r.Part->Prefab.Asset == "pleated_skirt" ||
                     r.Part->Prefab.Asset == "high_collar" || r.Part->Prefab.Asset == "layered_skirt" ||
-                    r.Part->Prefab.Asset == "scoop_neck" || r.Part->Prefab.Asset == "a_line_skirt") &&
+                    r.Part->Prefab.Asset == "scoop_neck" || r.Part->Prefab.Asset == "a_line_skirt" ||
+                    r.Part->Prefab.Asset == "long_skirt" || r.Part->Prefab.Asset == "tailored_trousers") &&
                    r.Mesh && r.Mesh->VertexBytes.size() == sizeof(Vertex) * r.Mesh->VertexCount;
         }
 
@@ -3487,11 +3489,10 @@ namespace hs2::independent
                 v.Position = p;
                 Write(m, i, v);
             }
-            // 低帮鞋网格带有不同厚度的原始鞋底。仅修正鞋底到脚背的过渡，
-            // 不移动根节点、脚踝、原配鞋或其他服饰。两脚分别测量，避免一侧悬空。
-            if (r->Role == "clothes" && r->Slot == 7 && r->Part && r->Part->Prefab.Bundle == "builtin" &&
-                (r->Part->Prefab.Asset == "shoes04" || r->Part->Prefab.Asset == "shoes05"))
+            // 分别拟合两只鞋的接地点。独立底台和鞋面各有一个接触平面。
+            if (r->Role == "clothes" && r->Slot == 7 && r->Part && r->Part->Prefab.Bundle == "builtin")
             {
+                float riseToFit = m.Name == "platform_sole" ? heelHeight : std::min(heelHeight, PlatformStart);
                 float sole[2]{FLT_MAX, FLT_MAX};
                 for (int i = 0; i < m.VertexCount; ++i)
                 {
@@ -3504,11 +3505,49 @@ namespace hs2::independent
                     auto &p = v.Position;
                     float floor = sole[p.x < 0];
                     float contact = Smooth((.84f - p.y) / std::max(.25f, .67f - floor));
-                    p.y -= std::clamp(floor + heelHeight + .03f, -.19f, .19f) * contact;
+                    p.y -= std::clamp(floor + riseToFit + .03f, -.19f, .19f) * contact;
                     Write(m, i, v);
                 }
             }
         }
+
+        // 原鞋可能由鞋面、鞋底和装饰多个子网格组成。只按整只鞋的最低支撑点消除小幅悬空，
+        // 不单独下拉饰边，也不改变脚踝、清单根高和相机目标。
+        if (heelHeight < .05f)
+            return;
+        float low[2]{FLT_MAX, FLT_MAX};
+        auto visit = [&](auto change)
+        {
+            fitted.clear();
+            for (auto &r : scene.Renderers)
+            {
+                if (r->Slot != 7 || !r->Enabled || !r->Part || r->Part->Prefab.Bundle == "builtin" ||
+                    !IsClothing(*r) || !fitted.insert(r->Mesh.get()).second)
+                    continue;
+                auto &mesh = *r->Mesh;
+                for (int i = 0; i < mesh.VertexCount; ++i)
+                {
+                    if ((i & 4095) == 0)
+                        CheckCancelled(token);
+                    auto v = Read(mesh, i);
+                    if (change(v.Position, low[v.Position.x < 0]))
+                        Write(mesh, i, v);
+                }
+            }
+        };
+        visit([](Vector3 p, float &y)
+        {
+            y = std::min(y, p.y);
+            return false;
+        });
+        visit([&](Vector3 &p, float y)
+        {
+            float gap = y + heelHeight;
+            if (gap < .074f || gap > .34f)
+                return false;
+            p.y -= (gap + .006f) * Smooth((.89f - p.y) / (.65f - y));
+            return true;
+        });
     }
 
     void RelaxHands(const Rig &rig, const NativeCharacterScene &scene, std::span<Vector3> body)

@@ -3495,6 +3495,25 @@ namespace
         BuildDress(jersey, rig, {}, {}, false, skirt.Diffuse);
         BuildPleatedSkirt(pleats, rig, skirt.Diffuse);
         BuildBoots(sneakers, rig, {}, 0, {}, {}, true);
+        NativeSceneRenderer trousers, gown;
+        BuildBottom(trousers, rig, {}, hints, {}, {}, true);
+        BuildBottom(gown, rig, {}, hints, {}, {}, false);
+        Check(trousers.Mesh->Name == "tailored_trousers" && gown.Mesh->Name == "long_skirt" &&
+                  trousers.Mesh->VertexCount != gown.Mesh->VertexCount, "lower cuts reused a single mesh");
+        for (auto part : {&trousers, &gown})
+        {
+            auto &m = *part->Mesh;
+            float hem = 100;
+            for (int i = 0; i < m.VertexCount; ++i)
+            {
+                hem = std::min(hem, m.Read(0, i, 1));
+                float sum = 0;
+                for (int j = 0; j < 4; ++j)
+                    sum += m.Read(12, i, j);
+                Check(std::abs(sum - 1) < .0001f, "independent bottom weights");
+            }
+            Check(hem < rig.Rest[9].y && hem > 0, "missing split leg or full-length skirt");
+        }
         CostumeHints legs;
         Check(ChooseFootwear(legs, false, true, true, 1.3f) == 1, "same package forced boots on a portrait");
         legs.LowerLegs = legs.ContinuousShaft = true;
@@ -3897,6 +3916,56 @@ namespace
         auto ribbon = mark(65);
         Check(ribbon.x > .8f && ribbon.y < .09f && ribbon.z < .09f, "paired accent lost its dye");
         Check(mark(45).x == 0, "solid hair color was used for missing pins");
+
+        // 独立构图正反例，走真实 PNG 编解码。分缝、领口和衣片颜色分别改变。
+        auto sample = [&](bool open, int locks, bool boots, bool cropped)
+        {
+            std::fill(pixels.begin(), pixels.end(), uint8_t{});
+            auto paint = [&](int x0, int x1, int y0, int y1, int red, int green, int blue)
+            {
+                for (int y = y0; y < y1; ++y)
+                    for (int x = x0; x < x1; ++x)
+                    {
+                        auto p = pixels.data() + 4 * (y * 96 + x);
+                        p[0] = uint8_t(blue);
+                        p[1] = uint8_t(green);
+                        p[2] = uint8_t(red);
+                        p[3] = 255;
+                    }
+            };
+            paint(42, 54, 7, 26, 151, 129, 120);
+            paint(30, 66, 26, 44, 185, 35, 31);
+            paint(36, 60, 44, 57, 185, 35, 31);
+            if (open)
+                paint(42, 54, 26, 34, 172, 143, 128);
+            if (locks >= 1)
+                paint(16, 23, 28, 42, 43, 48, 56);
+            if (locks >= 2)
+                paint(73, 80, 28, 42, 43, 48, 56);
+            if (!cropped)
+            {
+                paint(30, 66, 57, 76, 32, 61, 181);
+                for (int x : {37, 53})
+                {
+                    paint(x, x + 5, 76, 112, 168, 138, 122);
+                    if (boots)
+                        paint(x, x + 5, 91, 112, 29, 31, 39);
+                }
+            }
+            SavePng(source, 96, 128, pixels);
+            return independent::ReadCostumeHints(hs2::ReadFile(source));
+        };
+        auto positive = sample(true, 2, true, false);
+        Check(positive.Torso && positive.NeckOpening > .38f && positive.SideLocks > .65f, "open neck and side locks");
+        Check(positive.LowerLegs && positive.BootCuff && positive.ContinuousShaft, "offset boot shafts");
+        auto negative = sample(false, 1, false, false);
+        Check(negative.NeckOpening == 0 && negative.SideLocks == 0 && !negative.BootCuff,
+              "closed neck, single lock or skin classified as a pair");
+        Check(negative.DyeWeight > 0 && negative.Fabric.x > negative.Fabric.z && negative.LowerDyeWeight > 0 &&
+                  negative.LowerFabric.z > negative.LowerFabric.x, "upper and lower dyes mixed");
+        auto cropped = sample(false, 0, false, true);
+        Check(!cropped.ContinuousShaft && !cropped.LongHem && !cropped.DividedLegs &&
+                  cropped.LowerDyeWeight == 0 && cropped.SideLocks == 0, "cropped portrait inferred clothing");
     }
 
     void CheckFacePaint(const fs::path &directory)
@@ -6353,7 +6422,7 @@ int wmain(int argc, wchar_t **argv)
             Check(repo.All().size() == 1, "duplicate card on retry");
             fs::rename(old, data / "Disconnected");
             s.Save(data);
-            Check(AppSettings::Load(data).ScanRoots().size() == 2, "library roots");
+            Check(AppSettings::Load(data).ScanRoots().size() == 3, "library roots");
             Check(CardLibraryService(repo).Scan(s.ScanRoots()).Valid == 1, "scan");
             {
                 auto source = repo.All().front();

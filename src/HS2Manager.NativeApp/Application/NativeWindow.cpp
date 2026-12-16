@@ -1,4 +1,5 @@
 #include "Application/NativeWindow.h"
+#include "Application/LibraryFilter.h"
 #include "Infrastructure/Layout.h"
 #include "Editor/NativeEditor.h"
 #include "Creation/NativeProjects.h"
@@ -500,8 +501,7 @@ namespace hs2::ui
         model_->Put(L"IsIdle", !value);
         auto selected = Selected();
         model_->Put(L"CanModify", !value && !selected.empty());
-        model_->Put(L"CanPreview", !value && !selected.empty() && selected.front().Status == CardStatus::Valid &&
-                                       selected.front().Availability == FileAvailability::Available);
+        model_->Put(L"CanPreview", !value && !selected.empty() && CanRenderCharacter(selected.front()));
         model_->Put(L"EditorBusy", value && static_cast<bool>(editor_));
         if (editor_)
             Control<ContentControl>(L"EditorHost").IsEnabled(!value);
@@ -630,11 +630,11 @@ namespace hs2::ui
                 ++trash;
                 continue;
             }
-            if (card.Status == CardStatus::Valid)
+            if (LibraryItem(card))
                 ++total;
             if (card.Favorite)
                 ++favorite;
-            if (card.Status != CardStatus::Valid || card.Availability != FileAvailability::Available)
+            if (LibraryIssue(card))
                 ++issues;
             if (!card.Collection.empty())
                 collections.insert(card.Collection);
@@ -650,7 +650,7 @@ namespace hs2::ui
         model_->Put(L"TrashCount", trash);
         model_->Put(L"IssueCount", issues);
         model_->Put(L"DuplicateCount", static_cast<int>(duplicates_.size()));
-        model_->Text(L"LibrarySummary", std::to_string(total) + " 张人物卡 · 你的本地角色资源库");
+        model_->Text(L"LibrarySummary", std::to_string(total) + " 项 · 本地人物卡与图片");
         get_self<Observable>(model_->Get(L"Settings").as<data::ICustomPropertyProvider>())
             ->Text(L"GamePath", settings_.GamePath);
         bool connected = ResourceContext::Initialized(Path(settings_.GamePath));
@@ -741,13 +741,13 @@ namespace hs2::ui
                                             : card.Availability != FileAvailability::Quarantined;
             if (mode_ == "issues")
                 include =
-                    include && (card.Status != CardStatus::Valid || card.Availability != FileAvailability::Available);
+                    include && (LibraryIssue(card));
             else if (mode_ == "favorites")
                 include = include && card.Favorite;
             else if (mode_ == "duplicates")
                 include = include && duplicates_.contains(card.Id);
             else if (mode_ == "all")
-                include = include && card.Status == CardStatus::Valid;
+                include = include && LibraryItem(card);
             if (!include || (!folder_.empty() && !Within(Path(card.Path), Path(folder_))) ||
                 (!collection_.empty() && card.Collection != collection_) ||
                 (!gender.empty() && gender != "全部性别" && card.SexLabel() != gender) ||
@@ -779,12 +779,12 @@ namespace hs2::ui
             auto item = make_self<Observable>();
             item->Text(L"Name", card.Name);
             item->Text(L"Id", card.Id);
-            item->Text(L"Subtitle", card.SexLabel() + " · " + std::to_string(card.Size / 1024) + " KB");
+            item->Text(L"Subtitle", (card.Status == CardStatus::ImageOnly ? card.StatusLabel() : card.SexLabel()) + " · " + std::to_string(card.Size / 1024) + " KB");
             item->Put(L"Favorite", card.Favorite);
             item->Text(L"Status", card.Availability == FileAvailability::Available ? card.StatusLabel()
                                                                                    : card.AvailabilityLabel());
             item->Set(L"StatusBrush",
-                      Brush(card.Status == CardStatus::Valid && card.Availability == FileAvailability::Available
+                      Brush(!LibraryIssue(card)
                                 ? L"SuccessBrush"
                                 : L"WarningBrush"),
                       false);
@@ -869,8 +869,7 @@ namespace hs2::ui
         model_->Set(L"SelectedCard", current, false);
         model_->Put(L"HasSelection", !selected.empty());
         model_->Put(L"CanModify", !busy_ && !selected.empty());
-        model_->Put(L"CanPreview", !busy_ && !selected.empty() && selected.front().Status == CardStatus::Valid &&
-                                       selected.front().Availability == FileAvailability::Available);
+        model_->Put(L"CanPreview", !busy_ && !selected.empty() && CanRenderCharacter(selected.front()));
         model_->Text(L"ResultSummary",
                      std::to_string(visible_.size()) + " 个结果" +
                          (selected.empty() ? "" : " · 已选 " + std::to_string(selected.size()) + " 项"));

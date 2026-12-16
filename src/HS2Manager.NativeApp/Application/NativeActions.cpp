@@ -399,6 +399,8 @@ namespace hs2::ui
                             return box;
                         };
                         auto clothes = select(L"替代服装", previous.Style, {L"自动", L"日常款", L"休闲款", L"正装", L"运动款"});
+                        auto lower = select(L"单独替代下装", previous.Bottom,
+                                            {L"跟随服装", L"长裤", L"及踝长裙", L"A 字短裙"});
                         auto shoes = select(L"替代鞋型", previous.Shoes, {L"自动", L"皮鞋", L"运动鞋", L"高帮鞋", L"长靴"});
                         CheckBox enabled;
                         enabled.Content(box_value(L"缺少鞋模和清单高度时使用手动校正"));
@@ -435,7 +437,7 @@ namespace hs2::ui
                             if (!std::isfinite(height.Value()))
                                 throw std::runtime_error("请输入有效鞋跟高度。");
                             *outfit = {clothes.SelectedIndex(), shoes.SelectedIndex(), enabled.IsChecked().Value(),
-                                       float(height.Value())};
+                                       float(height.Value()), lower.SelectedIndex()};
                         }
                     }
                     else

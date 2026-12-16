@@ -1,4 +1,5 @@
 #include "Infrastructure/DataLocation.h"
+#include "Application/LibraryFilter.h"
 #include <iostream>
 #include <windows.h>
 using namespace hs2;
@@ -14,6 +15,20 @@ int wmain(int argc, wchar_t **argv)
         auto source = root / L"source", destination = root / L"destination";
         fs::create_directories(source);
         CardRepository repository(source);
+        CardRecord image;
+        image.Status = CardStatus::ImageOnly;
+        image.Availability = FileAvailability::Available;
+        if (!LibraryItem(image) || LibraryIssue(image) || CanRenderCharacter(image))
+            throw std::runtime_error("plain image filtered or rendered as a character");
+        image.Availability = FileAvailability::Missing;
+        if (!LibraryIssue(image))
+            throw std::runtime_error("missing picture not reported");
+        image.Status = CardStatus::Valid;
+        if (CanRenderCharacter(image))
+            throw std::runtime_error("missing character still enabled");
+        image.Availability = FileAvailability::Available;
+        if (!CanRenderCharacter(image) || !LibraryItem(image))
+            throw std::runtime_error("character not enabled");
         CardRecord card;
         card.Id = NewId();
         card.Path = Utf8(source / L"sample.png");

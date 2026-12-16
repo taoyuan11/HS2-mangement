@@ -886,7 +886,7 @@ namespace hs2
                         pos.z = std::lerp(pos.z, ankle.z, shrink);
                     }
                     if (role == "clothes" && slot == 7)
-                        pos = FitPlatform(pos, d->Heels.Height, name == "shoes04");
+                        pos = FitPlatform(pos, std::min(PlatformStart, d->Heels.Height), name == "shoes04");
                     fitted.push_back(pos);
                 }
                 if (role == "face" && slot == 1)
@@ -1568,6 +1568,36 @@ namespace hs2
         if (!assigned(1) && !bottomLoaded && top && !topLoaded && manualStyle && d->Sex)
             d->Diagnostics.push_back("单件连衣裙缺失，所选上、下装将一同替代连衣裙。");
         bool sleeveSet = matchingSleeves && hints.Shoulders > 0;
+        // 对独立下装的选择只影响缺件，完整的单件连衣裙及其覆盖的下层优先。
+        int lower = preferences.Bottom;
+        if (!lower && !manualStyle && bottom && !bottomLoaded && coveredBy[1] < 0 && assigned(0))
+        {
+            if ((hints.DividedLegs || hints.BeltSeam) && !assigned(5) && !assigned(6))
+                lower = 1;
+            else if (hints.LongHem)
+                lower = 2;
+        }
+        auto makeLower = [&](int slot, const Parameter &garment)
+        {
+            auto name = lower == 1 ? "tailored_trousers" : lower == 2 ? "long_skirt" : "a_line_skirt";
+            auto piece = generated(name, "clothes", slot, garment);
+            if (lower == 3)
+            {
+                auto cut = hints;
+                cut.CompactSkirt = true;
+                BuildSkirt(*piece, rig, ItemAt(d->Clothes.Get("parts"), 0), garment, cut);
+            }
+            else
+                BuildBottom(*piece, rig, garment, hints, points, Decode<Corner>(parts.at("body").at("vertices")),
+                            lower == 1);
+            scene->Renderers.push_back(piece);
+            longPants = lower == 1;
+            builtinBottom = true;
+            auto reason = preferences.Bottom ? "本卡手选" : lower == 2 ? "腰下连续宽摆" :
+                          hints.DividedLegs ? "双腿持续分离" : "腰线与双侧裤缝，裁切估计";
+            d->Diagnostics.push_back(std::string("独立下装 · ") + (longPants ? "长裤" : lower == 2 ? "长裙" : "A 字短裙") +
+                                     " · " + reason);
+        };
         bool separates = d->Sex && top && bottom && !topLoaded && !bottomLoaded && !outfit && hints.Torso;
         bool roundNeck = hints.Torso && hints.NeckOpening >= .38f && !sleeveSet;
         // 某些卡只保存原版衣片的替换贴图。独立版型用自己的网格和匹配的 UV 分区承载它，
@@ -1605,6 +1635,19 @@ namespace hs2
             bool loaded = slot == 0 ? topLoaded : slot == 1 ? bottomLoaded : mod("clothes", slot);
             if (loaded || !assigned(slot) || coveredBy.at(slot) >= 0)
                 continue;
+            if (slot == 1 && lower)
+            {
+                makeLower(slot, garment);
+                continue;
+            }
+            if (!slot && lower && !assigned(1) && top && !bottomLoaded)
+            {
+                auto shirt = generated("high_collar", "clothes", 0, garment);
+                BuildDress(*shirt, rig, garment, pack.at("textures").at("brocade").get_binary(), true, {}, &hints);
+                scene->Renderers.push_back(shirt);
+                makeLower(slot, garment);
+                continue;
+            }
             if (slot <= 1 && manualStyle)
             {
                 const auto &variant = styles[preferences.Style - 1];
@@ -1619,6 +1662,8 @@ namespace hs2
                 d->Diagnostics.push_back(std::string(slot ? "下装" : "上衣") + " · 手动选择独立" + variant.Name);
                 continue;
             }
+            if (slot == 1 && bottom && !manualStyle && !hints.CompactSkirt)
+                d->Diagnostics.push_back("下装长度证据不足，采用默认版型。可在替代服装中单独选择下装。");
             if ((outfit && slot <= 1) || (sleeveSet && slot == 0) ||
                 (separates && ((slot == 0 && (roundNeck || hints.TaperedCuff)) ||
                                (slot == 1 && hints.CompactSkirt))))
@@ -1790,10 +1835,11 @@ namespace hs2
                         shoeReason += "，鞋袜同包";
                 }
             }
+            const float pitch = std::min(PlatformStart, d->Heels.Height);
             if (shoeStyle == 3)
             {
                 auto trainers = generated("high_tops", "clothes", 7, shoes);
-                BuildBoots(*trainers, rig, shoes, d->Heels.Height, points, Decode<Corner>(parts.at("body").at("vertices")), true);
+                BuildBoots(*trainers, rig, shoes, pitch, points, Decode<Corner>(parts.at("body").at("vertices")), true);
                 scene->Renderers.push_back(trainers);
                 for (size_t i = 0; i < points.size(); ++i)
                     if (points[i].y < 1.04f)
@@ -1803,17 +1849,18 @@ namespace hs2
             else if (shoeStyle == 4)
             {
                 auto boots = generated("heeled_boots", "clothes", 7, shoes);
-                BuildBoots(*boots, rig, shoes, d->Heels.Height, points,
+                BuildBoots(*boots, rig, shoes, pitch, points,
                            Decode<Corner>(parts.at("body").at("vertices")));
                 scene->Renderers.push_back(boots);
                 for (size_t i = 0; i < points.size(); ++i)
-                    if (points[i].y < 3.34f + (rig.Rest[9].y - 4.76f) * .65f - BootHeightOffset(d->Heels.Height))
+                    if (points[i].y < 3.34f + (rig.Rest[9].y - 4.76f) * .65f - BootHeightOffset(pitch))
                         hidden[i] = 7;
                 d->Diagnostics.push_back("鞋履模型缺失，已按当前鞋跟高度生成独立靴型");
             }
             else
                 mesh(independent::Shoes[shoeStyle == 2].Mesh, "clothes", 7,
                      Color(ItemAt(shoes.Get("colorInfo"), 0).Get("baseColor")));
+            AddPlatform(*scene, rig, *scene->Renderers.back(), d->Heels.Height);
         }
         if (assigned(7) || preferences.Shoes)
         {
@@ -1825,7 +1872,7 @@ namespace hs2
             auto actual = found == scene->Renderers.end() ? std::string("无鞋履") : (*found)->Part->Prefab.Asset;
             d->Diagnostics.push_back(std::string("替代鞋型选择 · ") + names[std::clamp(preferences.Shoes, 0, 4)] +
                 "，实际 · " + actual + " · " + (!assigned(7) ? "未设置鞋履" : shoeReason) +
-                (assigned(7) && !shoeLoaded && d->Heels.Height > 1.05f ? "，超出足弓范围部分按厚底近似" : ""));
+                (assigned(7) && !shoeLoaded && d->Heels.Height > PlatformStart ? "，超出足弓范围部分使用独立底台" : ""));
         }
         auto skin = Color(d->Body.Get("skinColor"));
         mesh("body", "body", 0, skin);

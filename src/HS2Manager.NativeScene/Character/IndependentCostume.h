@@ -4,6 +4,8 @@
 namespace hs2::independent
 {
     bool PrepareGarmentFit(NativeCharacterScene &scene, const Rig &rig, const Parameter &settings, std::stop_token token);
+    constexpr float PlatformStart = .75f;
+    void AddPlatform(NativeCharacterScene &scene, const Rig &rig, const NativeSceneRenderer &shoe, float rise);
     float BootHeightOffset(float rise);
     Vector3 FitPlatform(Vector3 point, float rise, bool leather);
     void BuildBoots(NativeSceneRenderer &renderer, const Rig &rig, const Parameter &shoe, float rise,
@@ -23,11 +25,15 @@ namespace hs2::independent
         bool ShortSleeves = false;
         bool LowerLegs = false, BootCuff = false, ContinuousShaft = false, AnkleTrim = false;
         bool Torso = false, CompactSkirt = false, TaperedCuff = false;
-        Vector3 Fabric{};
-        float DyeWeight = 0, SideLocks = 0;
+        Vector3 Fabric{}, LowerFabric{};
+        float DyeWeight = 0, LowerDyeWeight = 0, SideLocks = 0;
+        bool DividedLegs = false, BeltSeam = false, LongHem = false;
     };
 
     CostumeHints ReadCostumeHints(std::span<const uint8_t> portrait);
+    void ReadSilhouette(CostumeHints &hints, std::span<const uint8_t> rgba, int shoulder);
+    void BuildBottom(NativeSceneRenderer &renderer, const Rig &rig, const Parameter &garment, const CostumeHints &hints,
+                     std::span<const Vector3> points, std::span<const Corner> body, bool pants);
     int ChooseFootwear(const CostumeHints &hints, bool longPants, bool hosiery, bool coordinated, float contrast);
     void BuildBodice(NativeSceneRenderer &renderer, const Rig &rig, const Parameter &upper, const CostumeHints &hints);
     void BuildSkirt(NativeSceneRenderer &renderer, const Rig &rig, const Parameter &upper, const Parameter &lower,

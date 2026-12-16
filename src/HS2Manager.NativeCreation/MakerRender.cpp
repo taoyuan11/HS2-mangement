@@ -1,5 +1,6 @@
 #include "Model/ModelExportInternal.h"
 #include "MakerMotionChecks.h"
+#include "Animation/SimulationMath.h"
 #include "Assets/AssetStore.h"
 #include "Character/CharacterFraming.h"
 #include "Character/IndependentTexture.h"
@@ -296,6 +297,96 @@ namespace
         return values;
     }
 
+    // 单独记录鞋口与可见踝部的交线。三角形跨越表面才计数，共边、共点与共面接触不计。
+    struct AnkleTriangle
+    {
+        Vector3 P[3], Low, High;
+
+        bool Crosses(const AnkleTriangle &other) const
+        {
+            using namespace hs2::sim;
+            auto a = P[1] - P[0], b = P[2] - P[0];
+            constexpr float eps = .0001f;
+            for (int j = 0; j < 3; ++j)
+            {
+                auto start = other.P[j];
+                auto edge = other.P[(j + 1) % 3] - start;
+                auto h = sim::Cross(edge, b);
+                float det = sim::Dot(a, h);
+                if (std::abs(det) < 1.e-9f)
+                    continue;
+                auto d = start - P[0], q = sim::Cross(d, a);
+                float u = sim::Dot(d, h) / det, v = sim::Dot(edge, q) / det, t = sim::Dot(b, q) / det;
+                if (u > eps && v > eps && u + v < 1 - eps && t > eps && t < 1 - eps)
+                    return true;
+            }
+            return false;
+        }
+    };
+
+    Json MeasureAnkles(const NativeCharacterScene &scene, float rise)
+    {
+        struct Foot
+        {
+            float Low = FLT_MAX;
+            std::vector<AnkleTriangle> Skin, Upper;
+        } feet[2];
+        for (auto &r : scene.Renderers)
+        {
+            bool shoe = r->Role == "clothes" && r->Slot == 7;
+            if ((!shoe && r->Role != "body") || !r->Visible() || !r->HasGeometry())
+                continue;
+            auto points = r->BakeReferenceMesh().Positions;
+            for (auto &p : points)
+                p = r->Node->TransformPoint(p);
+            for (auto &sub : r->Mesh->Submeshes)
+            {
+                if (sub.Topology != 0)
+                    continue;
+                for (int j = 0; j + 2 < sub.IndexCount; j += 3)
+                {
+                    AnkleTriangle tri{};
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        auto idx = r->Mesh->Index(size_t(sub.FirstIndex) + j + k) + sub.BaseVertex;
+                        auto p = tri.P[k] = points.at(idx);
+                        if (shoe)
+                            feet[p.x < 0].Low = std::min(feet[p.x < 0].Low, p.y);
+                        if (!k)
+                            tri.Low = tri.High = p;
+                        tri.Low = {std::min(tri.Low.x, p.x), std::min(tri.Low.y, p.y), std::min(tri.Low.z, p.z)};
+                        tri.High = {std::max(tri.High.x, p.x), std::max(tri.High.y, p.y), std::max(tri.High.z, p.z)};
+                    }
+                    if (tri.High.y < rise + .52f || tri.Low.y > rise + 1.48f)
+                        continue;
+                    auto &foot = feet[tri.P[0].x < 0];
+                    (shoe ? foot.Upper : foot.Skin).push_back(tri);
+                }
+            }
+        }
+        Json result;
+        for (int side : {0, 1})
+        {
+            auto &f = feet[side];
+            int hits = 0;
+            for (auto &a : f.Skin)
+                for (auto &b : f.Upper)
+                {
+                    if (a.High.x < b.Low.x || a.Low.x > b.High.x || a.High.z < b.Low.z || a.Low.z > b.High.z ||
+                        a.High.y < b.Low.y || a.Low.y > b.High.y)
+                        continue;
+                    if (a.Crosses(b) || b.Crosses(a))
+                    {
+                        ++hits;
+                        break;
+                    }
+                }
+            result[side ? "right" : "left"] = {{"sole", f.Low == FLT_MAX ? Json(nullptr) : Json(f.Low)},
+                                                {"skin", f.Skin.size()}, {"upper", f.Upper.size()}, {"crossed", hits}};
+        }
+        return result;
+    }
+
     // 只在开发验证清单中运行。测量可见蒙皮端点，隐藏鞋履后先检查暂停帧，再换动作。
     Json CheckFraming(NativeCharacterScene &scene, NativeCharacterRuntime &player, int width, int height)
     {
@@ -332,6 +423,7 @@ namespace
             zoom["Position"] = Point(position);
             samples.push_back({{"step", step}, {"root", rise}, {"low", full.Center.y - full.Extents.y},
                                {"shoeLow", sole == FLT_MAX ? Json(nullptr) : Json(sole)},
+                               {"ankles", MeasureAnkles(scene, rise)},
                                {"high", full.Center.y + full.Extents.y}, {"front", front},
                                {"face", close}, {"zoom", zoom}});
         };

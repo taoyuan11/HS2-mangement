@@ -321,12 +321,15 @@ namespace hs2
             try
             {
                 auto card = parser.Parse(source, token);
-                if (card.Status != CardStatus::Valid)
-                    throw std::runtime_error("仅导入可识别的人物卡。" + card.Error);
-                if (card.Sex != 0 && card.Sex != 1)
+                // 普通 PNG 只进入独立图片目录。带有未知尾部数据的坏卡仍报错，不误降级成图片。
+                bool image = card.Status == CardStatus::ImageOnly && !preview && ResourceContext::Initialized(game);
+                if (!image && card.Status != CardStatus::Valid)
+                    throw std::runtime_error("仅导入可识别的人物卡或普通 PNG。" + card.Error);
+                if (!image && card.Sex != 0 && card.Sex != 1)
                     throw std::runtime_error("人物性别未知，请检查卡片数据");
                 auto folder =
-                    destination.value_or(game / L"UserData" / L"chara" / (card.Sex == 0 ? L"male" : L"female"));
+                    destination.value_or(game / L"UserData" / L"chara" /
+                                         (image ? L"pictures" : card.Sex == 0 ? L"male" : L"female"));
                 fs::create_directories(folder);
                 auto target = UniqueDestination(folder, source.filename());
                 Json package = Json::object();
@@ -351,7 +354,7 @@ namespace hs2
                     if (!mods.Warnings.empty())
                         warning = mods.Warnings.front();
                 }
-                else if (includeCompanions && TemporaryPreviewSession::CompanionRoot(source))
+                else if (!image && includeCompanions && TemporaryPreviewSession::CompanionRoot(source))
                 {
                     auto session =
                         TemporaryPreviewSession::Open(source, game, repository_.DataPath(), {}, {}, {}, {}, token);
@@ -387,7 +390,7 @@ namespace hs2
                 op.Phase = "Indexed";
                 Save(op);
                 auto message =
-                    companionCount ? "已导入，含 " + std::to_string(companionCount) + " 个配套 MOD" : "已导入";
+                    image ? "已作为普通图片导入" : companionCount ? "已导入，含 " + std::to_string(companionCount) + " 个配套 MOD" : "已导入";
                 result.push_back({Utf8(source), op.Destination, true, message, companionCount, warning});
             }
             catch (const Cancelled &)

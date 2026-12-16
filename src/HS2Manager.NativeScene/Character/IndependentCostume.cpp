@@ -149,26 +149,6 @@ namespace hs2::independent
                               paired(shoulder, 12, 48) < 31 && fill < .55f;
                 if (hints.Torso)
                 {
-                    // 只保留两侧一致的非肤色色块，低置信度或原卡已有明确染色时不覆盖主色。
-                    Vector3 sum{};
-                    int samples = 0;
-                    for (int y = shoulder + 5; y <= shoulder + 21; ++y)
-                        for (int x = 39; x < 47; ++x)
-                        {
-                            auto l = pixel(x, y), r = pixel(W - 1 - x, y);
-                            if (!foreground(x, y) || !foreground(W - 1 - x, y) || LengthSquared(l - r) > 85 * 85)
-                                continue;
-                            auto c = (l + r) * .5f;
-                            if (c.x > 90 && c.x > c.y + 5 && c.z < c.x && c.y > .65f * c.x)
-                                continue;
-                            sum += c;
-                            ++samples;
-                        }
-                    if (samples > 36)
-                    {
-                        hints.Fabric = sum / (176.f * samples);
-                        hints.DyeWeight = .75f * Smooth((samples - 32.f) / 46.f);
-                    }
                     int separated = 0;
                     for (int y = shoulder + 29; y < shoulder + 47; ++y)
                         separated += paired(y, 37, 46) >= 4 && paired(y, 11, 32) < 3;
@@ -338,6 +318,7 @@ namespace hs2::independent
                 hints.CroppedCrown = edge < 8 && paired(edge, 41, 48) >= 3 && paired(edge + 1, 41, 48) >= 4;
             }
         }
+        ReadSilhouette(hints, pixels, shoulder);
         std::array<Vector3, 16> colors{};
         std::array<float, 16> weight{};
         for (int y = 51; y < 112; ++y)
@@ -520,7 +501,7 @@ namespace hs2::independent
         Garment skirt;
         auto fabric = Product(Lerp(Dye(lower, 0), Dye(upper, 0), .48f), {.70f, .74f, .86f});
         if (std::min({fabric.x, fabric.y, fabric.z}) > .56f)
-            fabric = Lerp(fabric, hints.Fabric, .72f * hints.DyeWeight);
+            fabric = Lerp(fabric, hints.LowerFabric, hints.LowerDyeWeight);
         auto trim = Dye(lower, 1);
         auto lining = LengthSquared(hints.Accent) > .01f ? hints.Accent : Lerp(trim, fabric, .42f);
         float hip = rig.Rest[0].y, belt = rig.Rest[1].y + .26f;

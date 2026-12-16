@@ -85,6 +85,7 @@ namespace hs2
         int Style = 0, Shoes = 0; // 0 自动，正数为独立版型序号
         bool CorrectHeight = false;
         float Height = 0;
+        int Bottom = 0; // 0 跟随整套，1 长裤，2 长裙，3 短裙
         bool operator==(const OutfitPreferences &) const = default;
     };
 

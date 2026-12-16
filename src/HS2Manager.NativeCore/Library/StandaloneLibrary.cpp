@@ -326,7 +326,10 @@ namespace hs2
             const auto height = item.at("height").get<double>();
             if (!std::isfinite(height) || height < 0 || height > 3)
                 throw std::runtime_error("鞋跟校正应在 0 到 3 个场景单位之间。");
-            return {style("style"), style("shoes"), item.at("enabled").get<bool>(), float(height)};
+            int bottom = item.contains("bottom") ? style("bottom") : 0;
+            if (bottom > 3)
+                throw std::runtime_error("独立下装版型无效。");
+            return {style("style"), style("shoes"), item.at("enabled").get<bool>(), float(height), bottom};
         }
 
         void WriteOutfit(Json &manifest, const OutfitPreferences &settings)
@@ -335,7 +338,8 @@ namespace hs2
                 manifest.erase("outfit");
             else
                 manifest["outfit"] = {{"style", settings.Style}, {"shoes", settings.Shoes},
-                                      {"enabled", settings.CorrectHeight}, {"height", settings.Height}};
+                                      {"enabled", settings.CorrectHeight}, {"height", settings.Height},
+                                      {"bottom", settings.Bottom}};
         }
 
         void ValidatePackage(const Json &manifest)
@@ -1109,7 +1113,8 @@ namespace hs2
             fs::create_directories(Library);
             WriteJson(marker, {{"format", "hs2manager-library"}, {"version", 1}});
         }
-        for (auto dir : {"UserData/chara/female", "UserData/chara/male", "mods", "Assets", ".HS2ManagerTrash"})
+        for (auto dir : {"UserData/chara/female", "UserData/chara/male", "UserData/chara/pictures",
+                         "mods", "Assets", ".HS2ManagerTrash"})
         {
             NoLinks(Library / dir);
             fs::create_directories(Library / dir);
