@@ -307,9 +307,10 @@ namespace hs2
         {
         }
 
+        // 导入 PNG 或角色目录时，默认保留随卡资源及所选目录中的共享素材。
         std::vector<FileOperationResult> Import(const std::vector<fs::path> &sources, const fs::path &gamePath,
                                                 std::optional<fs::path> destination = {}, Progress progress = {},
-                                                std::stop_token cancellation = {}, bool includeCompanions = false);
+                                                std::stop_token cancellation = {}, bool includeCompanions = true);
         FileOperationResult ImportPreview(const TemporaryPreviewCard &item, const fs::path &library,
                                           Progress progress = {}, std::stop_token cancellation = {});
         std::vector<FileOperationResult> Export(const std::vector<CardRecord> &cards, const fs::path &folder,

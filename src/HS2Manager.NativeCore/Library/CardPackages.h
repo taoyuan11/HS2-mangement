@@ -16,8 +16,10 @@ namespace hs2
         std::vector<fs::path> Bundles;
     };
     CardAdditions ReadCardAdditions(std::span<const fs::path> paths, std::stop_token token = {});
+    // 自动匹配时只取本卡声明的缺件，冲突写入警告。手动补充仍逐项严格校验。
     CardAssetFiles MatchCardBundles(const CardRecord &card, const ModIndex &index,
-                                   std::span<const fs::path> bundles, std::stop_token token = {});
+                                   std::span<const fs::path> bundles, std::stop_token token = {},
+                                   std::vector<std::string> *warnings = nullptr);
 
     // 仅变更此卡的内容索引。用户指定新版本时同 GUID 旧包由其它卡继续引用。
     size_t SupplementCardPackage(const fs::path &library, CardRecord card, std::span<const fs::path> additions,

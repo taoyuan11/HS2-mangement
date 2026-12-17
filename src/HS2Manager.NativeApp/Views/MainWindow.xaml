@@ -357,6 +357,7 @@
                                 ToolTipService.ToolTip="打开 PNG 人物卡或压缩包，不加入资源库"/>
                             <Button
                                 AutomationProperties.Name="导入人物卡"
+                                ToolTipService.ToolTip="导入 PNG，自动保存并优先使用角色包中的配套素材和 MOD"
                                 Style="{StaticResource PrimaryButton}"
                                 IsEnabled="{Binding IsIdle}"
                                 x:Name="ActionMainWindow6">

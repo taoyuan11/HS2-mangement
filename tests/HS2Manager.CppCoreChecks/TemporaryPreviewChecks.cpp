@@ -443,10 +443,82 @@ namespace
         Check(!fs::exists(root / "escape"), "archive cannot escape destination");
     }
 
+    void CompanionBundleChecks(const fs::path &root, const fs::path &decoder, const Bytes &png)
+    {
+        auto library = root / "Library", data = root / "Data", folder = root / "Package";
+        WriteJson(library / ".hs2-library.json", {{"version", 1}});
+        auto source = folder / "card.png";
+        auto card = Card(png, "单独配套模型", 1, true);
+        auto mod = Zip({{"manifest.xml", Data("<manifest schema-ver='1'><guid>id.first</guid>"
+                                             "<game>HS2</game></manifest>")},
+                        {"abdata/list/characustom/351.csv",
+                         Data("351,1\nID,Name,MainAB,MainData\n15,饰件,fixture/head.unity3d,Hat\n")}});
+        auto model = Bytes{'U', 'n', 'i', 't', 'y', 'F', 'S', 0, 1};
+        auto other = model;
+        other.back() = 2;
+        WriteAtomic(source, card);
+        WriteAtomic(folder / "mods/part.zipmod", mod);
+        WriteAtomic(folder / "mods/head.unity3d", model);
+        WriteAtomic(folder / "mods/unrelated.unity3d", other);
+        WriteAtomic(folder / "mods/ignored.dll", Data("not a plugin"));
+        CardRepository repo(data);
+        CardFileService service(repo, library);
+        auto direct = service.Import({source}, library);
+        Check(direct.size() == 1 && direct[0].Success && direct[0].Warning.empty(),
+              "could not import a card with a loose model");
+        auto archive = root / "cards.zip";
+        WriteAtomic(archive, Zip({{"card.png", card}, {"mods/part.zipmod", mod}, {"mods/head.unity3d", model}}));
+        auto session = TemporaryPreviewSession::Open(archive, library, data, decoder);
+        auto copy = service.ImportPreview(session->Cards.front(), library);
+        session.reset();
+        Check(copy.Success, "could not persist the archive model");
+        auto flat = root / "Flat";
+        WriteAtomic(flat / "card.png", card);
+        WriteAtomic(flat / "part.zipmod", mod);
+        WriteAtomic(flat / "head.unity3d", model);
+        auto adjacent = service.Import({flat}, library);
+        Check(adjacent.size() == 1 && adjacent[0].Success && adjacent[0].CompanionCount == 1,
+              "folder import ignored a loose zipmod next to its card");
+        WriteAtomic(flat / "unrelated.zipmod", Mod("other.guid", "1", "Other"));
+        auto single = service.Import({flat / "card.png"}, library);
+        Check(single.size() == 1 && single[0].Success && single[0].CompanionCount == 1,
+              "direct PNG import lost an adjacent zipmod or copied an unrelated one");
+        auto localPreview = TemporaryPreviewSession::Open(flat / "card.png", library, data, decoder);
+        auto assets = localPreview->Cards.front().Resources;
+        Check(assets->PackageOnly && assets->Index.Files.size() == 1 && assets->Index.Files[0].Guid == "id.first",
+              "direct preview did not match the card's own adjacent zipmod");
+        auto plain = flat / "unrelated.png";
+        WriteAtomic(plain, Card(png, "另一张人物卡"));
+        auto unpaired = service.Import({plain}, library);
+        Check(unpaired.size() == 1 && unpaired[0].Success && !unpaired[0].CompanionCount,
+              "bare card imported unrelated loose zipmods");
+        WriteAtomic(folder / "mods/other/head.unity3d", other);
+        auto conflict = service.Import({folder}, library);
+        Check(conflict.size() == 1 && conflict.front().Success && !conflict.front().Warning.empty(),
+              "ambiguous loose models require a warning");
+        auto stored = ReadCardPackage(library, repo.FindByPath(Path(conflict.front().Destination)).value());
+        Check(stored && stored->Files.size() == 1 && stored->CardBundles.empty(),
+              "ambiguous attachment replaced a MOD or was chosen arbitrarily");
+        fs::rename(folder, root / "Moved");
+        for (const auto &item : {direct.front(), copy, adjacent.front(), single.front()})
+        {
+            auto saved = repo.FindByPath(Path(item.Destination)).value();
+            auto scope = TemporaryPreviewSession::CardResources(saved, library, data);
+            auto name = "abdata/fixture/head.unity3d";
+            Check(scope && scope->Index.CardBundles.size() == 1 && scope->Index.PluginFiles.empty() &&
+                      ReadFile(scope->File(name)) == model && Within(scope->File(name), library / "Assets/CardMods"),
+                  "loose model was not isolated and persisted with the card");
+            auto row = InspectModReferences(saved, scope->Index, {}, scope.get()).at(0);
+            Check(row.State == ResourceState::Available && row.Provider == Utf8(scope->File(name)),
+                  "saved model was not used to resolve the card reference");
+        }
+    }
+
     void SessionChecks(const fs::path &root, const fs::path &decoder, const fs::path &cover, const fs::path &tpk)
     {
         auto png = ReadFile(cover);
         png.resize(CardParser::FindPngEnd(png));
+        CompanionBundleChecks(root / "AutoBundles", decoder, png);
         auto game = root / "Game", data = root / "Data";
         fs::create_directories(game / "abdata/list/characustom");
         fs::create_directories(game / "BepInEx/plugins");
@@ -552,6 +624,61 @@ namespace
         }
         Check(fs::is_empty(data / "TemporaryPreview") && fs::exists(folderA / "mods/path/a.zipmod") && fs::exists(b),
               "folder cleanup leaves sources intact");
+        {
+            auto library = root / "FolderLibrary", records = root / "FolderData";
+            WriteJson(library / ".hs2-library.json", {{"version", 1}});
+            WriteAtomic(library / "mods/global.zipmod", Mod("same.guid", "99", "Installed"));
+            WriteAtomic(unpacked / "mods/texture.png", png);
+            WriteAtomic(unpacked / "mods/other.zipmod", Mod("same.guid", "88", "SharedOverride"));
+            WriteAtomic(unpacked / "orphan/mods/other.zipmod", Mod("other.guid", "1", "Unrelated"));
+            CardRepository repo(records);
+            CardFileService service(repo, library);
+            // 拖入上层目录时，包内同 GUID 的版本优先于共享版本和库内版本，普通 PNG 不绑定资源。
+            auto copies = service.Import({unpacked, a}, library);
+            Check(copies.size() == 3, "directory import lost a PNG, duplicated a card or imported a MOD texture");
+            for (const auto &copy : copies)
+            {
+                Check(copy.Success && copy.Warning.empty() &&
+                          HashFile(Path(copy.Destination)) == HashFile(Path(copy.Source)),
+                      "folder import changed PNG bytes or reported a spurious warning");
+                auto saved = repo.FindByPath(Path(copy.Destination)).value();
+                auto stored = TemporaryPreviewSession::LibraryResources(saved, library, records);
+                if (saved.Status == CardStatus::ImageOnly)
+                {
+                    Check(!stored && !copy.CompanionCount, "ordinary picture inherited a MOD");
+                    continue;
+                }
+                bool first = SamePath(Path(copy.Source), a);
+                Check(stored && stored->PackageOnly && copy.CompanionCount == (first ? 2 : 3) &&
+                          stored->Index.Files.size() == copy.CompanionCount,
+                      "folder import lost shared resources or used another card's resources");
+                CharacterCatalog catalog(library, stored->Data, tpk, stored);
+                catalog.Load();
+                auto row = catalog.Resolve({"same.guid", 7, 300, "hair.parts[0].id"});
+                Check(ReadFile(catalog.Bundle("fixture/hair.unity3d", row.Archive)) == Data(first ? "A" : "B"),
+                      "catalog did not use the imported character's own model");
+            }
+            auto subfolder = service.Import({a.parent_path()}, library);
+            Check(subfolder.size() == 1 && subfolder[0].Success && subfolder[0].CompanionCount == 1,
+                  "importing a UserData subdirectory did not preserve its own MOD scope");
+            fs::remove(unpacked / "mods/texture.png");
+            fs::remove(unpacked / "mods/other.zipmod");
+            auto bareFolder = root / "NoPackage";
+            WriteAtomic(bareFolder / "picture.png", png);
+            WriteAtomic(bareFolder / "simple.png", Card(png, "裸卡"));
+            auto plain = service.Import({bareFolder}, library);
+            Check(plain.size() == 2 && plain[0].Success && plain[1].Success &&
+                      !plain[0].CompanionCount && !plain[1].CompanionCount,
+                  "unaccompanied PNGs imported unrelated library MODs");
+            WriteAtomic(bareFolder / "mods/broken.zipmod", Data("not a zipmod"));
+            auto broken = service.Import({bareFolder / "simple.png"}, library);
+            Check(broken.size() == 1 && broken[0].Success && !broken[0].Warning.empty(),
+                  "broken MOD warning missing on automatic import");
+            auto saved = repo.FindByPath(Path(broken[0].Destination)).value();
+            auto isolated = TemporaryPreviewSession::CardResources(saved, library, records);
+            Check(isolated && isolated->PackageOnly && isolated->Index.Files.empty(),
+                  "broken private MOD silently replaced by library version on reopen");
+        }
         auto library = root / "Standalone";
         WriteJson(library / ".hs2-library.json", {{"version", 1}});
         WriteAtomic(library / "mods/local.zipmod", Mod("same.guid", "99", "Installed"));
@@ -641,7 +768,7 @@ namespace
             auto importedData = root / "ImportedData";
             CardRepository imported(importedData);
             CardFileService service(imported);
-            auto copied = service.Import({a, nested}, library, {}, {}, {}, true);
+            auto copied = service.Import({a, nested}, library);
             Check(copied.size() == 2 && copied[0].Success && copied[1].Success && copied[0].CompanionCount == 1 &&
                       copied[1].CompanionCount == 1,
                   "copy expanded cards with MODs");
@@ -678,7 +805,7 @@ namespace
                   "opening a library subfolder lost imported packages");
             // 同一 PNG 两个不同版本的配套包。分别从资料库、直接路径、独立进程的新数据目录重新解析。
             fs::rename(folderA / "removed", folderA / "mods");
-            auto again = service.Import({nested}, library, {}, {}, {}, true);
+            auto again = service.Import({nested}, library);
             fs::rename(folderA / "mods", folderA / "removed");
             auto original = imported.FindByPath(Path(copied.back().Destination)).value();
             auto second = imported.FindByPath(Path(again.at(0).Destination)).value();

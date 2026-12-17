@@ -40,9 +40,12 @@ namespace hs2
     class TemporaryPreviewSession
     {
     public:
-        // 只认导出包内的 UserData/chara 目录，不从任意 PNG 向上遍历磁盘寻找 MOD。
+        // 单卡只匹配同目录的 mods 或标准 UserData/chara 角色包，不向上搜索任意目录。
         static std::optional<fs::path> CompanionRoot(const fs::path &card);
         static std::vector<fs::path> FolderCards(const fs::path &folder, std::stop_token cancellation = {});
+        // 按预览的目录范围分配素材，保留普通图片和异常项供导入服务逐个处理。
+        static std::vector<TemporaryPreviewCard> FolderImports(const fs::path &folder, const fs::path &library,
+                                                               const fs::path &data, std::stop_token token = {});
         static PreviewResources LibraryResources(const CardRecord &card, const fs::path &library, const fs::path &data,
                                                  std::stop_token token = {});
         static PreviewResources CardResources(const CardRecord &card, const fs::path &library, const fs::path &data,
@@ -63,5 +66,11 @@ namespace hs2
         std::vector<TemporaryPreviewCard> Cards;
         std::vector<std::string> Warnings;
         std::shared_ptr<TemporaryPreviewStorage> Storage;
+
+    private:
+        static std::shared_ptr<TemporaryPreviewSession> Prepare(
+            const fs::path &source, const fs::path &game, const fs::path &data, const fs::path &decoder,
+            const std::optional<ModIndex> &previous, const std::optional<std::wstring> &password, Progress progress,
+            std::stop_token cancellation, bool folderImport);
     };
 }

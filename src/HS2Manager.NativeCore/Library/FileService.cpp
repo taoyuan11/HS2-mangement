@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <algorithm>
 #include <array>
+#include <map>
 #include <set>
 #include <system_error>
 
@@ -304,8 +305,36 @@ namespace hs2
     {
         std::vector<FileOperationResult> result;
         std::vector<fs::path> seen;
+        std::vector<fs::path> paths;
+        std::map<fs::path, TemporaryPreviewCard> prepared;
+        for (const auto &source : sources)
+        {
+            CheckCancelled(token);
+            if (fs::is_directory(source))
+            {
+                if (includeCompanions && ResourceContext::Initialized(game))
+                {
+                    if (progress)
+                        progress({0, 0, "识别人物卡和配套素材 " + Utf8(source.filename())});
+                    auto items = TemporaryPreviewSession::FolderImports(source, game, repository_.DataPath(), token);
+                    for (auto &item : items)
+                    {
+                        auto path = Path(item.Card.Path);
+                        paths.push_back(path);
+                        prepared.try_emplace(path, std::move(item));
+                    }
+                }
+                else
+                {
+                    auto cards = TemporaryPreviewSession::FolderCards(source, token);
+                    paths.insert(paths.end(), cards.begin(), cards.end());
+                }
+            }
+            else if (_wcsicmp(source.extension().c_str(), L".png") == 0)
+                paths.push_back(source);
+        }
         CardParser parser;
-        for (auto &source : sources)
+        for (const auto &source : paths)
         {
             CheckCancelled(token);
             if (std::any_of(seen.begin(), seen.end(),
@@ -316,11 +345,12 @@ namespace hs2
                 continue;
             seen.push_back(source);
             if (progress)
-                progress({static_cast<int>(seen.size()), static_cast<int>(sources.size()),
+                progress({static_cast<int>(seen.size()), static_cast<int>(paths.size()),
                           "导入 " + Utf8(source.filename())});
             try
             {
-                auto card = parser.Parse(source, token);
+                auto found = prepared.find(source);
+                auto card = found != prepared.end() ? std::move(found->second.Card) : parser.Parse(source, token);
                 // 普通 PNG 只进入独立图片目录。带有未知尾部数据的坏卡仍报错，不误降级成图片。
                 bool image = card.Status == CardStatus::ImageOnly && !preview && ResourceContext::Initialized(game);
                 if (!image && card.Status != CardStatus::Valid)
@@ -335,43 +365,50 @@ namespace hs2
                 Json package = Json::object();
                 size_t companionCount = 0;
                 std::string warning;
+                PreviewResources resources;
                 if (preview)
                 {
-                    auto mods = TemporaryPreviewSession::Companions(*preview, token);
                     if (!preview->Card.Hash.empty() && preview->Card.Hash != card.Hash)
                         throw std::runtime_error("临时人物卡已变更，请重新打开预览。");
+                    resources = preview->Resources;
+                }
+                else if (!image && includeCompanions && ResourceContext::Initialized(game))
+                {
+                    if (found != prepared.end())
+                        resources = std::move(found->second.Resources);
+                    else
+                    {
+                        auto context =
+                            TemporaryPreviewSession::CardResources(card, game, repository_.DataPath(), {}, token);
+                        if (context && context->PackageOnly)
+                            resources = std::move(context);
+                    }
+                }
+                if (resources)
+                {
+                    // 预览中用户补充的素材和当前选择也随卡保存。普通导入只保存角色包内匹配的版本。
+                    auto selected = preview ? TemporaryPreviewSession::Companions(*preview, token) : ModIndex{};
+                    const auto &mods = preview ? selected : resources->Index;
                     for (const auto &file : mods.Files)
                     {
                         CheckCancelled(token);
                         auto path = Path(file.Path);
                         if (!fs::is_regular_file(path) || static_cast<std::int64_t>(fs::file_size(path)) != file.Size ||
                             ModifiedTicks(path) != file.ModifiedUtcTicks)
-                            throw std::runtime_error("预览素材已变更，请重新打开预览：" + Utf8(path.filename()));
+                            throw std::runtime_error("配套素材已变更，请重新导入：" + Utf8(path.filename()));
                     }
                     auto bound = card;
                     bound.Path = Utf8(target);
                     companionCount = StoreCardPackage(game, bound, mods, token, &package);
                     if (!mods.Warnings.empty())
                         warning = mods.Warnings.front();
-                }
-                else if (!image && includeCompanions && TemporaryPreviewSession::CompanionRoot(source))
-                {
-                    auto session =
-                        TemporaryPreviewSession::Open(source, game, repository_.DataPath(), {}, {}, {}, {}, token);
-                    auto &item = session->Cards.at(0);
-                    if (item.Resources->PackageOnly)
+                    // 即使随卡包全部损坏也保留隔离边界，重开后不能静默换成库里同 GUID 的其它版本。
+                    if (resources->PackageOnly && package.empty())
                     {
-                        if (item.Card.Hash != card.Hash)
-                            throw std::runtime_error("识别配套资源时原人物卡发生更改，请重新导入。");
-                        auto &mods = item.Resources->Index;
-                        auto bound = card;
-                        bound.Path = Utf8(target);
-                        companionCount = StoreCardPackage(game, bound, mods, token, &package);
+                        package = {{"version", 1}, {"mods", Json::array()}};
+                        if (warning.empty())
+                            warning = "未找到可独立使用的配套 MOD";
                     }
-                    if (!session->Warnings.empty())
-                        warning = session->Warnings.front();
-                    else if (!companionCount)
-                        warning = "未找到可独立使用的配套 MOD";
                 }
                 card.Root = Utf8(folder);
                 auto op = NewOperation("Import", source, target, card);

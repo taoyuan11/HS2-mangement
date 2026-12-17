@@ -55,7 +55,23 @@ try {
             Copy-Item -LiteralPath $log -Destination (Join-Path $EvidenceDirectory $report)
         }
     }
-    Write-Output "PASS headless library scan, image import and $($cards.Count) card roundtrips"
+    # 单卡默认导入配套 MOD。移走源素材后，用新进程检查原卡与另存副本的库内关联。
+    $package = Join-Path $root 'Package'
+    $mods = Join-Path $package 'mods'
+    New-Item -ItemType Directory -Path $mods | Out-Null
+    $manifest = Join-Path $package 'manifest.xml'
+    '<manifest schema-ver="1"><guid>test.companion</guid><game>HS2</game></manifest>' |
+        Set-Content -LiteralPath $manifest -Encoding ascii
+    $archive = Join-Path $mods 'test.zip'
+    Compress-Archive -LiteralPath $manifest -DestinationPath $archive
+    $hash = (Get-FileHash -LiteralPath $archive).Hash
+    $packedCard = Join-Path $package 'original.png'
+    Copy-Item -LiteralPath (Join-Path $Builtin 'female.png') -Destination $packedCard
+    $withMod = Join-Path $root 'Library-WithMod'
+    Invoke-LibraryCheck --edit-copy $withMod $packedCard
+    Remove-Item -LiteralPath $archive
+    Invoke-LibraryCheck --reopen-copy $withMod $hash
+    Write-Output "PASS headless library scan, image import, $($cards.Count) bare cards and a companion MOD roundtrip"
 }
 finally {
     $owned = Get-Item -LiteralPath $root -Force

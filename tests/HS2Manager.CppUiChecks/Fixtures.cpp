@@ -1,4 +1,5 @@
 #include "Common/Core.h"
+#include "Library/CardPackages.h"
 #include "Library/StandaloneLibrary.h"
 #include <algorithm>
 #include <iostream>
@@ -122,7 +123,7 @@ int wmain(int argc, wchar_t **argv)
                 throw std::runtime_error("Requires a plain PNG and a standalone test library");
             auto original = HashFile(source);
             CardRepository repo(root / "Data");
-            auto imported = CardFileService(repo, library).Import({source}, library, {}, {}, {}, true);
+            auto imported = CardFileService(repo, library).Import({source}, library);
             if (imported.size() != 1 || !imported[0].Success || imported[0].CompanionCount)
                 throw std::runtime_error("Picture import failed");
             auto path = Path(imported[0].Destination);
@@ -169,7 +170,7 @@ int wmain(int argc, wchar_t **argv)
             std::cout << "PASS imported, edited face slider and saved a new PNG\n";
             return 0;
         }
-        if (argc == 3 && std::wstring_view(argv[1]) == L"--reopen-copy")
+        if ((argc == 3 || argc == 4) && std::wstring_view(argv[1]) == L"--reopen-copy")
         {
             auto root = fs::absolute(argv[2]);
             auto files = Json::parse(ReadFile(root / "roundtrip.json"));
@@ -182,6 +183,19 @@ int wmain(int argc, wchar_t **argv)
                 CharacterDocument::Open(imported).Node("face.shapeValueFace[0]").ScalarValue ==
                     CharacterDocument::Open(edited).Node("face.shapeValueFace[0]").ScalarValue)
                 throw std::runtime_error("Saved face slider failed after restart");
+            if (argc == 4)
+            {
+                auto library = root / "Library";
+                auto expected = Utf8(fs::path(argv[3]));
+                for (const auto &path : {imported, edited})
+                {
+                    auto assets = ReadCardPackage(library, repo.FindByPath(path).value());
+                    if (!assets || !assets->Complete || assets->Files.size() != 1 ||
+                        !Within(Path(assets->Files.front().Path), library / "Assets/CardMods") ||
+                        HashFile(Path(assets->Files.front().Path)) != expected)
+                        throw std::runtime_error("Lost the original companion MOD after save as or restart");
+                }
+            }
             std::cout << "PASS both library cards and edited slider survived restart\n";
             return 0;
         }

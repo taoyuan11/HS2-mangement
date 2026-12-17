@@ -110,7 +110,7 @@ int wmain(int argc, wchar_t **argv)
             // 只用于独立测试库。让预览工作线程用正式卡片记录查找配套素材，不传临时资源。
             CardRepository repository(argv[2]);
             CardFileService service(repository);
-            auto copies = service.Import({argv[4]}, argv[1], {}, {}, {}, true);
+            auto copies = service.Import({argv[4]}, argv[1]);
             if (copies.size() != 1 || !copies.front().Success)
                 throw std::runtime_error(copies.empty() ? "No card was imported" : copies.front().Message);
             auto entry = repository.FindByPath(Path(copies.front().Destination)).value();

@@ -76,7 +76,7 @@ namespace hs2::ui
         void BindTemporaryPreviewDrop(xaml::FrameworkElement const &target);
         void LoadTemporaryCard(const std::string &id);
         winrt::fire_and_forget OpenTemporaryPreview(fs::path source = {});
-        winrt::fire_and_forget ImportCards(std::vector<fs::path> paths);
+        void ImportCards(std::vector<fs::path> paths);
         struct AccessoryOptions;
         winrt::fire_and_forget ChooseAccessory(CardRecord card, std::shared_ptr<AccessoryOptions> options);
         winrt::fire_and_forget Action(std::wstring name, Object sender);

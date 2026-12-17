@@ -85,7 +85,7 @@ namespace hs2
                 auto ext = Lower(Utf8(path.extension()));
                 if (cardsOnly && ext != ".png")
                     continue;
-                if (ext == ".zipmod" || (ext == ".png" && !modsOnly))
+                if (ext == ".zipmod" || ext == ".unity3d" || (ext == ".png" && !modsOnly))
                     paths.push_back(path);
                 else if (ext == ".zip")
                 {
@@ -184,7 +184,7 @@ namespace hs2
         struct PackageFile
         {
             fs::path Path, Root;
-            std::string Logical;
+            std::string Logical, Warning;
             std::optional<ModFileInfo> Mod;
             std::optional<PluginFileInfo> Plugin;
             size_t Scope = 0;
@@ -212,6 +212,72 @@ namespace hs2
                 file.Logical = Lower(Utf8(logical));
                 std::replace(file.Logical.begin(), file.Logical.end(), '\\', '/');
             }
+        }
+
+        void BindMissingBundles(PreviewResourceContext &context, const CardRecord &card,
+                                std::span<const fs::path> bundles, std::stop_token token)
+        {
+            // 只补齐已选清单中实际缺失的模型或贴图。散包不能覆盖 MOD 自带的原件。
+            auto &index = context.Index;
+            for (const auto &[name, asset] : MatchCardBundles(card, index, bundles, token, &index.Warnings))
+                context.Files[name] = index.CardBundles[name] = asset.second;
+        }
+
+        PreviewResources AdjacentResources(const CardRecord &card, const fs::path &source, const fs::path &library,
+                                           const fs::path &data, std::stop_token token)
+        {
+            // 直接选中下载目录里的 PNG 时，只接受本卡引用的同层 zipmod，不递归枚举其他角色。
+            if (card.Dependencies.empty() || !ResourceContext::Initialized(library))
+                return {};
+            auto folder = fs::absolute(source).lexically_normal().parent_path();
+            if (folder == folder.root_path() || Within(source, library) || Reparse(source))
+                return {};
+            for (auto dir = folder; dir != dir.root_path(); dir = dir.parent_path())
+                if (Reparse(dir) || Installation(dir))
+                    return {};
+            std::vector<ModFileInfo> mods;
+            std::vector<fs::path> bundles;
+            std::error_code ec;
+            for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec))
+            {
+                CheckCancelled(token);
+                const auto &path = it->path();
+                auto ext = Lower(Utf8(path.extension()));
+                if ((ext != ".zipmod" && ext != ".unity3d") || Reparse(path) || !it->is_regular_file(ec))
+                    continue;
+                if (ext == ".unity3d")
+                    bundles.push_back(path);
+                else
+                {
+                    try
+                    {
+                        mods.push_back(ModDependencyService::ReadManifest(path));
+                    }
+                    catch (const std::exception &)
+                    {
+                        // 无法识别清单的邻近文件不能认作本卡的配套包。
+                    }
+                }
+            }
+            if (mods.empty() || ec)
+                return {};
+            auto context = std::make_shared<PreviewResourceContext>();
+            auto &index = context->Index;
+            index.GamePath = Utf8(library);
+            index.Complete = true;
+            index.Files = NativeModSelection::Select(mods);
+            auto selected = ReferencedModPaths(card, index, token);
+            std::erase_if(index.Files, [&](const auto &file) { return !selected.contains(file.Path); });
+            if (index.Files.empty())
+                return {};
+            context->Game = fs::absolute(library);
+            context->PackageOnly = true;
+            context->Package = folder;
+            context->Storage = TemporaryPreviewStorage::Create(data);
+            context->Data = context->Storage->Root() / "cache";
+            fs::create_directories(context->Data);
+            BindMissingBundles(*context, card, bundles, token);
+            return context;
         }
 
         PreviewResources ResourcesFor(const fs::path &payload, const TemporaryPreviewCard &card,
@@ -276,15 +342,20 @@ namespace hs2
                     context->Index.PluginFiles.push_back(std::move(plugin));
                 }
             };
+            std::vector<fs::path> bundles;
             for (auto &[depth, layer] : layers)
             {
                 std::vector<ModFileInfo> mods;
                 std::vector<PluginFileInfo> plugins;
                 for (auto file : layer)
                 {
+                    if (!file->Warning.empty())
+                        context->Index.Warnings.push_back(file->Warning);
                     context->Index.Priorities.emplace(file->Path, depth + 1);
                     if (file->Mod)
                         mods.push_back(*file->Mod);
+                    if (packageOnly && Lower(Utf8(file->Path.extension())) == ".unity3d")
+                        bundles.push_back(file->Path);
                     if (file->Plugin)
                         plugins.push_back(*file->Plugin);
                     if (!file->Logical.empty())
@@ -299,6 +370,7 @@ namespace hs2
             }
             appendMods(base.Files);
             appendPlugins(base.PluginFiles);
+            BindMissingBundles(*context, card.Card, bundles, token);
             fs::create_directories(context->Data);
             return context;
         }
@@ -430,10 +502,16 @@ namespace hs2
         if (auto stored = LibraryResources(card, library, data, token))
             return stored;
         auto path = Path(card.Path);
-        if (Lower(Utf8(path.extension())) != ".png" || !CompanionRoot(path))
+        if (Lower(Utf8(path.extension())) != ".png")
             return {};
+        if (!CompanionRoot(path))
+            return AdjacentResources(card, path, library, data, token);
         // 只打开角色包原位 PNG，保留调用方的卡片标识和编辑草稿。上下文持有临时缓存的生命周期。
-        return Open(path, library, data, {}, {}, {}, progress, token)->Cards.at(0).Resources;
+        auto session = Open(path, library, data, {}, {}, {}, progress, token);
+        const auto &item = session->Cards.at(0);
+        if (!card.Hash.empty() && item.Card.Hash != card.Hash)
+            throw std::runtime_error("识别配套资源时原人物卡发生更改，请刷新后重试。");
+        return item.Resources;
     }
 
     PreviewAdditions TemporaryPreviewSession::UnpackAdditions(std::span<const fs::path> inputs, const fs::path &data,
@@ -565,8 +643,24 @@ namespace hs2
         const std::optional<ModIndex> &previous, const std::optional<std::wstring> &password, Progress progress,
         std::stop_token cancellation)
     {
+        return Prepare(source, game, data, decoder, previous, password, std::move(progress), cancellation, false);
+    }
+
+    std::vector<TemporaryPreviewCard> TemporaryPreviewSession::FolderImports(
+        const fs::path &folder, const fs::path &library, const fs::path &data, std::stop_token token)
+    {
+        auto session = Prepare(folder, library, data, {}, {}, {}, {}, token, true);
+        return std::move(session->Cards);
+    }
+
+    std::shared_ptr<TemporaryPreviewSession> TemporaryPreviewSession::Prepare(
+        const fs::path &source, const fs::path &game, const fs::path &data, const fs::path &decoder,
+        const std::optional<ModIndex> &previous, const std::optional<std::wstring> &password, Progress progress,
+        std::stop_token cancellation, bool folderImport)
+    {
         CheckCancelled(cancellation);
         bool folder = fs::is_directory(source);
+        Require(!folderImport || folder, "请选择要导入的角色包文件夹。");
         if (folder)
         {
             auto path = fs::absolute(source).lexically_normal();
@@ -588,7 +682,7 @@ namespace hs2
         {
             if (progress)
                 progress({0, 1000, "查找角色卡与配套 MOD"});
-            auto full = Extended(source);
+            auto full = folderImport ? fs::absolute(source).lexically_normal() : Extended(source);
             if (folder)
             {
                 payload = full;
@@ -666,15 +760,25 @@ namespace hs2
             auto &path = paths[i];
             if (Lower(Utf8(path.extension())) != ".png")
                 continue;
+            auto relative = path.lexically_relative(payload);
+            if (folderImport && std::any_of(relative.begin(), relative.end(),
+                                            [](const auto &part)
+                                            {
+                                                return Lower(Utf8(part)) == "mods";
+                                            }))
+                continue;
             if (identify)
                 identify({static_cast<int>(i), static_cast<int>(paths.size()), "识别包内角色卡"});
             auto card = parser.Parse(path, cancellation);
             if (card.Status != CardStatus::Valid)
             {
+                if (folderImport)
+                    session->Cards.push_back({std::move(card), std::move(relative), {}});
                 ++ignored;
                 continue;
             }
-            if (onDisk)
+            // 入库直接从源路径校验复制；只有预览需要在用户浏览时保留不可变快照。
+            if (onDisk && !folderImport)
             {
                 auto bytes = ReadFile(path, 512ULL * 1024 * 1024, cancellation);
                 copied += bytes.size();
@@ -684,13 +788,18 @@ namespace hs2
                 card = parser.Parse(copy, cancellation);
                 Require(card.Status == CardStatus::Valid, "建立快照时源人物卡发生变化。");
             }
-            card.OriginalPath = extension == ".png" ? Utf8(source) : Utf8(path.lexically_relative(payload));
-            card.CoverFile = Utf8(session->Storage->Root() / "covers" / Path(card.Id + ".png"));
-            CardParser::CopyCover(Path(card.Path), card.PngLength, Path(card.CoverFile), cancellation);
+            if (!folderImport)
+            {
+                card.OriginalPath = extension == ".png" ? Utf8(source) : Utf8(relative);
+                card.CoverFile = Utf8(session->Storage->Root() / "covers" / Path(card.Id + ".png"));
+                CardParser::CopyCover(Path(card.Path), card.PngLength, Path(card.CoverFile), cancellation);
+            }
             if (cardParents.empty() || cardParents.back() != path.parent_path())
                 cardParents.push_back(path.parent_path());
-            session->Cards.push_back({std::move(card), path.lexically_relative(payload), {}});
+            session->Cards.push_back({std::move(card), std::move(relative), {}});
         }
+        if (folderImport && cardParents.empty())
+            return session;
         Require(!session->Cards.empty(),
                 "未找到有效角色卡。普通图片、服装卡和损坏卡不能用于角色预览；普通嵌套压缩包请先解压。");
         if (ignored)
@@ -705,7 +814,9 @@ namespace hs2
                 records = std::make_unique<CardRepository>(data);
             for (auto &item : session->Cards)
             {
-                auto file = folder ? input / item.Relative : input;
+                if (item.Card.Status != CardStatus::Valid)
+                    continue;
+                auto file = folderImport ? Path(item.Card.Path) : folder ? input / item.Relative : input;
                 if (!Within(file, game / "UserData/chara"))
                     continue;
                 auto original = item.Card;
@@ -730,6 +841,12 @@ namespace hs2
                 return session;
             }
         }
+        if (independent && extension == ".png" && paths.size() == 1)
+        {
+            auto &item = session->Cards.front();
+            if (!item.Resources)
+                item.Resources = AdjacentResources(item.Card, source, game, data, cancellation);
+        }
         auto index = ProgressRange(progress, 550, 700);
         for (size_t i = 0; i < paths.size(); ++i)
         {
@@ -751,13 +868,15 @@ namespace hs2
                 {
                     file.Mod = ModDependencyService::ReadManifest(file.Path);
                     if (!file.Mod->Compatible)
-                        session->Warnings.push_back("跳过不兼容的 MOD：" + Utf8(file.Path.filename()));
+                        file.Warning = "跳过不兼容的 MOD：" + Utf8(file.Path.filename());
                 }
                 catch (const std::exception &e)
                 {
-                    session->Warnings.push_back("无法作为 MOD 加载 " + Utf8(file.Path.filename()) + "：" + e.what() +
-                                                "；普通嵌套压缩包请先解压。");
+                    file.Warning = "无法作为 MOD 加载 " + Utf8(file.Path.filename()) + "：" + e.what() +
+                                   "；普通嵌套压缩包请先解压。";
                 }
+                if (!file.Warning.empty())
+                    session->Warnings.push_back(file.Warning);
             }
             else if (ext == ".7z" || ext == ".rar")
                 session->Warnings.push_back("普通嵌套压缩包请先解压：" + Utf8(file.Path.filename()));
@@ -773,6 +892,9 @@ namespace hs2
                 }
             }
             auto parent = file.Path.parent_path();
+            // 没有有效人物卡的相邻角色包不能被当成整个下载目录的共享素材。
+            if (independent && file.Logical.starts_with("mods/"))
+                file.Scope = CommonDepth(file.Root, parent);
             for (auto &cardParent : cardParents)
                 file.Scope = std::max(file.Scope, CommonDepth(cardParent, parent));
             files.push_back(std::move(file));
@@ -798,7 +920,7 @@ namespace hs2
         ModIndex base, empty;
         empty.GamePath = Utf8(game);
         empty.Complete = true;
-        if (!std::all_of(session->Cards.begin(), session->Cards.end(), packaged))
+        if (!folderImport && !std::all_of(session->Cards.begin(), session->Cards.end(), packaged))
         {
             if (progress)
                 progress({700, 1000, "匹配独立库中的素材"});
@@ -811,9 +933,11 @@ namespace hs2
         {
             if (resolve)
                 resolve({completed++, static_cast<int>(session->Cards.size()), "准备角色预览资源"});
-            if (card.Resources)
+            if (card.Resources || card.Card.Status != CardStatus::Valid)
                 continue;
             bool isolated = packaged(card);
+            if (folderImport && !isolated)
+                continue;
             card.Resources = ResourcesFor(payload, card, files, isolated ? empty : base, isolated, session->Storage,
                                           game, data, cancellation);
         }

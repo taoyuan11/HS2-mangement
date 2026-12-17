@@ -604,7 +604,8 @@ namespace hs2
     }
 
     CardAssetFiles MatchCardBundles(const CardRecord &card, const ModIndex &index,
-                                   std::span<const fs::path> bundles, std::stop_token token)
+                                   std::span<const fs::path> bundles, std::stop_token token,
+                                   std::vector<std::string> *warnings)
     {
         CheckCancelled(token);
         if (bundles.empty())
@@ -627,7 +628,7 @@ namespace hs2
             if (!r.TextureBundle.empty() && r.TextureProvider.empty())
                 requireBundle(r.TextureBundle);
         }
-        CardAssetFiles attached;
+        std::map<std::string, std::vector<fs::path>> candidates;
         for (auto &file : bundles)
         {
             CheckCancelled(token);
@@ -641,20 +642,63 @@ namespace hs2
                 if (prefix == full.npos ? name.ends_with("/" + filename) : name == full.substr(prefix + 1))
                 {
                     if (!match.empty())
-                        throw std::runtime_error("资源路径有歧义，请补充完整的 MOD 包：" + filename);
+                    {
+                        auto message = "资源路径有歧义，请补充完整的 MOD 包：" + filename;
+                        if (!warnings)
+                            throw std::runtime_error(message);
+                        warnings->push_back(message);
+                        match.clear();
+                        break;
+                    }
                     match = name;
                 }
             if (match.empty())
+            {
+                if (warnings)
+                    continue;
                 throw std::runtime_error("此卡没有对应的缺包记录：" + filename);
-            std::ifstream stream(fs::path(NativeFilePath(file)), std::ios::binary);
-            char signature[8]{};
-            if (!stream.read(signature, sizeof(signature)) || std::string_view(signature, 8) !=
-                std::string_view("UnityFS\0", 8))
-                throw std::runtime_error("资源包格式无效：" + filename);
-            auto hash = HashFile(file, token);
-            if (attached.contains(match) && attached.at(match).first != hash)
-                throw std::runtime_error("同一路径存在多份不同资源：" + filename);
-            attached[match] = {hash, file};
+            }
+            auto &group = candidates[match];
+            if (warnings && !group.empty())
+            {
+                auto rank = index.Priority(file), previous = index.Priority(group.front());
+                if (rank < previous)
+                    continue;
+                if (rank > previous)
+                    group.clear();
+            }
+            group.push_back(file);
+        }
+        CardAssetFiles attached;
+        for (const auto &[match, group] : candidates)
+        {
+            try
+            {
+                for (const auto &file : group)
+                {
+                    CheckCancelled(token);
+                    std::ifstream stream(fs::path(NativeFilePath(file)), std::ios::binary);
+                    char signature[8]{};
+                    if (!stream.read(signature, sizeof(signature)) ||
+                        std::string_view(signature, 8) != std::string_view("UnityFS\0", 8))
+                        throw std::runtime_error("资源包格式无效：" + Utf8(file.filename()));
+                    auto hash = HashFile(file, token);
+                    if (attached.contains(match) && attached.at(match).first != hash)
+                        throw std::runtime_error("同一路径存在多份不同资源：" + match);
+                    attached[match] = {hash, file};
+                }
+            }
+            catch (const Cancelled &)
+            {
+                throw;
+            }
+            catch (const std::exception &e)
+            {
+                if (!warnings)
+                    throw;
+                attached.erase(match);
+                warnings->push_back(e.what());
+            }
         }
         return attached;
     }
